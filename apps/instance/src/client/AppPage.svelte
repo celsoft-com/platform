@@ -59,9 +59,14 @@
     await load();
   }
 
-  async function saveSettings() {
+  // A new address another Worker serves is saved only once the admin confirms taking it over.
+  let takeOver = $state<{ worker: string; why: string }>();
+  async function saveSettings(confirmed?: string): Promise<string | void> {
     const commands = { install: install.trim() || undefined, build: build.trim() || undefined, test: test.trim() || undefined };
-    report = await post(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim() } : {}) });
+    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed } : {}) });
+    if (answer.takeOver && !confirmed) return void (takeOver = { worker: answer.takeOver, why: answer.error ?? '' });
+    report = answer;
+    takeOver = undefined;
     if (report.error) return report.error;
     await load();
   }
@@ -183,6 +188,15 @@
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (secretName = undefined)}>Cancel</Button>
       <Button variant="primary" type="submit">Save</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
+{#if takeOver}
+  <Dialog open title={`Take over ${address.trim()}`} description={takeOver.why} icon="globe" onclose={() => (takeOver = undefined)} onsubmit={() => saveSettings(takeOver!.worker)}>
+    {#snippet footer()}
+      <Button variant="quiet" onclick={() => (takeOver = undefined)}>Cancel</Button>
+      <Button variant="danger" type="submit">Take over</Button>
     {/snippet}
   </Dialog>
 {/if}

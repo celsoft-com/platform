@@ -124,7 +124,7 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
     const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
     if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
 
-    await checkAddress(env, app.zone, hostname, n.worker);
+    await checkAddress(env, app.zone, hostname, n.worker, target.kind === "prod" ? app.takeOver : undefined);
     await say.done(`${hostname} is free for this app.`);
 
     const existing = await cf.script(account, n.worker);
@@ -199,7 +199,13 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
     }
 
     await cf.setWorkersDev(account, n.worker, false);
-    if (!(await cf.domains(account, hostname)).some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
+    const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
+    for (const d of attached) {
+      if (target.kind !== "prod" || d.service !== app.takeOver) continue;
+      await cf.detachDomain(account, d.id);
+      await say.done(`Took ${hostname} over from the Worker ${d.service}, which no longer serves it.`);
+    }
+    if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
     await say.done(`https://${hostname} serves the app.`);
     run.url = `https://${hostname}`;
     await source.status(commit, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
@@ -207,6 +213,7 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
       patch.deployed = { ref: run.ref, commit, at: env.now().toISOString() };
       for (const old of app.moved ?? []) await retireAddress(env, app, old, say);
       if (app.moved) patch.moved = undefined;
+      if (app.takeOver) patch.takeOver = undefined;
     } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
     return { patch };
   } catch (error) {
@@ -352,11 +359,11 @@ function randomSecret(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 
-// An address is the app's only when it is free or already this Worker's: a record or another
-// Worker there is someone else's site.
-async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: string, worker: string): Promise<void> {
+// An address is the app's only when it is free, already this Worker's, or held by the Worker an
+// admin chose to take it over from: a record or any other Worker there is someone else's site.
+async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: string, worker: string, takeOver: string | undefined): Promise<void> {
   const owner = (await env.cf.domains(env.account, hostname)).find((d) => d.hostname === hostname)?.service;
-  if (owner === worker) return;
+  if (owner === worker || (owner && owner === takeOver)) return;
   if (owner) throw new SetupError(`${hostname} already serves the Worker ${owner}; remove it from that Worker first, or give the app another address.`);
   const records = (await env.cf.records(zone.id, hostname)).filter((r) => ["A", "AAAA", "CNAME"].includes(r.type));
   if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);

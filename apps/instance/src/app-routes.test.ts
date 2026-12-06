@@ -18,6 +18,8 @@ const BOB: Viewer = { email: "bob@example.com", role: "app" };
 let apps: MemoryApps;
 let policy: string[];
 let scripts: string[];
+// Workers custom domains in the account, as hostname and the Worker it serves.
+let domains: { hostname: string; service: string }[];
 let gh: GitHubApp;
 // Repos on GitHub by owner/name, and who the user token belongs to.
 let repos: Map<string, { id: number; private: boolean }>;
@@ -34,6 +36,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const ok = (result: unknown) => Response.json({ success: true, result });
   if (url.host === "api.cloudflare.com") {
     if (url.pathname.endsWith("/workers/scripts")) return ok(scripts.map((id) => ({ id })));
+    if (url.pathname.endsWith("/workers/domains")) return ok(domains.filter((d) => d.hostname === url.searchParams.get("hostname")).map((d, i) => ({ id: `d${i}`, zone_id: "z1", ...d })));
     if (url.pathname.startsWith("/client/v4/zones")) return ok([{ id: "z1", name: "acme.dev" }]);
     if (url.pathname.endsWith("/access/policies") || url.pathname.includes("/access/policies?")) return ok([{ id: "p1", name: "platform super admin" }]);
     if (url.pathname.endsWith("/access/policies/p1")) {
@@ -106,6 +109,7 @@ beforeEach(() => {
   record = structuredClone(RECORD);
   policy = ["ann@example.com", "pat@example.com"];
   scripts = ["platform"];
+  domains = [];
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
   made = [];
   addedToInstallation = [];
@@ -174,6 +178,18 @@ describe("updating and moving", () => {
     expect((await call(PLATFORM, "pages/settings", { address: "new.acme.dev" })).body.error).toBeUndefined();
     expect(apps.apps.get("pages")).toMatchObject({ address: "new.acme.dev", moved: [{ address: "pages.acme.dev", zone: { id: "z1" } }] });
     expect(apps.queued).toEqual([expect.objectContaining({ kind: "deploy", target: { kind: "prod" } })]);
+  });
+
+  test("moving to an address a Worker outside the instance serves asks first, then records the takeover; adding there is refused", async () => {
+    domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
+    expect((await call(PLATFORM, "add", { repo: "celsoft-com/pages", name: "sean", address: "sean.acme.dev" })).body.error).toContain("served now by the Worker pages-sean");
+    await apps.put(app("pages"));
+    const asked = await call(PLATFORM, "pages/settings", { address: "sean.acme.dev" });
+    expect(asked.body).toMatchObject({ takeOver: "pages-sean", error: expect.stringContaining("takes the address over") });
+    expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
+    expect(apps.queued).toEqual([]);
+    expect((await call(PLATFORM, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")).toMatchObject({ address: "sean.acme.dev", takeOver: "pages-sean" });
   });
 });
 

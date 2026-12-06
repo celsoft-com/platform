@@ -358,6 +358,13 @@ describe("refusals", () => {
     expect(world.upload).toBeUndefined();
   });
 
+  test("an address another Worker serves, unless the app takes it over: then the prod deploy moves it right before attaching", async () => {
+    world.domains.push({ id: "d0", hostname: "pages.acme.dev", service: "blog", zone_id: "z1" });
+    const { patch } = await deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {});
+    expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
+    expect("takeOver" in patch && patch.takeOver === undefined).toBe(true);
+  });
+
   test("an address with a DNS record the instance did not make", async () => {
     world.records.push({ id: "x", type: "CNAME", name: "pages.acme.dev", content: "elsewhere.example.com" });
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("already has a DNS record (CNAME elsewhere.example.com)");

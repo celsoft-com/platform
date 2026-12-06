@@ -32,6 +32,8 @@ export interface App {
   available?: { ref: string; commit: string };
   // Addresses the app had before, whose domains and sending domains its next deploy removes.
   moved?: { address: string; zone: { id: string; name: string } }[];
+  // A Worker outside the instance that serves the address now, which the next production deploy takes it from.
+  takeOver?: string;
   previews: number[];
   addedBy: string;
   addedAt: string;

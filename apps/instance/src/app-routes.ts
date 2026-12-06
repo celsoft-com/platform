@@ -52,7 +52,7 @@ async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Resp
     const extra = await step(done);
     return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
-    if (error instanceof SetupError) return json({ done, error: error.message }, 400);
+    if (error instanceof SetupError) return json({ done, error: error.message, ...(error instanceof TakeOver ? { takeOver: error.worker } : {}) }, 400);
     console.error(error);
     return json({ done, error: `Something went wrong that the instance did not expect: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` }, 400);
   }
@@ -171,7 +171,13 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (address !== app.address) {
           if (!manages(who)) throw new SetupError("Only platform admins change an app's address.");
           const zone = await checkNewAddress(ctx, record, address, app.name);
-          Object.assign(patch, { address, zone: { id: zone.id, name: zone.name }, moved: [...(app.moved ?? []), { address: app.address, zone: app.zone }] });
+          const others = await servedBy(ctx, record, address, app.name);
+          if (others.length > 1) throw new SetupError(`${address} is served now by the Workers ${others.join(", ")}, outside this instance; remove it from them first.`);
+          const [other] = others;
+          if (other && body.takeOver !== other) {
+            throw new TakeOver(other, `${address} is served now by the Worker ${other}, outside this instance. Moving ${app.name} there takes the address over: ${other} stops serving it once ${app.name} is deployed, and nothing else of ${other} changes.`);
+          }
+          Object.assign(patch, { address, zone: { id: zone.id, name: zone.name }, moved: [...(app.moved ?? []), { address: app.address, zone: app.zone }], ...(other ? { takeOver: other } : {}) });
         }
         await ctx.apps.patch(app.name, patch);
         if (patch.admins) {
@@ -220,6 +226,22 @@ function summary(app: App) {
 }
 
 // An address an app may have: a hostname in one of the account's domains, overlapping no other app's.
+// Asks the admin to confirm taking an address from a Worker outside the instance.
+class TakeOver extends SetupError {
+  constructor(
+    readonly worker: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// Workers outside the instance serving the address now; a hostname serves one Worker at a time.
+async function servedBy(ctx: AppContext, record: InstanceRecord, address: string, name: string): Promise<string[]> {
+  const domains = await stored(ctx).domains(record.account, address);
+  return [...new Set(domains.filter((d) => d.hostname === address && d.service !== name).map((d) => d.service))];
+}
+
 async function checkNewAddress(ctx: AppContext, record: InstanceRecord, address: string, name: string) {
   if (!HOSTNAME.test(address)) throw new SetupError("The address must be a hostname, like pages.example.com.");
   const taken = (await ctx.apps.list()).find((a) => a.name !== name && (address === a.address || address.endsWith(`.${a.address}`) || a.address.endsWith(`.${address}`)));
@@ -277,6 +299,8 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const cf = stored(ctx);
   if (name === record.script || (await cf.script(record.account, name))) throw new SetupError(`This Cloudflare account already has a Worker named ${name}; choose another name.`);
   const zone = await checkNewAddress(ctx, record, address, name);
+  const others = await servedBy(ctx, record, address, name);
+  if (others.length) throw new SetupError(`${address} is served now by the Worker ${others.join(", ")}, outside this instance. Add the app at another address, then move it to ${address} from its Settings, which offers to take the address over.`);
   done.push(`${address} is in the account's domain ${zone.name}.`);
 
   const source = new Source(parsed.owner, parsed.name, gh, ctx.fetcher);
