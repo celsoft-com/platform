@@ -139,7 +139,7 @@ export async function githubInstalled(ctx: Context, done: string[]): Promise<voi
 
 async function keyCheck(ctx: Context, url: string, key: string, refused: (status: number, body: Record<string, unknown> | undefined) => string | undefined): Promise<void> {
   // Called unbound, as Workers' fetch requires.
-  const response = await (0, ctx.fetcher)(url, { headers: { authorization: `Bearer ${key}`, accept: "application/json" } });
+  const response = await (0, ctx.fetcher)(url, { headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": "celsoft-platform-instance" } });
   if (response.ok) return;
   const body = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
   throw new SetupError(refused(response.status, body) ?? `Refused (${response.status}${body?.message ? `: ${String(body.message)}` : ""}).`);

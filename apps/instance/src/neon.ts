@@ -29,7 +29,7 @@ export class Neon {
     const fetcher = this.fetcher;
     const response = await fetcher(`https://console.neon.tech/api/v2${path}`, {
       method,
-      headers: { authorization: `Bearer ${this.key}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: { authorization: `Bearer ${this.key}`, accept: "application/json", "user-agent": "celsoft-platform-instance", ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const result = (await response.json().catch(() => undefined)) as (T & { message?: string }) | undefined;

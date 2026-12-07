@@ -24,7 +24,8 @@ export function manifestAction(owner: string, state: string): string {
 
 // What the instance's app needs: making each app's repo in its owner (administration), writing
 // clones and merges into it (contents), and showing deploys on commits and pull requests.
-export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write" } as const;
+// workflows: GitHub refuses an app's push of any commit that touches .github/workflows without it.
+export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write", workflows: "write" } as const;
 
 export const callbackUrl = (host: string) => `https://${host}/admin/github/authorized`;
 
@@ -130,6 +131,7 @@ export function installUrl(app: { slug: string }, repo: Repo): string {
 
 export class Source {
   private auth?: Promise<string | undefined>;
+  private read?: Promise<string | undefined>;
 
   constructor(
     readonly owner: string,
@@ -151,7 +153,7 @@ export class Source {
 
   // A token that writes only this repo's contents, for merging into it; never handed to an app's build.
   async writeToken(): Promise<string> {
-    const token = await this.mint({ contents: "write", metadata: "read" });
+    const token = await this.mint({ contents: "write", metadata: "read", workflows: "write" });
     if (!token) throw new SetupError(`The instance's GitHub App is not on ${this.owner}/${this.name}, so it cannot write to it.`);
     return token;
   }
@@ -171,8 +173,22 @@ export class Source {
     return (await this.token()) !== undefined;
   }
 
+  // A public repo the app is not on is read as the app's own installation, not anonymously: GitHub
+  // allows anonymous reads only 60 an hour, shared by every Worker on the same address.
+  private reader(): Promise<string | undefined> {
+    this.read ??= this.token().then(async (token) => {
+      if (token || !this.app) return token;
+      const jwt = `Bearer ${await appJwt(this.app, this.now())}`;
+      const found = await (0, this.fetcher)(`${API}/users/${encodeURIComponent(this.app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
+      if (!found.ok) return undefined;
+      const { id } = (await found.json()) as { id: number };
+      return (await github<{ token: string }>(this.fetcher, `get a token for reading ${this.owner}/${this.name}`, "POST", `/app/installations/${id}/access_tokens`, jwt, { permissions: { metadata: "read" } })).token;
+    });
+    return this.read;
+  }
+
   private async get(path: string, accept = HEADERS.accept): Promise<Response> {
-    const token = await this.token();
+    const token = await this.reader();
     return (0, this.fetcher)(`${API}${this.path}${path}`, { headers: { ...HEADERS, accept, ...(token ? { authorization: `token ${token}` } : {}) } });
   }
 

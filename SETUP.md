@@ -57,7 +57,7 @@ you want.
 ## Before adding apps with an older GitHub App
 
 An instance whose GitHub App was made before apps were cloned needs two changes to it, which
-Settings, GitHub lists with links: give it Administration and Contents read and write, set its
+Settings, GitHub lists with links: give it Administration, Contents and Workflows read and write, set its
 Callback URL to the address shown, then accept the new permissions where it is installed.
 
 ## Getting back in

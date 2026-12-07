@@ -237,6 +237,7 @@ class FakeGit implements Builder {
   destroyed = false;
   answer: Record<string, unknown> = { commit: "c".repeat(40), merged: "2".repeat(40) };
   async fetch(request: Request): Promise<Response> {
+    if (request.method === "GET") return Response.json({ log: [] });
     this.received[new URL(request.url).pathname] = JSON.parse(await request.text());
     return Response.json(this.answer);
   }
@@ -291,7 +292,8 @@ describe("deploying to prod", () => {
     expect(patch.deployed).toEqual({ ref: "main", commit: COMMIT, at: "2026-11-22T12:00:00.000Z" });
     expect(world.hyperdrives.map((h) => h.name)).toEqual(["pages"]);
     expect([...world.buckets]).toEqual(["pages--files"]);
-    expect(world.projects.get("proj-1")!.branches.map((b) => b.name)).toEqual(["main", "backup-20261122T120000"]);
+    // The database was made just now, so there is nothing yet to back up.
+    expect(world.projects.get("proj-1")!.branches.map((b) => b.name)).toEqual(["main"]);
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages", zone_id: "z1" })]);
     expect(world.records.every((rec) => rec.comment === "managed by @celsoft/platform for pages")).toBe(true);
     expect(world.records.map((rec) => rec.name)).toEqual(["resend._domainkey.pages.acme.dev", "send.pages.acme.dev"]);
@@ -378,6 +380,13 @@ describe("refusals", () => {
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "metadata"');
     builder.modules = [builder.modules[0]!, { name: "../x.js", type: "application/javascript+module", content: "" }];
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "../x.js"');
+  });
+
+  test("what a failed run made, such as the app's Neon project, is kept for the next run", async () => {
+    builder.failAt = "/source";
+    const patch = {};
+    await expect(deploy(env(), APP, run(), async () => {}, patch)).rejects.toThrow("The build stopped");
+    expect(patch).toMatchObject({ resources: { neonProject: "proj-1" } });
   });
 
   test("a moved app moved back to an address it had does not retire the address it serves", async () => {
@@ -490,7 +499,7 @@ describe("the app's repo", () => {
     const r = run({ merge: { source: SOURCE, ref: "v1", commit: "1".repeat(40), clone: true, author: "pat@example.com" } });
     const { patch } = await deploy(env({ github: gh, builder: machines }), CLONE, r, async () => {});
     const write = world.tokens.find((t) => t.permissions.contents === "write")!;
-    expect(write.permissions).toEqual({ contents: "write", metadata: "read" });
+    expect(write.permissions).toEqual({ contents: "write", metadata: "read", workflows: "write" });
     expect(git.received["/git/clone"]).toMatchObject({ source: "celsoft-com/pages", commit: "1".repeat(40), target: "acme/pages", token: write.token, author: { email: "pat@example.com" } });
     expect(git.destroyed).toBe(true);
     expect(JSON.stringify(builder.received)).not.toContain(write.token);

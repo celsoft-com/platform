@@ -25,6 +25,7 @@ let gh: GitHubApp;
 let repos: Map<string, { id: number; private: boolean }>;
 let made: { path: string; body: Record<string, unknown> }[];
 let addedToInstallation: string[];
+let readTokens: Record<string, string>[];
 const SOURCE_COMMIT = "e".repeat(40);
 
 beforeAll(async () => {
@@ -59,6 +60,12 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
     if (url.pathname === "/users/acme/installation") return Response.json({ id: 5, repository_selection: "selected" });
+    // A token from the instance's own installation, for reading public sources it is not on.
+    if (url.pathname === "/app/installations/5/access_tokens" && init?.method === "POST") {
+      readTokens.push((JSON.parse(String(init.body)) as { permissions: Record<string, string> }).permissions);
+      return Response.json({ token: "ghs_owner_read" });
+    }
+    if (url.pathname.startsWith("/repos/celsoft-com/") && !url.pathname.endsWith("/installation") && auth !== "token ghs_owner_read") throw new Error(`read ${url.pathname} without the owner's token`);
     if ((m = /^\/user\/installations\/5\/repositories\/(\d+)$/.exec(url.pathname)) && init?.method === "PUT") return addedToInstallation.push(m[1]!), new Response(null, { status: 204 });
     if ((m = /^\/repos\/([^/]+)\/([^/]+)$/.exec(url.pathname))) {
       const found = repos.get(`${m[1]}/${m[2]}`);
@@ -110,6 +117,7 @@ beforeEach(() => {
   policy = ["ann@example.com", "pat@example.com"];
   scripts = ["platform"];
   domains = [];
+  readTokens = [];
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
   made = [];
   addedToInstallation = [];
@@ -146,6 +154,8 @@ describe("adding an app", () => {
     const { body } = await call(PLATFORM, "inspect", { repo: "celsoft-com/pages" });
     expect(body).toMatchObject({ name: "pages", clone: true, owner: "acme", zones: ["acme.dev"], needs: ["A Worker", "Secret STRIPE_KEY"] });
     expect(body.warnings).toEqual([expect.stringContaining("sets name")]);
+    // A public source the instance is not on is read as its own installation, never anonymously.
+    expect(readTokens).toContainEqual({ metadata: "read" });
   });
 
   test("refuses an address outside the account's domains, one another app overlaps, a Worker name already taken, and a repo name already taken", async () => {
@@ -190,6 +200,12 @@ describe("updating and moving", () => {
     expect(apps.queued).toEqual([]);
     expect((await call(PLATFORM, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).body.error).toBeUndefined();
     expect(apps.apps.get("pages")).toMatchObject({ address: "sean.acme.dev", takeOver: "pages-sean" });
+  });
+
+  test("Deploy makes a clone that failed again, before deploying", async () => {
+    await apps.put(app("pages", { cloning: { source: { owner: "celsoft-com", name: "pages" }, ref: "v1", commit: "1".repeat(40), author: "ann@example.com" } }));
+    expect((await call(PLATFORM, "pages/deploy", {})).body.error).toBeUndefined();
+    expect(apps.queued).toEqual([expect.objectContaining({ merge: expect.objectContaining({ clone: true, ref: "v1", commit: "1".repeat(40) }) })]);
   });
 
   test("never offers to take an address from the instance itself or another app, nor one another app is leaving", async () => {

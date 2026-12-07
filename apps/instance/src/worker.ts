@@ -110,19 +110,24 @@ export class AppRuns extends DurableObject<Env> {
     };
 
     const state = stateStub(this.env);
+    const patch: Partial<App> = {};
+    let patching: string | undefined;
     try {
       const record = await state.read();
       const app = await state.app(run.app);
       if (!record || !app) throw new Error(`${run.app} is no longer an app here.`);
       const host = (await this.ctx.storage.get<string>("host")) ?? "";
       const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
-      const outcome = run.kind === "deploy" ? await deploy(env, app, run, write) : await cleanup(env, app, run, write);
-      await state.patchApp(app.name, outcome.patch);
+      patching = app.name;
+      const outcome = run.kind === "deploy" ? await deploy(env, app, run, write, patch) : await cleanup(env, app, run, write);
+      Object.assign(patch, outcome.patch);
       Object.assign(run, { state: "done" });
     } catch (error) {
       if (!(error instanceof Error && error.constructor.name === "SetupError")) console.error(error);
       Object.assign(run, { state: "failed", error: error instanceof Error ? error.message : String(error) });
     }
+    // What the run made is kept even when it failed part way, such as the app's Neon project.
+    if (patching && Object.keys(patch).length) await state.patchApp(patching, patch);
     run.finishedAt = new Date().toISOString();
     await write(run);
     if ((await this.list()).some((r) => r.state === "queued")) await this.ctx.storage.setAlarm(Date.now());

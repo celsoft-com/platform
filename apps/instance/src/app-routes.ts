@@ -149,8 +149,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   switch (action) {
     case "deploy":
       return attempt(async (done) => {
-        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
-        done.push(`Queued a deploy of ${app.repo.defaultBranch}.`);
+        // A clone that failed is made again first.
+        const merge: Merge | undefined = app.cloning ? { ...app.cloning, clone: true, author: who.email } : undefined;
+        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, merge?.ref ?? app.repo.defaultBranch, who.email, undefined, merge), ctx.self.host);
+        done.push(merge ? `Queued cloning ${merge.source.owner}/${merge.source.name} ${merge.ref} into ${app.repo.owner}/${app.repo.name} again, then a deploy.` : `Queued a deploy of ${app.repo.defaultBranch}.`);
       });
     case "update":
       return attempt(async (done) => {
@@ -355,7 +357,7 @@ async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, 
 }
 
 async function finish(ctx: AppContext, record: InstanceRecord, who: Viewer, app: App, merge: Merge | undefined, done: string[]) {
-  await ctx.apps.put(app);
+  await ctx.apps.put(merge ? { ...app, cloning: { source: merge.source, ref: merge.ref, commit: merge.commit, author: merge.author } } : app);
   if (app.admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${app.admins.join(", ")} as ${app.name}'s admins.`);

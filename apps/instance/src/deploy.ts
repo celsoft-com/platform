@@ -92,13 +92,13 @@ export interface Outcome {
   patch: Partial<App>;
 }
 
-export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run) => Promise<void>): Promise<Outcome> {
+// What a run made goes into patch as it is made, so the caller keeps it even when a later step fails.
+export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
   const say = new Reporter(run, save);
   const { cf, account } = env;
   const target = run.target;
   const n = names(app.name, target);
   const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
-  const patch: Partial<App> = {};
 
   if (run.merge) {
     const merged = await mergeSource(env, app, run, say);
@@ -134,8 +134,7 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
 
     let database: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string } | undefined;
     if (f.database) {
-      const made = await prepareDatabase(env, app, target, say);
-      Object.assign(patch, made.patch);
+      const made = await prepareDatabase(env, app, target, say, patch);
       const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
       database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
     }
@@ -147,6 +146,7 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
 
     // The build: nothing in the machine can reach anything but this app.
     const builder = env.builder(run.id);
+    await started(env, builder, say);
     try {
       const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
       await step("/source", await source.tarball(commit));
@@ -222,6 +222,21 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
   }
 }
 
+// A machine can take minutes to start, more so just after the instance is deployed, when
+// Cloudflare is still placing its image: wait for it to answer before the first step.
+async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise<void> {
+  let said = false;
+  for (let tries = 0; ; tries++) {
+    const response = await machine.fetch(new Request("http://builder/log")).catch((error: unknown) => new Response(String(error), { status: 503 }));
+    if (response.ok) return;
+    const text = await response.text().catch(() => "");
+    if (tries >= 36) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 200)}` : ""}); deploy again.`);
+    if (!said) await say.done("Waiting for the machine to start.");
+    said = true;
+    await env.sleep(10_000);
+  }
+}
+
 // One step on a machine; what it logged before failing goes on the run.
 export async function machineStep<T>(machine: Builder, run: Run, what: string, path: string, body?: BodyInit): Promise<T> {
   // A streamed body must say it is sent before the answer starts.
@@ -244,12 +259,13 @@ async function mergeSource(env: DeployEnv, app: App, run: Run, say: Reporter): P
   const token = await new Source(app.repo.owner, app.repo.name, env.github, env.fetcher).writeToken();
   const sourceToken = await new Source(m.source.owner, m.source.name, env.github, env.fetcher).token();
   const git = env.builder(`git-${run.id}`);
+  await started(env, git, say);
   try {
     const input = { source: from, commit: m.commit, target: into, branch: app.repo.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(app.source && !m.clone ? { base: app.source.commit } : {}), author: { name: m.author, email: m.author }, message: `Update from ${from} ${m.ref}` };
     const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(git, run, "Merging the source", m.clone ? "/git/clone" : "/git/merge", JSON.stringify(input));
     if (result.conflicts) throw new SetupError(`${from} ${m.ref} changes what ${into} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then deploy.`);
     await say.done(m.clone ? `Cloned ${from} at ${m.ref} into ${into}.` : result.upToDate ? `${into} already has ${from} ${m.ref}.` : `Merged ${from} ${m.ref} into ${into}.`);
-    return { commit: result.commit, patch: { source: { owner: m.source.owner, name: m.source.name, ref: m.ref, commit: m.commit }, available: undefined } };
+    return { commit: result.commit, patch: { source: { owner: m.source.owner, name: m.source.name, ref: m.ref, commit: m.commit }, available: undefined, cloning: undefined } };
   } finally {
     await git.destroy().catch(() => undefined);
   }
@@ -385,11 +401,11 @@ async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: stri
   if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);
 }
 
-async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter): Promise<{ uri: string; region: string; copied: boolean; patch: Partial<App> }> {
+async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
-  const patch: Partial<App> = {};
   let project = app.resources.neonProject ? await neon.project(app.resources.neonProject) : undefined;
+  const made = !project;
   if (!project) {
     project = await neon.createProject(app.name);
     patch.resources = { ...app.resources, neonProject: project.id, region: project.region_id };
@@ -401,7 +417,8 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Re
   let branch: Branch = prod;
   let copied = false;
   if (target.kind === "prod") {
-    await backup(env, project.id, prod, branches, say);
+    // A database made just now holds nothing to back up.
+    if (!made) await backup(env, project.id, prod, branches, say);
   } else {
     const name = `pr-${target.pr}`;
     const found = branches.find((b) => b.name === name);
@@ -409,7 +426,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Re
     copied = !found;
     if (copied) await say.done(`Copied the prod database to the preview's branch ${name}.`);
   }
-  return { uri: await neon.connectionUri(project.id, branch.id), region: project.region_id, copied, patch };
+  return { uri: await neon.connectionUri(project.id, branch.id), region: project.region_id, copied };
 }
 
 // Neon includes ten branches a project, so only the newest few backups are kept.
