@@ -204,14 +204,16 @@ class FakeBuilder implements Builder {
   destroyed = false;
   failAt?: string;
   upToDate = true;
+  wrangler: Wrangler = WRANGLER;
+  modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     const body = path === "/source" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
     this.received[path] = body;
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
-    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: WRANGLER });
-    if (path === "/bundle") return Response.json({ main: "entry.js", modules: [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }], assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
+    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
+    if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});
   }
@@ -363,6 +365,25 @@ describe("refusals", () => {
     const { patch } = await deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {});
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
     expect("takeOver" in patch && patch.takeOver === undefined).toBe(true);
+  });
+
+  test("migration steps keep only this Worker's own classes, so none can take another Worker's Durable Objects", async () => {
+    builder.wrangler = { ...WRANGLER, migrations: [{ tag: "v1", new_sqlite_classes: ["LiveRoom"], transferred_classes: [{ from: "InstanceState", from_script: "platform", to: "LiveRoom" }] } as never] };
+    await deploy(env(), APP, run(), async () => {});
+    expect(world.upload!.metadata.migrations).toEqual({ new_tag: "v1", steps: [{ new_sqlite_classes: ["LiveRoom"] }] });
+  });
+
+  test("a module named like the upload's metadata, or outside the bundle", async () => {
+    builder.modules = [...builder.modules, { name: "metadata", type: "application/json", content: btoa("{}") }];
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "metadata"');
+    builder.modules = [builder.modules[0]!, { name: "../x.js", type: "application/javascript+module", content: "" }];
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "../x.js"');
+  });
+
+  test("a moved app moved back to an address it had does not retire the address it serves", async () => {
+    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    await deploy(env(), { ...APP, moved: [{ address: "pages.acme.dev", zone: { id: "z1", name: "acme.dev" } }] }, run(), async () => {});
+    expect(world.domains.map((d) => d.hostname)).toEqual(["pages.acme.dev"]);
   });
 
   test("an address with a DNS record the instance did not make", async () => {

@@ -191,6 +191,16 @@ describe("updating and moving", () => {
     expect((await call(PLATFORM, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).body.error).toBeUndefined();
     expect(apps.apps.get("pages")).toMatchObject({ address: "sean.acme.dev", takeOver: "pages-sean" });
   });
+
+  test("never offers to take an address from the instance itself or another app, nor one another app is leaving", async () => {
+    await apps.put(app("pages"));
+    await apps.put(app("blog", { address: "blog.acme.dev", moved: [{ address: "old.acme.dev", zone: { id: "z1", name: "acme.dev" } }] }));
+    domains.push({ hostname: "admin.acme.dev", service: "platform" }, { hostname: "x.acme.dev", service: "blog--pr-3" });
+    expect((await call(PLATFORM, "pages/settings", { address: "admin.acme.dev", takeOver: "platform" })).body.error).toContain("this instance itself");
+    expect((await call(PLATFORM, "pages/settings", { address: "x.acme.dev", takeOver: "blog--pr-3" })).body.error).toContain("the app blog");
+    expect((await call(PLATFORM, "pages/settings", { address: "old.acme.dev" })).body.error).toContain("which blog is moving away from");
+    expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
+  });
 });
 
 describe("scope", () => {

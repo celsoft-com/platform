@@ -211,7 +211,7 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
     await source.status(commit, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
     if (target.kind === "prod") {
       patch.deployed = { ref: run.ref, commit, at: env.now().toISOString() };
-      for (const old of app.moved ?? []) await retireAddress(env, app, old, say);
+      for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, say);
       if (app.moved) patch.moved = undefined;
       if (app.takeOver) patch.takeOver = undefined;
     } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
@@ -304,7 +304,7 @@ export async function scriptForm(input: {
     ...(input.hyperdrive ? [{ type: "hyperdrive", name: "DB", id: input.hyperdrive }] : []),
     ...(input.bucket ? [{ type: "r2_bucket", name: "FILES", bucket_name: input.bucket }] : []),
     ...objects.map((b) => ({ type: "durable_object_namespace", name: b.name, class_name: b.class_name })),
-    ...(await Promise.all((w.ratelimits ?? []).filter((r) => VAR.test(r.name)).map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:${r.name === "API_LIMIT" ? "api" : r.name}`), simple: r.simple })))),
+    ...(await Promise.all((w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:api`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
   ];
   const steps = pendingMigrations(w.migrations ?? [], input.migrationTag);
@@ -317,7 +317,7 @@ export async function scriptForm(input: {
     keep_bindings: ["secret_text"],
     observability: { enabled: true },
     ...(input.placement ? { placement: { region: input.placement } } : {}),
-    ...(steps.length ? { migrations: { ...(input.migrationTag ? { old_tag: input.migrationTag } : {}), new_tag: steps.at(-1)!.tag, steps: steps.map(({ tag: _tag, ...step }) => step) } } : {}),
+    ...(steps.length ? { migrations: { ...(input.migrationTag ? { old_tag: input.migrationTag } : {}), new_tag: String(steps.at(-1)!.tag), steps: steps.map(migrationStep) } } : {}),
     ...(input.assetsJwt
       ? {
           assets: {
@@ -336,10 +336,26 @@ export async function scriptForm(input: {
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
   for (const m of bundle.modules) {
+    if (!MODULE.test(m.name) || m.name === "metadata" || m.name.split("/").includes("..")) throw new SetupError(`The build made a module named ${JSON.stringify(m.name)}, which a Worker cannot take.`);
     const bytes = Uint8Array.from(atob(m.content), (c) => c.charCodeAt(0));
     form.append(m.name, new File([bytes], m.name, { type: m.type }));
   }
   return form;
+}
+
+const MODULE = /^[A-Za-z0-9_][A-Za-z0-9_.\/-]*$/;
+
+// A migration step as the build reported it, kept to the kinds that touch only this Worker's own
+// classes: anything else, such as taking classes from another Worker, never reaches Cloudflare.
+function migrationStep(step: NonNullable<Wrangler["migrations"]>[number]) {
+  const classes = (list: unknown) => (Array.isArray(list) ? list.filter((c): c is string => typeof c === "string") : []);
+  const renamed = (Array.isArray(step.renamed_classes) ? step.renamed_classes : []).filter((r) => typeof r?.from === "string" && typeof r?.to === "string").map((r) => ({ from: r.from, to: r.to }));
+  return {
+    ...(step.new_classes ? { new_classes: classes(step.new_classes) } : {}),
+    ...(step.new_sqlite_classes ? { new_sqlite_classes: classes(step.new_sqlite_classes) } : {}),
+    ...(step.deleted_classes ? { deleted_classes: classes(step.deleted_classes) } : {}),
+    ...(renamed.length ? { renamed_classes: renamed } : {}),
+  };
 }
 
 // Durable Object migrations the Worker has not had yet, after the tag it last took.

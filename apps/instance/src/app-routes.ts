@@ -177,7 +177,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           if (other && body.takeOver !== other) {
             throw new TakeOver(other, `${address} is served now by the Worker ${other}, outside this instance. Moving ${app.name} there takes the address over: ${other} stops serving it once ${app.name} is deployed, and nothing else of ${other} changes.`);
           }
-          Object.assign(patch, { address, zone: { id: zone.id, name: zone.name }, moved: [...(app.moved ?? []), { address: app.address, zone: app.zone }], ...(other ? { takeOver: other } : {}) });
+          Object.assign(patch, { address, zone: { id: zone.id, name: zone.name }, moved: [...(app.moved ?? []).filter((m) => m.address !== address), { address: app.address, zone: app.zone }], ...(other ? { takeOver: other } : {}) });
         }
         await ctx.apps.patch(app.name, patch);
         if (patch.admins) {
@@ -237,15 +237,26 @@ class TakeOver extends SetupError {
 }
 
 // Workers outside the instance serving the address now; a hostname serves one Worker at a time.
+// The instance's own Worker and its apps' Workers are never offered to take an address from.
 async function servedBy(ctx: AppContext, record: InstanceRecord, address: string, name: string): Promise<string[]> {
-  const domains = await stored(ctx).domains(record.account, address);
-  return [...new Set(domains.filter((d) => d.hostname === address && d.service !== name).map((d) => d.service))];
+  const apps = await ctx.apps.list();
+  const domains = (await stored(ctx).domains(record.account, address)).filter((d) => d.hostname === address && d.service !== name);
+  for (const d of domains) {
+    const app = apps.find((a) => d.service === a.name || d.service.startsWith(`${a.name}--`));
+    if (d.service === record.script || app) throw new SetupError(`${address} is served by ${app ? `the app ${app.name}` : "this instance itself"}; choose another address.`);
+  }
+  return [...new Set(domains.map((d) => d.service))];
 }
 
 async function checkNewAddress(ctx: AppContext, record: InstanceRecord, address: string, name: string) {
   if (!HOSTNAME.test(address)) throw new SetupError("The address must be a hostname, like pages.example.com.");
-  const taken = (await ctx.apps.list()).find((a) => a.name !== name && (address === a.address || address.endsWith(`.${a.address}`) || a.address.endsWith(`.${address}`)));
-  if (taken) throw new SetupError(`${address} overlaps ${taken.name}'s address ${taken.address}; each app gets an address of its own.`);
+  const overlaps = (other: string) => address === other || address.endsWith(`.${other}`) || other.endsWith(`.${address}`);
+  for (const a of await ctx.apps.list()) {
+    if (a.name === name) continue;
+    if (overlaps(a.address)) throw new SetupError(`${address} overlaps ${a.name}'s address ${a.address}; each app gets an address of its own.`);
+    const leaving = (a.moved ?? []).find((m) => overlaps(m.address));
+    if (leaving) throw new SetupError(`${address} overlaps ${leaving.address}, which ${a.name} is moving away from; deploy ${a.name} first.`);
+  }
   if (address === ctx.self.host) throw new SetupError("That is this instance's own address.");
   const zone = zoneFor(address, await stored(ctx).zones(record.account));
   if (!zone) throw new SetupError(`${address} is not in any of this account's domains; add its domain to Cloudflare first, or choose an address under one of them.`);

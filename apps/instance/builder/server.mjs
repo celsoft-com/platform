@@ -237,29 +237,56 @@ const GIT = join(WORK, "git");
 const remote = (repo) => `${process.env.GIT_REMOTE ?? "https://github.com/"}${repo}.git`;
 const header = (token) => `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 
-// A git command that reaches GitHub, with the token for that repo, if any, from the environment.
-function gitEnv({ sourceToken, token, author }) {
-  return {
-    ...(sourceToken ? { SOURCE_AUTH: header(sourceToken) } : {}),
-    ...(token ? { TARGET_AUTH: header(token) } : {}),
-    ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email } : {}),
+const HEX = /^[0-9a-f]{40}$/;
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+// Runs git with its arguments as given, never through a shell, so nothing in a repo name, branch,
+// tag or message can run a command. A token reaches git only through its environment.
+function git(args, { auth, author, input, quiet } = {}) {
+  note(`$ git ${args.join(" ")}`);
+  const env = {
+    ...process.env,
     GIT_TERMINAL_PROMPT: "0",
+    ...(auth ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: header(auth) } : {}),
+    ...(author ? { GIT_AUTHOR_NAME: author.name, GIT_AUTHOR_EMAIL: author.email, GIT_COMMITTER_NAME: author.name, GIT_COMMITTER_EMAIL: author.email } : {}),
   };
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd: GIT, env });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk;
+      if (!quiet) note(chunk);
+    });
+    child.stderr.on("data", note);
+    child.on("error", reject);
+    child.on("exit", (code) => resolve({ code, stdout: quiet ? stdout : stdout.trim() }));
+    child.stdin.end(input ?? "");
+  });
 }
-const fromSource = (input) => (input.sourceToken ? `git -c "http.https://github.com/.extraheader=$SOURCE_AUTH"` : "git");
-const toTarget = `git -c "http.https://github.com/.extraheader=$TARGET_AUTH"`;
+
+async function gitOk(args, options) {
+  const result = await git(args, options);
+  if (result.code !== 0) throw new Failed(`\`git ${args.join(" ")}\` failed with code ${result.code}`);
+  return result.stdout;
+}
+
+function checkGitInput(input) {
+  if (!REPO_NAME.test(input.source ?? "") || !REPO_NAME.test(input.target ?? "")) throw new Failed("a repo must be owner/name");
+  if (!HEX.test(input.commit ?? "") || (input.base !== undefined && !HEX.test(input.base))) throw new Failed("a commit must be a full SHA");
+  if (input.branch !== undefined && (!/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.startsWith("-"))) throw new Failed("not a branch name");
+}
 
 async function freshGit() {
   await rm(GIT, { recursive: true, force: true });
   await mkdir(GIT, { recursive: true });
-  await sh("git init -q -b main", GIT);
+  await gitOk(["init", "-q", "-b", "main"]);
 }
 
 async function clone(input) {
+  checkGitInput(input);
   await freshGit();
-  const env = gitEnv(input);
-  await sh(`${fromSource(input)} fetch -q --no-tags ${remote(input.source)} ${input.commit}`, GIT, env);
-  await sh(`${toTarget} push -q ${remote(input.target)} ${input.commit}:refs/heads/main`, GIT, env);
+  await gitOk(["fetch", "-q", "--no-tags", remote(input.source), input.commit], { auth: input.sourceToken });
+  await gitOk(["push", "-q", remote(input.target), `${input.commit}:refs/heads/main`], { auth: input.token });
   note(`cloned ${input.source} at ${input.commit.slice(0, 7)} into ${input.target}`);
   return { commit: input.commit };
 }
@@ -268,46 +295,48 @@ async function clone(input) {
 // history merges as git does; one that started as a copy of its files, as Deploy to Cloudflare
 // makes, takes the source's changes since the commit it started from.
 async function merge(input) {
+  checkGitInput(input);
   await freshGit();
-  const env = gitEnv(input);
-  await sh(`${toTarget} fetch -q --no-tags ${remote(input.target)} refs/heads/${input.branch}`, GIT, env);
-  await sh("git checkout -q -B work FETCH_HEAD", GIT, env);
-  await sh(`${fromSource(input)} fetch -q --no-tags ${remote(input.source)} ${input.commit}`, GIT, env);
+  const { author, message } = input;
+  await gitOk(["fetch", "-q", "--no-tags", remote(input.target), `refs/heads/${input.branch}`], { auth: input.token });
+  await gitOk(["checkout", "-q", "-B", "work", "FETCH_HEAD"]);
+  await gitOk(["fetch", "-q", "--no-tags", remote(input.source), input.commit], { auth: input.sourceToken });
   const source = input.commit;
-  if ((await capture(`git merge-base --is-ancestor ${source} HEAD`, GIT)).code === 0) {
+  if ((await git(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
     note("already up to date");
-    return { commit: (await capture("git rev-parse HEAD", GIT)).stdout, upToDate: true };
+    return { commit: await gitOk(["rev-parse", "HEAD"]), upToDate: true };
   }
-  const conflicts = async () => (await capture("git diff --name-only --diff-filter=U", GIT)).stdout.split("\n").filter(Boolean);
+  const conflicts = async () => (await git(["diff", "--name-only", "--diff-filter=U"])).stdout.split("\n").filter(Boolean);
   let commit;
-  if ((await capture(`git merge-base HEAD ${source}`, GIT)).code === 0) {
-    if ((await capture(`git merge -q -m ${JSON.stringify(input.message)} ${source}`, GIT, env)).code !== 0) {
+  if ((await git(["merge-base", "HEAD", source])).code === 0) {
+    if ((await git(["merge", "-q", "-m", message, source], { author })).code !== 0) {
       const files = await conflicts();
-      await capture("git merge --abort", GIT);
+      await git(["merge", "--abort"]);
       return { conflicts: files };
     }
-    commit = (await capture("git rev-parse HEAD", GIT)).stdout;
+    commit = await gitOk(["rev-parse", "HEAD"]);
   } else {
     let base = input.base;
     if (!base) {
-      const root = (await capture("git rev-list --max-parents=0 HEAD", GIT)).stdout.split("\n").at(-1);
-      const started = (await capture(`git log -1 --format=%cI ${root}`, GIT)).stdout;
-      base = (await capture(`git rev-list -1 --before=${JSON.stringify(started)} ${source}`, GIT)).stdout;
+      const root = (await gitOk(["rev-list", "--max-parents=0", "HEAD"])).split("\n").at(-1);
+      const started = await gitOk(["log", "-1", "--format=%cI", root]);
+      base = await gitOk(["rev-list", "-1", `--before=${started}`, source]);
       if (!base) throw new Failed(`the repo shares no history with ${input.source}, and no source commit is older than its first commit, so there is nothing to merge from`);
       note(`the repo started from ${input.source} at ${base.slice(0, 7)}`);
     }
-    if (!(await capture(`git diff --name-only ${base} ${source}`, GIT)).stdout) {
+    if (!(await gitOk(["diff", "--name-only", base, source]))) {
       note("the source has not changed since the repo started");
-      return { commit: (await capture("git rev-parse HEAD", GIT)).stdout, upToDate: true };
+      return { commit: await gitOk(["rev-parse", "HEAD"]), upToDate: true };
     }
-    if ((await capture(`git diff --binary ${base} ${source} | git apply --3way --index`, GIT, env)).code !== 0) {
+    const patch = await gitOk(["diff", "--binary", base, source], { quiet: true });
+    if ((await git(["apply", "--3way", "--index"], { input: patch })).code !== 0) {
       const files = await conflicts();
       return { conflicts: files.length ? files : ["(the changes did not apply)"] };
     }
-    const tree = (await capture("git write-tree", GIT)).stdout;
-    commit = (await capture(`git commit-tree ${tree} -p HEAD -p ${source} -m ${JSON.stringify(input.message)}`, GIT, env)).stdout;
+    const tree = await gitOk(["write-tree"]);
+    commit = await gitOk(["commit-tree", tree, "-p", "HEAD", "-p", source, "-m", message], { author });
   }
-  await sh(`${toTarget} push -q ${remote(input.target)} ${commit}:refs/heads/${input.branch}`, GIT, env);
+  await gitOk(["push", "-q", remote(input.target), `${commit}:refs/heads/${input.branch}`], { auth: input.token });
   note(`merged ${input.source} at ${source.slice(0, 7)} into ${input.target}`);
   return { commit, merged: source };
 }
