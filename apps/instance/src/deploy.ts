@@ -148,8 +148,8 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
 
     // The build: nothing in the machine can reach anything but this app.
     const builder = env.builder(run.id);
-    await started(env, builder, say);
     try {
+      await started(env, builder, say);
       const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
       await step("/source", await source.tarball(commit));
       await say.done("The build machine has the source.");
@@ -232,12 +232,12 @@ async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise
   for (;;) {
     // A machine still starting can leave a request unanswered, so each ask gets its own limit.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const silent = new Promise<Response>((done) => (timer = setTimeout(() => done(new Response("no answer in 20 seconds", { status: 504 })), 20_000)));
-    const asked = machine.fetch(new Request("http://builder/log")).catch((error: unknown) => new Response(String(error), { status: 503 }));
+    const silent = new Promise<Response>((done) => (timer = setTimeout(() => done(new Response("no answer in 45 seconds", { status: 504 })), 45_000)));
+    const asked = machine.fetch(new Request("http://builder/start")).catch((error: unknown) => new Response(String(error), { status: 503 }));
     const response = await Promise.race([asked, silent]).finally(() => clearTimeout(timer));
     if (response.ok) return;
     const text = await response.text().catch(() => "");
-    if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 200)}` : ""}); deploy again.`);
+    if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 400)}` : ""}); deploy again.`);
     if (!said) await say.done("Waiting for the machine to start.");
     said = true;
     await env.sleep(10_000);
@@ -266,8 +266,8 @@ async function mergeSource(env: DeployEnv, app: App, run: Run, say: Reporter): P
   const token = await new Source(app.repo.owner, app.repo.name, env.github, env.fetcher).writeToken();
   const sourceToken = await new Source(m.source.owner, m.source.name, env.github, env.fetcher).token();
   const git = env.builder(`git-${run.id}`);
-  await started(env, git, say);
   try {
+    await started(env, git, say);
     const input = { source: from, commit: m.commit, target: into, branch: app.repo.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(app.source && !m.clone ? { base: app.source.commit } : {}), author: { name: m.author, email: m.author }, message: `Update from ${from} ${m.ref}` };
     const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(git, run, "Merging the source", m.clone ? "/git/clone" : "/git/merge", JSON.stringify(input));
     if (result.conflicts) throw new SetupError(`${from} ${m.ref} changes what ${into} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then deploy.`);

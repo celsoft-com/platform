@@ -147,6 +147,20 @@ export class AppRuns extends DurableObject<Env> {
 export class Builder extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = "20m";
+
+  // Starting answers with Cloudflare's reason when the machine cannot start, causes included,
+  // where a request through the machine would only say none is available.
+  override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname !== "/start") return super.fetch(request);
+    try {
+      await this.startAndWaitForPorts(this.defaultPort, { instanceGetTimeoutMS: 15_000, portReadyTimeoutMS: 15_000 });
+      return new Response("started");
+    } catch (error) {
+      const reasons: string[] = [];
+      for (let e: unknown = error; e && reasons.length < 4; e = e instanceof Error ? e.cause : undefined) reasons.push(e instanceof Error ? e.message : String(e));
+      return new Response(reasons.join("; because: "), { status: 503 });
+    }
+  }
 }
 
 function stateStub(env: Env) {

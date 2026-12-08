@@ -419,9 +419,10 @@ describe("refusals", () => {
       const r = run();
       const clock = () => new Date(Date.UTC(2026, 10, 22, 12, minutes++));
       const deployed = deploy(env({ now: clock }), APP, r, async () => {}).catch((error: Error) => error);
-      for (let i = 0; i < 20 && !(await Promise.race([deployed.then(() => true), Promise.resolve(false)])); i++) await vi.advanceTimersByTimeAsync(20_000);
-      expect(String(await deployed)).toContain("The machine did not start in 6 minutes (504: no answer in 20 seconds)");
+      for (let i = 0; i < 20 && !(await Promise.race([deployed.then(() => true), Promise.resolve(false)])); i++) await vi.advanceTimersByTimeAsync(45_000);
+      expect(String(await deployed)).toContain("The machine did not start in 6 minutes (504: no answer in 45 seconds)");
       expect(r.done).toContain("Waiting for the machine to start.");
+      expect(silent.destroyed).toBe(true);
     } finally {
       vi.useRealTimers();
     }
