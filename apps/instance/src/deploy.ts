@@ -56,6 +56,8 @@ export interface DeployEnv {
   builder: (run: string) => Builder;
   // The app's own secrets, as its admins set them.
   appSecrets: Record<string, string>;
+  // What this instance made, by "hyperdrive:<name>" or "bucket:<name>"; nothing else is reused or deleted.
+  owned: { has(resource: string): Promise<boolean>; set(resource: string, owned: boolean): Promise<void> };
   fetcher: typeof fetch;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
@@ -438,8 +440,14 @@ async function backup(env: DeployEnv, project: string, prod: Branch, branches: B
   await say.done(`Backed up the prod database as ${name}.`);
 }
 
+// Another of the account's resources by an app's name is never reused or deleted, only named.
+const notOurs = (what: string, name: string) =>
+  new SetupError(`The account already has a ${what} named ${name} that this instance did not make, so it will not use or change it. Remove that ${what} if nothing needs it, or add the app under another name.`);
+
 async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: Reporter): Promise<string> {
   const existing = (await env.cf.hyperdriveList(env.account)).find((h) => h.name === name);
+  if (existing && !(await env.owned.has(`hyperdrive:${name}`))) throw notOurs("Hyperdrive connection", name);
+  await env.owned.set(`hyperdrive:${name}`, true);
   const url = new URL(uri);
   if (existing && existing.origin.host === url.hostname && existing.origin.user === decodeURIComponent(url.username)) return existing.id;
   const saved = await env.cf.saveHyperdrive(env.account, existing?.id, name, uri);
@@ -448,7 +456,10 @@ async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: 
 }
 
 async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, say: Reporter): Promise<void> {
-  if (!(await env.cf.bucketExists(env.account, bucket))) {
+  const exists = await env.cf.bucketExists(env.account, bucket);
+  if (exists && !(await env.owned.has(`bucket:${bucket}`))) throw notOurs("file bucket", bucket);
+  await env.owned.set(`bucket:${bucket}`, true);
+  if (!exists) {
     await env.cf.createBucket(env.account, bucket);
     if (preview) await env.cf.expireBucket(env.account, bucket, PREVIEW_FILES_DAYS);
     await say.done(`Made the file bucket ${bucket}${preview ? `, whose files expire after ${PREVIEW_FILES_DAYS} days` : ""}.`);
@@ -563,8 +574,9 @@ async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, 
     await say.done(`Deleted the Worker ${worker} and its address.`);
   }
   const h = (await env.cf.hyperdriveList(env.account)).find((x) => x.name === hyperdrive);
-  if (h) {
+  if (h && (await env.owned.has(`hyperdrive:${hyperdrive}`))) {
     await env.cf.deleteHyperdrive(env.account, h.id);
+    await env.owned.set(`hyperdrive:${hyperdrive}`, false);
     await say.done(`Deleted the Hyperdrive connection ${hyperdrive}.`);
   }
 }
@@ -599,9 +611,10 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
     await say.done("Deleted the app's Neon project and every backup in it.");
   }
   for (const bucket of [prod.bucket, names(app.name, { kind: "preview", pr: 0 }).bucket]) {
-    if (!(await env.cf.bucketExists(env.account, bucket))) continue;
+    if (!(await env.cf.bucketExists(env.account, bucket)) || !(await env.owned.has(`bucket:${bucket}`))) continue;
     try {
       await env.cf.deleteBucket(env.account, bucket);
+      await env.owned.set(`bucket:${bucket}`, false);
       await say.done(`Deleted the file bucket ${bucket}.`);
     } catch {
       await env.cf.expireBucket(env.account, bucket, 1);

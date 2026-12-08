@@ -9,6 +9,7 @@ export class MemoryApps implements AppStore {
   queued: Run[] = [];
   history = new Map<string, Run[]>();
   held = new Map<string, unknown>();
+  owned = new Set<string>();
 
   async list() {
     return [...this.apps.values()];
@@ -47,6 +48,13 @@ export class MemoryApps implements AppStore {
   }
   async hold(key: string, value: unknown) {
     this.held.set(key, structuredClone(value));
+  }
+  async owns(resource: string) {
+    return this.owned.has(resource);
+  }
+  async own(resource: string, owned: boolean) {
+    if (owned) this.owned.add(resource);
+    else this.owned.delete(resource);
   }
   async take(key: string) {
     const value = this.held.get(key);

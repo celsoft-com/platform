@@ -1,7 +1,7 @@
 // The admin API for apps: adding one from its repo, its page, deploying it, its secrets and its
 // removal, each scoped to who is asking; and the GitHub events and checks that deploy apps by themselves.
 
-import { APP_NAME, CONFIG_FILE, HOSTNAME, needs, readConfig, zoneFor, type App, type Upstream } from "./apps.ts";
+import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, type App, type Upstream } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { machineStep, remove, type Builder, type DeployEnv, type Merge, type Run } from "./deploy.ts";
@@ -30,6 +30,7 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     ...(github(ctx) ? { github: github(ctx)! } : {}),
     builder: ctx.builder ?? (() => ({ fetch: async () => Response.json({ error: "no build machine" }, { status: 500 }), destroy: async () => {} })),
     appSecrets,
+    owned: { has: (r) => ctx.apps.owns(r), set: (r, owned) => ctx.apps.own(r, owned) },
     fetcher,
     now: () => new Date(),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -311,6 +312,12 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (await ctx.apps.get(name)) throw new SetupError(`There is already an app named ${name}.`);
   const cf = stored(ctx);
   if (name === record.script || (await cf.script(record.account, name))) throw new SetupError(`This Cloudflare account already has a Worker named ${name}; choose another name.`);
+  const n = names(name, { kind: "prod" });
+  const taken = [
+    ...((await cf.hyperdriveList(record.account)).some((h) => h.name === n.hyperdrive) && !(await ctx.apps.owns(`hyperdrive:${n.hyperdrive}`)) ? [`a Hyperdrive connection named ${n.hyperdrive}`] : []),
+    ...(await Promise.all([n.bucket, names(name, { kind: "preview", pr: 0 }).bucket].map(async (b) => ((await cf.bucketExists(record.account, b)) && !(await ctx.apps.owns(`bucket:${b}`)) ? [`a file bucket named ${b}`] : [])))).flat(),
+  ];
+  if (taken.length) throw new SetupError(`This Cloudflare account already has ${taken.join(" and ")} that this instance did not make; choose another name.`);
   const zone = await checkNewAddress(ctx, record, address, name);
   const others = await servedBy(ctx, record, address, name);
   if (others.length) throw new SetupError(`${address} is served now by the Worker ${others.join(", ")}, outside this instance. Add the app at another address, then move it to ${address} from its Settings, which offers to take the address over.`);

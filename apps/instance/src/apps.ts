@@ -152,6 +152,10 @@ export interface AppStore {
   // Keeps an Add app between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;
+  // The Hyperdrive connections and buckets this instance made, such as "bucket:blog--files", so it
+  // never takes over or deletes one of the account's others that happens to share a name.
+  owns(resource: string): Promise<boolean>;
+  own(resource: string, owned: boolean): Promise<void>;
 }
 
 export const appAdmins = async (apps: AppStore) => [...new Set((await apps.list()).flatMap((a) => a.admins))];

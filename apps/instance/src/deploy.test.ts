@@ -268,6 +268,7 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   resend: new Resend("resend", world.fetch),
   builder: () => builder,
   appSecrets: {},
+  owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
   fetcher: world.fetch,
   now: () => new Date("2026-11-22T12:00:00Z"),
   sleep: async () => {},
@@ -278,9 +279,13 @@ const run = (over: Partial<Run> = {}): Run => ({ id: "r1", app: "pages", kind: "
 
 const binding = (type: string) => world.upload!.metadata.bindings.filter((b: { type: string }) => b.type === type);
 
+// What the instance made, as its storage keeps it across runs.
+let owned: Set<string>;
+
 beforeEach(() => {
   world = new World();
   builder = new FakeBuilder();
+  owned = new Set();
 });
 
 describe("deploying to prod", () => {
@@ -456,6 +461,35 @@ describe("removing", () => {
     await remove(env(), app, true, []);
     expect(world.projects.has("proj-1")).toBe(false);
     expect(world.buckets.has("pages--files")).toBe(false);
+  });
+
+  test("never deletes a Hyperdrive connection or bucket of the same name that the instance did not make", async () => {
+    world.hyperdrives.push({ id: "theirs", name: "pages", origin: { host: "db.elsewhere", user: "them", database: "d" } });
+    world.buckets.add("pages--files");
+    await remove(env(), { ...APP, resources: {} }, true, []);
+    expect(world.hyperdrives.map((h) => h.id)).toEqual(["theirs"]);
+    expect(world.buckets.has("pages--files")).toBe(true);
+  });
+});
+
+describe("resources the instance did not make", () => {
+  test("a deploy refuses another Hyperdrive connection by the app's name, and leaves it as it was", async () => {
+    const theirs = { id: "theirs", name: "pages", origin: { host: "db.elsewhere", user: "them", database: "d" } };
+    world.hyperdrives.push(structuredClone(theirs));
+    const r = run();
+    await expect(deploy(env(), APP, r, async () => {})).rejects.toThrow("Hyperdrive connection named pages that this instance did not make");
+    expect(world.hyperdrives).toEqual([theirs]);
+  });
+
+  test("a deploy refuses another bucket by the app's name, and finds its own again after a remove that kept data", async () => {
+    world.buckets.add("pages--files");
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("file bucket named pages--files that this instance did not make");
+
+    world = new World();
+    await deploy(env(), APP, run(), async () => {});
+    await remove(env(), { ...APP, resources: { neonProject: "proj-1" } }, false, []);
+    await deploy(env(), { ...APP, resources: { neonProject: "proj-1" } }, run(), async () => {});
+    expect(world.buckets.has("pages--files")).toBe(true);
   });
 });
 

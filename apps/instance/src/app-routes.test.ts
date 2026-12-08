@@ -18,6 +18,9 @@ const BOB: Viewer = { email: "bob@example.com", role: "app" };
 let apps: MemoryApps;
 let policy: string[];
 let scripts: string[];
+// Hyperdrive connections and R2 buckets in the account, by name.
+let hyperdrives: string[];
+let buckets: string[];
 // Workers custom domains in the account, as hostname and the Worker it serves.
 let domains: { hostname: string; service: string }[];
 let gh: GitHubApp;
@@ -37,6 +40,9 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const ok = (result: unknown) => Response.json({ success: true, result });
   if (url.host === "api.cloudflare.com") {
     if (url.pathname.endsWith("/workers/scripts")) return ok(scripts.map((id) => ({ id })));
+    if (url.pathname.endsWith("/hyperdrive/configs")) return ok(hyperdrives.map((name, i) => ({ id: `h${i}`, name, origin: {} })));
+    const bucket = /\/r2\/buckets\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (bucket) return buckets.includes(bucket) ? ok({ name: bucket }) : Response.json({ success: false, errors: [{ code: 10006, message: "The specified bucket does not exist." }] }, { status: 404 });
     if (url.pathname.endsWith("/workers/domains")) return ok(domains.filter((d) => d.hostname === url.searchParams.get("hostname")).map((d, i) => ({ id: `d${i}`, zone_id: "z1", ...d })));
     if (url.pathname.startsWith("/client/v4/zones")) return ok([{ id: "z1", name: "acme.dev" }]);
     if (url.pathname.endsWith("/access/policies") || url.pathname.includes("/access/policies?")) return ok([{ id: "p1", name: "platform super admin" }]);
@@ -116,6 +122,8 @@ beforeEach(() => {
   record = structuredClone(RECORD);
   policy = ["ann@example.com", "pat@example.com"];
   scripts = ["platform"];
+  hyperdrives = [];
+  buckets = [];
   domains = [];
   readTokens = [];
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
@@ -158,7 +166,7 @@ describe("adding an app", () => {
     expect(readTokens).toContainEqual({ metadata: "read" });
   });
 
-  test("refuses an address outside the account's domains, one another app overlaps, a Worker name already taken, and a repo name already taken", async () => {
+  test("refuses an address outside the account's domains, one another app overlaps, a Worker, Hyperdrive or bucket name already taken, and a repo name already taken", async () => {
     expect((await call(PLATFORM, "add", { ...add, address: "pages.elsewhere.com" })).body.error).toContain("not in any of this account's domains");
     await apps.put(app("blog", { address: "acme.dev" }));
     expect((await call(PLATFORM, "add", add)).body.error).toContain("overlaps blog");
@@ -166,6 +174,12 @@ describe("adding an app", () => {
     scripts.push("pages");
     expect((await call(PLATFORM, "add", add)).body.error).toContain("already has a Worker named pages");
     scripts.pop();
+    hyperdrives.push("pages");
+    buckets.push("pages--previews");
+    expect((await call(PLATFORM, "add", add)).body.error).toContain("already has a Hyperdrive connection named pages and a file bucket named pages--previews that this instance did not make");
+    await apps.own("hyperdrive:pages", true);
+    await apps.own("bucket:pages--previews", true);
+    expect((await call(PLATFORM, "add", add)).body.error ?? "").not.toContain("did not make");
     repos.set("acme/pages", { id: 50, private: true });
     expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages already exists");
   });

@@ -69,6 +69,15 @@ export class InstanceState extends DurableObject {
     return held && Date.now() - held.at < 3_600_000 ? held.value : undefined;
   }
 
+  async owns(resource: string): Promise<boolean> {
+    return (await this.ctx.storage.get(`owned:${resource}`)) === true;
+  }
+
+  async own(resource: string, owned: boolean): Promise<void> {
+    if (owned) await this.ctx.storage.put(`owned:${resource}`, true);
+    else await this.ctx.storage.delete(`owned:${resource}`);
+  }
+
   async setAppSecret(name: string, key: string, value: string | undefined): Promise<void> {
     const secrets = await this.appSecrets(name);
     if (value === undefined) delete secrets[key];
@@ -164,6 +173,8 @@ function apps(env: Env): AppStore {
     enqueue: (run, host) => runs(run.app).enqueue(run, host),
     hold: (key, value) => stub.hold(key, value),
     take: (key) => stub.take(key),
+    owns: (resource) => stub.owns(resource),
+    own: (resource, owned) => stub.own(resource, owned),
   };
 }
 
