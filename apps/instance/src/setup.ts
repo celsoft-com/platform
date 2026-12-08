@@ -117,6 +117,7 @@ export async function checkToken(cf: Cloudflare, account: string, script: string
   });
   await check("Hyperdrive", () => cf.hyperdrives(account));
   await check("R2 storage", () => cf.buckets(account));
+  await check("Containers", () => cf.containerApplications(account));
   let zones: Zone[] = [];
   if (await check("", async () => (zones = await cf.zones(account)))) {
     if (!zones.length) throw new SetupError("The token reaches none of this account's domains; edit it in Cloudflare so its zone permissions cover all zones, then paste it again.");

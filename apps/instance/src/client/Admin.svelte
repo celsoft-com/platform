@@ -19,6 +19,8 @@
     permissions?: string[];
     instance?: Instance;
     agents?: Agent[];
+    // Why apps cannot be built here, when the instance has no build machine.
+    machine?: string;
   }
 
   interface Agent {
@@ -257,6 +259,7 @@
         <span class="body-sm who">{state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}</span>
       </header>
       <div class="body-area">
+        <Report error={state.machine} />
         <Report done={report.done} error={report.error} />
         {#if active === 'settings' && settings}
           <Settings

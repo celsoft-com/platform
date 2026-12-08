@@ -56,6 +56,7 @@ class World {
   // Tokens the instance's GitHub App minted, with what each may do.
   tokens: { token: string; permissions: Record<string, string> }[] = [];
   files: Record<string, string> = { "platform.jsonc": PAGES };
+  containerApps: { id: string; name: string; durable_objects: { namespace_id: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -74,6 +75,8 @@ class World {
 
     if (host === "api.cloudflare.com") {
       let m: RegExpExecArray | null;
+      if (path === "/client/v4/accounts/acct/workers/durable_objects/namespaces") return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
+      if (path === "/client/v4/accounts/acct/containers/applications") return ok(this.containerApps);
       if (path === "/client/v4/accounts/acct/workers/scripts" && method === "GET") return ok([...this.scripts].map(([id, s]) => ({ id, migration_tag: s.migration_tag })));
       if ((m = /\/workers\/scripts\/([^/]+)\/secrets$/.exec(path))) return ok(this.scripts.get(decodeURIComponent(m[1]!))?.secrets.map((name) => ({ name })) ?? []);
       if ((m = /\/workers\/scripts\/([^/]+)\/assets-upload-session$/.exec(path))) return ok({ jwt: "session-jwt", buckets: [["h1"]] });
@@ -426,6 +429,24 @@ describe("refusals", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test("with no container application for the instance's build machine, a run stops before starting one, saying why and what to do", async () => {
+    world.containerApps = [];
+    await expect(deploy(env({ script: "platform" }), APP, run(), async () => {})).rejects.toThrow("no container application for its Builder (Worker platform, namespace ns-builder)");
+    expect(builder.received["/start"]).toBeUndefined();
+    expect(builder.destroyed).toBe(true);
+
+    world.containerApps = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
+    await deploy(env({ script: "platform" }), APP, run(), async () => {});
+    expect(builder.received["/start"]).toBeDefined();
+  });
+
+  test("a machine Cloudflare has no container application for fails at once, with what to do", async () => {
+    builder.fetch = async () => new Response("There is no container application assigned to this Durable Object namespace", { status: 503 });
+    const r = run();
+    await expect(deploy(env(), APP, r, async () => {})).rejects.toThrow("This instance has no build machine: Cloudflare said \"There is no container application assigned");
+    expect(r.done).not.toContain("Waiting for the machine to start.");
   });
 
   test("a failed build shows the build's last lines and destroys the machine", async () => {

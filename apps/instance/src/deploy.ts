@@ -4,6 +4,7 @@
 
 import { readConfig, names, previewAddress, type App, type Target, type Features } from "./apps.ts";
 import { Cloudflare, SetupError, type Zone } from "./cloudflare.ts";
+import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { Source, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import { Resend, type MailDomain } from "./resend.ts";
@@ -47,6 +48,8 @@ export interface Builder {
 
 export interface DeployEnv {
   account: string;
+  // The instance's own Worker, whose build machine is checked before one is started.
+  script?: string;
   // Where the instance answers, for the links it puts on commits.
   host: string;
   cf: Cloudflare;
@@ -227,6 +230,10 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
 // A machine can take minutes to start, more so just after the instance is deployed, when
 // Cloudflare is still placing its image: wait for it to answer before the first step.
 async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise<void> {
+  if (env.script) {
+    const found = await machineProblem(env.cf, env.account, env.script);
+    if (found?.missing) throw new SetupError(found.problem);
+  }
   const deadline = env.now().getTime() + 6 * 60_000;
   let said = false;
   for (;;) {
@@ -237,6 +244,7 @@ async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise
     const response = await Promise.race([asked, silent]).finally(() => clearTimeout(timer));
     if (response.ok) return;
     const text = await response.text().catch(() => "");
+    if (text.includes(NO_APPLICATION)) throw new SetupError(`This instance has no build machine: Cloudflare said "${text.slice(0, 200)}". ${MACHINE_FIX}`);
     if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 400)}` : ""}); deploy again.`);
     if (!said) await say.done("Waiting for the machine to start.");
     said = true;

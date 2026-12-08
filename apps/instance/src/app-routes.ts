@@ -4,6 +4,7 @@
 import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, type App, type Upstream } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { claimed, stored, syncAccess, type Context } from "./complete.ts";
+import { machineProblem } from "./machine.ts";
 import { machineStep, remove, type Builder, type DeployEnv, type Merge, type Run } from "./deploy.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, installedOn, installUrl, parseRepo, Source, userToken, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
@@ -23,6 +24,7 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
   if (!secrets.CLOUDFLARE_API_TOKEN) throw new SetupError("This instance has no Cloudflare token; the super admin adds it in Settings.");
   return {
     account: record.account,
+    script: record.script,
     host,
     cf: new Cloudflare(secrets.CLOUDFLARE_API_TOKEN, fetcher, true),
     ...(secrets.NEON_API_KEY ? { neon: new Neon(secrets.NEON_API_KEY, fetcher) } : {}),
@@ -443,6 +445,8 @@ export async function instanceUpdate(ctx: AppContext, who: Viewer, done: string[
   const record = (await ctx.store.get())!;
   if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
   if (!ctx.builder) throw new SetupError("This instance has no machine to merge on.");
+  const missing = await machineProblem(stored(ctx), record.account, record.script);
+  if (missing?.missing) throw new SetupError(missing.problem);
   const gh = github(ctx);
   const from = `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`;
   const into = `${record.repo.owner}/${record.repo.name}`;

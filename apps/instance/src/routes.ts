@@ -3,9 +3,10 @@
 
 import { appRoute, githubEvent, instanceUpdate, instanceView, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
-import { APP_PERMISSIONS, PERMISSIONS, SetupError } from "./cloudflare.ts";
+import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
+import { machineProblem } from "./machine.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { TOKEN_URL } from "./token-links.ts";
@@ -107,7 +108,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   const record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who) } : {}) };
+    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who), ...(await machine(ctx, record)) } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
@@ -170,6 +171,19 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     }
   }
   return json({ error: "Not found." }, 404);
+}
+
+// Checked on every visit, so the first page after a deploy names a missing build machine before any app is added.
+async function machine(ctx: Context, record: InstanceRecord): Promise<{ machine?: string }> {
+  if (record.state !== "claimed" || !ctx.secrets.CLOUDFLARE_API_TOKEN) return {};
+  try {
+    const found = await machineProblem(new Cloudflare(ctx.secrets.CLOUDFLARE_API_TOKEN, ctx.fetcher, true), record.account, record.script);
+    return found ? { machine: found.problem } : {};
+  } catch (error) {
+    // A token that stopped working has its own page.
+    if (error instanceof SetupError) return {};
+    throw error;
+  }
 }
 
 // The setup an agent acting for the super admin may do: update the instance.

@@ -15,6 +15,7 @@ export const APP_PERMISSIONS = {
   zones: "Zone Read",
   dns: "DNS Edit",
   routes: "Workers Routes Edit",
+  containers: "Containers Read",
 } as const;
 
 type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS] | (typeof APP_PERMISSIONS)[keyof typeof APP_PERMISSIONS];
@@ -310,6 +311,14 @@ export class Cloudflare {
 
   deleteBucket(account: string, name: string) {
     return this.call<unknown>(APP_PERMISSIONS.r2, "DELETE", `/accounts/${account}/r2/buckets/${name}`);
+  }
+
+  durableObjectNamespaces(account: string) {
+    return this.call<{ id: string; class: string; script: string }[]>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`);
+  }
+
+  containerApplications(account: string) {
+    return this.call<{ id: string; name: string; durable_objects?: { namespace_id?: string } }[]>(APP_PERMISSIONS.containers, "GET", `/accounts/${account}/containers/applications`);
   }
 
   records(zone: string, name: string) {

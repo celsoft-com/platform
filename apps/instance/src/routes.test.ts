@@ -32,6 +32,8 @@ class FakeCloudflare {
     { id: "z1", name: "acme.dev" },
     { id: "z2", name: "acme.app" },
   ];
+  // The container application Cloudflare runs the instance's build machine from, once a deploy built it.
+  containerApps: { id: string; name: string; durable_objects?: { namespace_id?: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
   keys: CryptoKeyPair | undefined;
   private next = 0;
 
@@ -60,6 +62,8 @@ class FakeCloudflare {
     if (!match) return new Response(null, { status: 404 });
     const [, account, rest] = match as unknown as [string, string, string];
     if (rest === "/workers/scripts") return deny(PERMISSIONS.scripts) || ok(account === "acct" ? [{ id: "blog" }, { id: "platform" }] : [{ id: "elsewhere" }]);
+    if (rest === "/workers/durable_objects/namespaces") return deny(PERMISSIONS.scripts) || ok([{ id: "ns-state", class: "InstanceState", script: "platform" }, { id: "ns-builder", class: "Builder", script: "platform" }]);
+    if (rest === "/containers/applications") return deny(APP_PERMISSIONS.containers) || ok(this.containerApps);
     if (rest === "/hyperdrive/configs") return deny(APP_PERMISSIONS.hyperdrive) || ok([]);
     if (rest === "/r2/buckets") return deny(APP_PERMISSIONS.r2) || ok({ buckets: [] });
     if (rest.endsWith("/deployments")) return ok({ deployments: [{ versions: [{ version_id: rest.includes("/platform/") ? VERSION : "other-version" }] }] });
@@ -218,7 +222,7 @@ describe("refused tokens", () => {
   test("a token lacking what deploying apps needs is refused before anything changes, naming all it lacks", async () => {
     const { done, error } = await answer(submit("ann@example.com", NARROW));
     expect(done).toContain("Workers: reachable.");
-    expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.zones}.`);
+    expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.containers}, ${APP_PERMISSIONS.zones}.`);
     expect(store.record).toBeUndefined();
     expect(cf.secrets[TOKEN_SECRET]).toBeUndefined();
     expect(cf.policies).toEqual([]);
@@ -351,6 +355,7 @@ interface AdminState {
   setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
   settings?: Record<string, Record<string, unknown>>;
   tokenUrl?: string;
+  machine?: string;
 }
 
 describe("setup and settings", () => {
@@ -374,6 +379,22 @@ describe("setup and settings", () => {
     expect((await answer(admin("github/start", { owner: "acme" }))).error).toBeUndefined();
   });
 
+  test("a build machine is named on the admin page before any app is added only when Cloudflare has none", async () => {
+    expect((await state()).machine).toBeUndefined();
+
+    cf.containerApps = [];
+    const missing = (await state()).machine!;
+    expect(missing).toContain("no container application for its Builder (Worker platform, namespace ns-builder)");
+    expect(missing).toContain("npx wrangler deploy");
+
+    // One left by an earlier Worker of the same name is named, with why it blocks a new one.
+    cf.containerApps = [{ id: "c2", name: "platform-builder", durable_objects: { namespace_id: "ns-gone" } }];
+    expect((await state()).machine).toContain("platform-builder exists but serves another Durable Object namespace (ns-gone)");
+
+    cf.denied.add(APP_PERMISSIONS.containers);
+    expect((await state()).machine).toContain("its Cloudflare token lacks Containers Read");
+  });
+
   test("a revoked token is reported by the state, and every step that uses it says so", async () => {
     cf.secrets[TOKEN_SECRET] = "revoked";
     expect((await state()).setup?.tokenWorks).toBe(false);
@@ -386,7 +407,7 @@ describe("setup and settings", () => {
     const { done, error } = await answer(admin("token", { token: NARROW }));
     expect(done).toContain("Workers: reachable.");
     expect(done).toContain("Cloudflare Access: reachable.");
-    expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.zones}.`);
+    expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.containers}, ${APP_PERMISSIONS.zones}.`);
     expect(error).toContain(`${APP_PERMISSIONS.dns} and ${APP_PERMISSIONS.routes} could not be checked`);
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
   });
