@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type App } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { deploy, cleanup, namespaceId, pendingMigrations, remove, type Builder, type DeployEnv, type Run, type Wrangler } from "./deploy.ts";
@@ -408,6 +408,23 @@ describe("refusals", () => {
   test("a database with no Neon key", async () => {
     const { neon: _neon, ...noNeon } = env();
     await expect(deploy(noNeon, APP, run(), async () => {})).rejects.toThrow("no Neon key");
+  });
+
+  test("a machine that never answers stops the run after 6 minutes, however long each ask hangs", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const silent = Object.assign(new FakeBuilder(), { fetch: () => new Promise<Response>(() => {}) });
+      builder = silent;
+      let minutes = 0;
+      const r = run();
+      const clock = () => new Date(Date.UTC(2026, 10, 22, 12, minutes++));
+      const deployed = deploy(env({ now: clock }), APP, r, async () => {}).catch((error: Error) => error);
+      for (let i = 0; i < 20 && !(await Promise.race([deployed.then(() => true), Promise.resolve(false)])); i++) await vi.advanceTimersByTimeAsync(20_000);
+      expect(String(await deployed)).toContain("The machine did not start in 6 minutes (504: no answer in 20 seconds)");
+      expect(r.done).toContain("Waiting for the machine to start.");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a failed build shows the build's last lines and destroys the machine", async () => {

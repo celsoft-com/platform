@@ -227,12 +227,17 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
 // A machine can take minutes to start, more so just after the instance is deployed, when
 // Cloudflare is still placing its image: wait for it to answer before the first step.
 async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise<void> {
+  const deadline = env.now().getTime() + 6 * 60_000;
   let said = false;
-  for (let tries = 0; ; tries++) {
-    const response = await machine.fetch(new Request("http://builder/log")).catch((error: unknown) => new Response(String(error), { status: 503 }));
+  for (;;) {
+    // A machine still starting can leave a request unanswered, so each ask gets its own limit.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const silent = new Promise<Response>((done) => (timer = setTimeout(() => done(new Response("no answer in 20 seconds", { status: 504 })), 20_000)));
+    const asked = machine.fetch(new Request("http://builder/log")).catch((error: unknown) => new Response(String(error), { status: 503 }));
+    const response = await Promise.race([asked, silent]).finally(() => clearTimeout(timer));
     if (response.ok) return;
     const text = await response.text().catch(() => "");
-    if (tries >= 36) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 200)}` : ""}); deploy again.`);
+    if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 200)}` : ""}); deploy again.`);
     if (!said) await say.done("Waiting for the machine to start.");
     said = true;
     await env.sleep(10_000);
