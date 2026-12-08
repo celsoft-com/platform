@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Call a Platform Instance's admin API as an approved agent: mise run instance:api -- <GET|POST> <route, such as apps or apps/add> [json body]"
 set -euo pipefail
-set -a; source "$MISE_PROJECT_ROOT/.env.secrets"; set +a
+# The secrets come from the environment (coord-secrets run) or from .env.secrets.
+if [[ -f "$MISE_PROJECT_ROOT/.env.secrets" ]]; then set -a; source "$MISE_PROJECT_ROOT/.env.secrets"; set +a; fi
 method="${1:?GET or POST}"; route="${2:?route}"; body="${3:-}"
 args=(-sS -X "$method" -H "authorization: Bearer $PLATFORM_INSTANCE_KEY")
 [[ -n "$body" ]] && args+=(-H "content-type: application/json" --data "$body")
