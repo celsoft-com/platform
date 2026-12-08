@@ -27,7 +27,9 @@ let gh: GitHubApp;
 // Repos on GitHub by owner/name, and who the user token belongs to.
 let repos: Map<string, { id: number; private: boolean }>;
 let made: { path: string; body: Record<string, unknown> }[];
-let addedToInstallation: string[];
+// Repos the instance's app is on; GitHub puts it on a repo the app makes, unless told not to.
+let appOn: Set<string>;
+let githubSkipsApp: boolean;
 let readTokens: Record<string, string>[];
 const SOURCE_COMMIT = "e".repeat(40);
 
@@ -63,6 +65,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init.body)) as { name: string; private: boolean };
       made.push({ path: url.pathname, body, ...(auth === "token gho_user" ? {} : { wrongAuth: auth }) });
       repos.set(`acme/${body.name}`, { id: 99, private: body.private });
+      if (!githubSkipsApp) appOn.add(`acme/${body.name}`);
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
     if (url.pathname === "/users/acme/installation") return Response.json({ id: 5, repository_selection: "selected" });
@@ -72,7 +75,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ token: "ghs_owner_read" });
     }
     if (url.pathname.startsWith("/repos/celsoft-com/") && !url.pathname.endsWith("/installation") && auth !== "token ghs_owner_read") throw new Error(`read ${url.pathname} without the owner's token`);
-    if ((m = /^\/user\/installations\/5\/repositories\/(\d+)$/.exec(url.pathname)) && init?.method === "PUT") return addedToInstallation.push(m[1]!), new Response(null, { status: 204 });
+    if ((m = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(url.pathname)) && appOn.has(m[1]!)) return Response.json({ id: 5 });
     if ((m = /^\/repos\/([^/]+)\/([^/]+)$/.exec(url.pathname))) {
       const found = repos.get(`${m[1]}/${m[2]}`);
       return found ? Response.json({ id: found.id, name: m[2], private: found.private, default_branch: "main", owner: { login: m[1], id: m[1] === "acme" ? 2 : 1 } }) : Response.json({ message: "Not Found" }, { status: 404 });
@@ -128,7 +131,8 @@ beforeEach(() => {
   readTokens = [];
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
   made = [];
-  addedToInstallation = [];
+  appOn = new Set();
+  githubSkipsApp = false;
 });
 
 describe("adding an app", () => {
@@ -145,7 +149,6 @@ describe("adding an app", () => {
     const { body } = await call(PLATFORM, "authorized", { code: "good", state: authorize.searchParams.get("state") });
     expect(body.error).toBeUndefined();
     expect(made).toEqual([{ path: "/orgs/acme/repos", body: expect.objectContaining({ name: "pages", private: true }) }]);
-    expect(addedToInstallation).toEqual(["99"]);
     expect(apps.apps.get("pages")).toMatchObject({ repo: { owner: "acme", name: "pages", id: 99 }, address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "main", commit: SOURCE_COMMIT, clone: true, author: "pat@example.com" } })]);

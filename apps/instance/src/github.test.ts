@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { SetupError } from "./cloudflare.ts";
-import { checkApp, Source, type GitHubApp } from "./github.ts";
+import { checkApp, createRepo, Source, type GitHubApp } from "./github.ts";
 import { testApp } from "./test-keys.ts";
 
 let app: GitHubApp;
@@ -39,4 +39,17 @@ test("reading a repo when the app is not installed on its owner says so, instead
   await expect(read).rejects.toThrow(SetupError);
   await expect(read).rejects.toThrow("not installed on ann");
   expect(calls).not.toContain("/repos/celsoft-com/pages");
+});
+
+test("making an app's repo waits for GitHub to put the app on it, and never asks the admin's token to add it", async () => {
+  const made = { id: 99, name: "site", private: true, default_branch: "main", owner: { login: "ann", id: 3 } };
+  const asked = (on: boolean) => signedOnly({ "GET /user": { login: "ann" }, "POST /user/repos": made, ...(on ? { "GET /repos/ann/site/installation": { id: 9 } } : {}) });
+
+  const reached = asked(true);
+  expect(await createRepo(app, "gho_user", "site", "", reached.fetcher, Date.now(), 0)).toMatchObject({ owner: "ann", name: "site", id: 99 });
+  expect(reached.calls.filter((c) => c.startsWith("/user/installations"))).toEqual([]);
+
+  const never = asked(false);
+  await expect(createRepo(app, "gho_user", "site", "", never.fetcher, Date.now(), 0)).rejects.toThrow("installations/new/permissions?suggested_target_id=3&repository_ids[]=99");
+  expect(never.calls.filter((c) => c === "/repos/ann/site/installation")).toHaveLength(5);
 });
