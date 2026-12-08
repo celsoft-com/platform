@@ -351,7 +351,10 @@
         <span class="sd-setting-desc">{inst.repo ? `The repo Deploy to Cloudflare made, which Cloudflare deploys. Update merges ${inst.source}'s newer versions into it.` : 'Not known yet: install the app on the repo Deploy to Cloudflare made, with Only select repositories.'}</span>
       </div>
       <div class="sd-setting-control key">
-        {#if inst.repo}<span class="mono">{inst.repo}</span>{:else}<Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>{/if}
+        {#if inst.repo}
+          <span class="mono">{inst.repo}</span>
+          <Button size="sm" icon="git-branch" onclick={() => open(`https://github.com/${inst.repo}`)}>GitHub repo</Button>
+        {:else}<Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>{/if}
       </div>
     </div>
     {#if inst.repo}

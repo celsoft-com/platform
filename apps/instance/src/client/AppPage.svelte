@@ -118,6 +118,7 @@
       {#if page!.app.available}<Button variant="primary" size="sm" icon="refresh-cw" onclick={() => update()}>Update to {page!.app.available.ref}</Button>{/if}
       <Button variant={page!.app.available ? 'secondary' : 'primary'} size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
       <Button size="sm" icon="link" onclick={() => void window.open(`https://${page!.app.address}`, '_blank', 'noopener')}>Open</Button>
+      <Button size="sm" icon="git-branch" onclick={() => void window.open(`https://github.com/${page!.app.repo}${page!.app.dir ? `/tree/HEAD/${page!.app.dir}` : ''}`, '_blank', 'noopener')}>GitHub repo</Button>
       {#if page!.canManage}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}
     {/snippet}
   </PropertyList>
