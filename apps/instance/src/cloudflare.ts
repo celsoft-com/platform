@@ -116,8 +116,14 @@ export class Cloudflare {
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
     });
     const envelope = (await response.json().catch(() => undefined)) as Envelope<T> | undefined;
-    if (response.status === 401) throw this.stored ? new TokenRevoked() : new SetupError("Cloudflare did not accept this token; check it was copied whole and has not expired.");
     const said = envelope?.errors?.map((e) => `${e.code} ${e.message}`).join("; ") ?? "";
+    if (response.status === 401) {
+      if (!this.stored) throw new SetupError("Cloudflare did not accept this token; check it was copied whole and has not expired.");
+      // Some of Cloudflare's APIs, Containers among them, answer 401 for a permission the token lacks, so
+      // the token has stopped working only when a plain read of its accounts fails too.
+      if (path.startsWith("/accounts?") || !(await this.accounts().then(() => true, () => false))) throw new TokenRevoked();
+      throw new MissingPermission(permission, said);
+    }
     if (envelope?.errors?.some((e) => e.message.includes("access.api.error.not_enabled"))) throw new AccessNotEnabled(said);
     if (response.status === 403) throw new MissingPermission(permission, said);
     if (!response.ok || !envelope?.success) throw new CloudflareFailure(method, path, response.status, said);

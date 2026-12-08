@@ -34,6 +34,8 @@ class FakeCloudflare {
   ];
   // The container application Cloudflare runs the instance's build machine from, once a deploy built it.
   containerApps: { id: string; name: string; durable_objects?: { namespace_id?: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
+  // Cloudflare's Containers API answers 401, not 403, to a working token that lacks its permission.
+  containersUnauthorized = false;
   keys: CryptoKeyPair | undefined;
   private next = 0;
 
@@ -63,7 +65,7 @@ class FakeCloudflare {
     const [, account, rest] = match as unknown as [string, string, string];
     if (rest === "/workers/scripts") return deny(PERMISSIONS.scripts) || ok(account === "acct" ? [{ id: "blog" }, { id: "platform" }] : [{ id: "elsewhere" }]);
     if (rest === "/workers/durable_objects/namespaces") return deny(PERMISSIONS.scripts) || ok([{ id: "ns-state", class: "InstanceState", script: "platform" }, { id: "ns-builder", class: "Builder", script: "platform" }]);
-    if (rest === "/containers/applications") return deny(APP_PERMISSIONS.containers) || ok(this.containerApps);
+    if (rest === "/containers/applications") return (this.containersUnauthorized && Response.json({ success: false, errors: [{ code: 10000, message: "Unauthorized" }] }, { status: 401 })) || deny(APP_PERMISSIONS.containers) || ok(this.containerApps);
     if (rest === "/hyperdrive/configs") return deny(APP_PERMISSIONS.hyperdrive) || ok([]);
     if (rest === "/r2/buckets") return deny(APP_PERMISSIONS.r2) || ok({ buckets: [] });
     if (rest.endsWith("/deployments")) return ok({ deployments: [{ versions: [{ version_id: rest.includes("/platform/") ? VERSION : "other-version" }] }] });
@@ -392,7 +394,14 @@ describe("setup and settings", () => {
     expect((await state()).machine).toContain("platform-builder exists but serves another Durable Object namespace (ns-gone)");
 
     cf.denied.add(APP_PERMISSIONS.containers);
-    expect((await state()).machine).toContain("its Cloudflare token lacks Containers Read");
+    expect((await state()).machine).toContain("its Cloudflare token lacks");
+
+    // A 401 from Containers alone is a missing permission, never a token that stopped working.
+    cf.denied.clear();
+    cf.containersUnauthorized = true;
+    const refused = await state();
+    expect(refused.machine).toContain("its Cloudflare token lacks");
+    expect(refused.setup?.tokenWorks).toBe(true);
   });
 
   test("a revoked token is reported by the state, and every step that uses it says so", async () => {

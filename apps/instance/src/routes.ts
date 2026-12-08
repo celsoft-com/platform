@@ -3,7 +3,7 @@
 
 import { appRoute, githubEvent, instanceUpdate, instanceView, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
-import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError } from "./cloudflare.ts";
+import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
@@ -181,7 +181,8 @@ async function machine(ctx: Context, record: InstanceRecord): Promise<{ machine?
     return found ? { machine: found.problem } : {};
   } catch (error) {
     // A token that stopped working has its own page.
-    if (error instanceof SetupError) return {};
+    if (error instanceof TokenRevoked) return {};
+    if (error instanceof SetupError) return { machine: `The instance could not check its build machine: ${error.message}` };
     throw error;
   }
 }
