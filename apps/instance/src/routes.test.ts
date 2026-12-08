@@ -391,38 +391,83 @@ describe("setup and settings", () => {
     expect((await answer(admin("settings", { category: "cloudflare", changes: { token: TOKEN } }))).error).toContain(`missing ${APP_PERMISSIONS.hyperdrive}`);
   });
 
-  test("the GitHub App is created from a manifest and saved, and its webhooks checked", async () => {
+  test("the GitHub App is created from a manifest, then installed on the instance's repo, which the install names", async () => {
     const key = await githubStyleKey();
-    let installed: string[] = [];
+    const INSTANCE = `{ // made by Deploy to Cloudflare\n "name": "platform", "main": "apps/instance/src/worker.ts", }`;
+    const OTHER = JSON.stringify({ name: "other", main: "apps/instance/src/worker.ts" });
+    // Installations by id: which repos each was given, with each repo's root wrangler.jsonc.
+    const installs: Record<string, { selection: string; repos: Record<string, string | undefined> }> = {
+      "11": { selection: "selected", repos: { "acme/platform-deployed": INSTANCE, "acme/blog": undefined } },
+      "12": { selection: "all", repos: {} },
+      "13": { selection: "selected", repos: { "acme/blog": JSON.stringify({ name: "blog", main: "src/index.ts" }) } },
+      "14": { selection: "selected", repos: { "acme/other-instance": OTHER, "acme/platform-deployed": INSTANCE } },
+    };
+    // Repos the app reaches now, by its installation's id.
+    const reaches = new Map<string, string>();
     elsewhere = async (url, init) => {
       if (url.host !== "api.github.com") return undefined;
-      if (url.pathname === "/app-manifests/good-code/conversions") return Response.json({ id: 7, slug: "platform-acme", owner: { login: "acme" }, pem: key.pem, webhook_secret: "hook", client_id: "c", client_secret: "s" });
-      if (url.pathname === "/app/installations") {
-        const [head, body, signature] = new Headers(init?.headers).get("authorization")!.slice(7).split(".") as [string, string, string];
+      const auth = new Headers(init?.headers).get("authorization") ?? "";
+      let m: RegExpExecArray | null;
+      if (url.pathname === "/app-manifests/good-code/conversions") return Response.json({ id: 7, slug: "platform-acme", owner: { login: "acme", id: 2 }, pem: key.pem, webhook_secret: "hook", client_id: "c", client_secret: "s" });
+      if ((m = /^\/app\/installations\/(\d+)$/.exec(url.pathname)) && installs[m[1]!]) {
+        const [head, body, signature] = auth.slice(7).split(".") as [string, string, string];
         const raw = Uint8Array.from(atob(signature.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-        const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key.publicKey, raw, new TextEncoder().encode(`${head}.${body}`));
-        return valid ? Response.json(installed.map((login) => ({ account: { login } }))) : Response.json({ message: "Bad credentials" }, { status: 401 });
+        if (!(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key.publicKey, raw, new TextEncoder().encode(`${head}.${body}`)))) return Response.json({ message: "Bad credentials" }, { status: 401 });
+        return Response.json({ id: Number(m[1]), repository_selection: installs[m[1]!]!.selection, account: { login: "acme", type: "Organization" } });
       }
+      if ((m = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(url.pathname))) return Response.json({ token: `ghs_${m[1]}` });
+      const install = installs[/^token ghs_(\d+)$/.exec(auth)?.[1] ?? ""];
+      if (url.pathname === "/installation/repositories" && install) {
+        return Response.json({ repositories: Object.keys(install.repos).map((full) => ({ name: full.split("/")[1], default_branch: "main", owner: { login: "acme" } })) });
+      }
+      if ((m = /^\/repos\/(acme\/[^/]+)\/contents\/wrangler\.jsonc$/.exec(url.pathname)) && install?.repos[m[1]!]) return new Response(install.repos[m[1]!]);
+      if ((m = /^\/repos\/(acme\/[^/]+)\/installation$/.exec(url.pathname)) && reaches.has(m[1]!)) return Response.json({ id: Number(reaches.get(m[1]!)) });
       return Response.json({ message: "Not Found" }, { status: 404 });
     };
+    const instance = async () => (await answer<{ instance?: { repo: string; install: string } }>(admin("state"))).instance;
 
     expect((await answer(admin("github/start", { owner: "not an org!" }))).error).toContain("Enter a GitHub org name");
     const sent = await answer<{ action: string; manifest: string }>(admin("github/start", { owner: "acme" }));
     const state_ = new URL(sent.action).searchParams.get("state")!;
     expect(sent.action).toMatch(/^https:\/\/github\.com\/organizations\/acme\/settings\/apps\/new\?state=[0-9a-f]{32}$/);
-    expect(JSON.parse(sent.manifest)).toMatchObject({ redirect_url: `https://${HOST}/admin/github/created`, public: false });
+    expect(JSON.parse(sent.manifest)).toMatchObject({ redirect_url: `https://${HOST}/admin/github/created`, setup_url: `https://${HOST}/admin/github/installed`, public: false });
 
     expect((await answer(admin("github/created", { code: "good-code", state: "forged" }))).error).toContain("did not come from this instance");
     expect((await answer(admin("github/created", { code: "stale", state: state_ }))).error).toContain("GitHub refused to finish creating the app");
-    expect((await answer(admin("github/created", { code: "good-code", state: state_ }))).done).toContain("GitHub App platform-acme created under acme.");
-    expect(JSON.parse(cf.secrets.GITHUB_APP!).id).toBe(7);
+    const created = await answer<Step & { install: string }>(admin("github/created", { code: "good-code", state: state_ }));
+    expect(created.done).toContain("GitHub App platform-acme created under acme.");
+    // Straight on to installing it, aimed at its owner.
+    const INSTALL = "https://github.com/apps/platform-acme/installations/new/permissions?suggested_target_id=2";
+    expect(created.install).toBe(INSTALL);
+    expect(JSON.parse(cf.secrets.GITHUB_APP!)).toMatchObject({ id: 7, owner: "acme" });
+    expect(JSON.parse(cf.secrets.GITHUB_APP!).ownerId).toBeUndefined();
     expect((await state()).setup?.github).toEqual({ slug: "platform-acme", owner: "acme" });
     expect((await state()).settings?.github).toEqual({ app: "platform-acme", owner: "acme" });
+    expect(await instance()).toMatchObject({ repo: "", install: INSTALL });
 
-    // Installing waits for adding an app; the page GitHub returns to after an install still lists where it is.
-    expect((await answer(admin("github/installed", {}))).error).toContain("not installed on any repo yet");
-    installed = ["acme"];
-    expect((await answer(admin("github/installed", {}))).done).toContain("Installed on acme.");
+    // Each return from GitHub that does not name the instance's repo says why, and saves nothing.
+    expect((await answer(admin("github/installed", {}))).error).toContain("did not say where the app was installed");
+    expect((await answer(admin("github/installed", { installation_id: "99" }))).error).toContain("not this instance's GitHub App's");
+    const all = await answer(admin("github/installed", { installation_id: "12" }));
+    expect(all.error).toContain("given all repositories");
+    expect(all.error).toContain("https://github.com/organizations/acme/settings/installations/12");
+    expect((await answer(admin("github/installed", { installation_id: "13" }))).error).toContain("None of the repos the app was given (acme/blog) is the one this instance runs from");
+    expect(store.record?.repo).toBeUndefined();
+
+    // The repo that runs the instance is learned; with two, the one named for this Worker.
+    expect((await answer(admin("github/installed", { installation_id: "14" }))).done).toContain("This instance's repo is acme/platform-deployed; updates merge into its main.");
+    store.record = { ...store.record!, repo: undefined };
+    expect((await answer(admin("github/installed", { installation_id: "11" }))).done).toContain("This instance's repo is acme/platform-deployed; updates merge into its main.");
+    expect(store.record?.repo).toEqual({ owner: "acme", name: "platform-deployed", branch: "main" });
+    expect((await instance())?.repo).toBe("acme/platform-deployed");
+
+    // A later return keeps a saved repo the app still reaches, without looking again.
+    reaches.set("acme/platform-deployed", "11");
+    expect((await answer(admin("github/installed", { installation_id: "13" }))).done).toContain("The app is on this instance's repo, acme/platform-deployed.");
+    expect(store.record?.repo?.name).toBe("platform-deployed");
+
+    // Naming the repo by hand is gone.
+    expect((await admin("instance/repo", { repo: "acme/elsewhere" })).status).toBe(404);
 
     const event = JSON.stringify({ zen: "hi" });
     expect((await request("/github/webhook", { method: "POST", body: event, headers: { "x-hub-signature-256": `sha256=${await hmac("hook", event)}` } })).status).toBe(202);
@@ -456,7 +501,6 @@ describe("setup and settings", () => {
     elsewhere = async (url) => {
       if (url.host === "console.neon.tech" || url.host === "api.resend.com") return Response.json({});
       if (url.pathname === "/app-manifests/code/conversions") return Response.json({ id: 7, slug: "platform-acme", owner: { login: "acme" }, pem: key.pem, webhook_secret: app.webhook, client_id: "c", client_secret: app.client });
-      if (url.pathname === "/app/installations") return Response.json([]);
       return undefined;
     };
     cf.tokens.add(wide);
@@ -474,7 +518,7 @@ describe("setup and settings", () => {
     const started = await answer<{ action: string }>(admin("github/start", { owner: "acme" }));
     replies.push(JSON.stringify(started));
     await keep(admin("github/created", { code: "code", state: new URL(started.action).searchParams.get("state") }));
-    await keep(admin("github/installed", {}));
+    await keep(admin("github/installed", { installation_id: "11" }));
     await keep(admin("settings", { category: "admins", changes: { emails: ["bob@example.com"] } }));
     await keep(admin("state"));
     await keep(request("/api/state"));
@@ -551,6 +595,7 @@ describe("agents", () => {
       ["settings", { category: "admins", changes: { emails: ["eve@example.com"] } }],
       ["settings", { category: "database", changes: { neonKey: "x" } }],
       ["github/start", { owner: "" }],
+      ["instance/repo", { repo: "acme/elsewhere" }],
       ["agents/approve", { id: idOf(await ask("another")) }],
       ["agents/revoke", { id: idOf(asked) }],
     ] as const) {

@@ -3,7 +3,8 @@
 
 import { appAdmins, type AppStore } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone } from "./cloudflare.ts";
-import { convert, installations, manifest, manifestAction, type GitHubApp } from "./github.ts";
+import { parse } from "jsonc-parser";
+import { appInstallUrl, convert, installationRepos, manifest, manifestAction, Source, type GitHubApp } from "./github.ts";
 import { EMAIL, policyName, TOKEN_SECRET, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
 
 export const SECRETS = { github: "GITHUB_APP", neon: "NEON_API_KEY", resend: "RESEND_API_KEY" } as const;
@@ -117,24 +118,43 @@ export async function githubStart(ctx: Context, owner: string): Promise<{ action
   return { action: manifestAction(name, state), manifest: manifest(ctx.self.host, record.script) };
 }
 
-export async function githubCreated(ctx: Context, code: string, state: string, done: string[]): Promise<void> {
+// Once the app is made, the admin goes straight on to install it on the instance's repo.
+export async function githubCreated(ctx: Context, code: string, state: string, done: string[]): Promise<{ install: string }> {
   const record = await claimed(ctx);
   if (!state || state !== record.setup?.githubState) throw new SetupError("This link did not come from this instance's latest GitHub step; start the GitHub App step again.");
-  const app = await convert(code, ctx.fetcher);
+  const { ownerId, ...app } = await convert(code, ctx.fetcher);
   done.push(`GitHub App ${app.slug} created under ${app.owner}.`);
   await saveSecret(stored(ctx), record, SECRETS.github, JSON.stringify(app), done, "the GitHub App's credentials");
-  await progress(ctx, record, { githubState: undefined, github: { slug: app.slug, owner: app.owner, installations: [] } });
+  await progress(ctx, record, { githubState: undefined, github: { slug: app.slug, owner: app.owner, ownerId } });
+  return { install: appInstallUrl(app, ownerId) };
 }
 
-export async function githubInstalled(ctx: Context, done: string[]): Promise<void> {
+const INSTANCE_WORKER = "apps/instance/src/worker.ts";
+
+// GitHub's return from installing the app: the instance's repo is the one it was given that runs the instance.
+export async function githubInstalled(ctx: Context, installationId: string, done: string[]): Promise<void> {
   const record = await claimed(ctx);
   if (!record.setup?.github) throw new SetupError("Create the GitHub App first.");
   const secret = ctx.secrets.GITHUB_APP;
   if (!secret) throw new SetupError("The GitHub App's credentials are still deploying; wait a few seconds, then reload this page.");
-  const found = await installations(JSON.parse(secret) as GitHubApp, ctx.fetcher);
-  await progress(ctx, record, { github: { ...record.setup.github, installations: found } });
-  if (!found.length) throw new SetupError(`${record.setup.github.slug} is not installed on any repo yet; that happens when an app is added.`);
-  done.push(`Installed on ${found.join(", ")}.`);
+  const app = JSON.parse(secret) as GitHubApp;
+  if (record.repo && (await new Source(record.repo.owner, record.repo.name, app, ctx.fetcher).installed())) {
+    done.push(`The app is on this instance's repo, ${record.repo.owner}/${record.repo.name}.`);
+    return;
+  }
+  const id = Number(installationId);
+  if (!Number.isInteger(id) || id <= 0) throw new SetupError("GitHub did not say where the app was installed; install it from this page again.");
+  const found = await installationRepos(app, id, ctx.fetcher);
+  if (found.selection !== "selected") throw new SetupError(`The app was given all repositories. In its installation settings, ${found.settings}, choose Only select repositories, pick this instance's repo, and save.`);
+  const instances = found.repos.filter((r) => r.wrangler && (parse(r.wrangler, [], { allowTrailingComma: true }) as { main?: string } | undefined)?.main === INSTANCE_WORKER);
+  const named = instances.length > 1 ? instances.filter((r) => (parse(r.wrangler!, [], { allowTrailingComma: true }) as { name?: string }).name === record.script) : instances;
+  const listed = found.repos.map((r) => `${r.owner}/${r.name}`).join(", ") || "none";
+  if (named.length !== 1) throw new SetupError(`None of the repos the app was given (${listed}) is the one this instance runs from. In its installation settings, ${found.settings}, add the repo Deploy to Cloudflare made, and save.`);
+  const repo = named[0]!;
+  const next = { ...record, repo: { owner: repo.owner, name: repo.name, branch: repo.defaultBranch } };
+  await ctx.store.put(next);
+  if (JSON.stringify(await ctx.store.get()) !== JSON.stringify(next)) throw new SetupError("This step could not be saved in this instance's storage; try again.");
+  done.push(`This instance's repo is ${repo.owner}/${repo.name}; updates merge into its ${repo.defaultBranch}.`);
 }
 
 async function keyCheck(ctx: Context, url: string, key: string, refused: (status: number, body: Record<string, unknown> | undefined) => string | undefined): Promise<void> {

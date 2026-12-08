@@ -32,7 +32,8 @@ export const PLATFORM_SOURCE = { owner: "celsoft-com", name: "platform" } as con
 export interface Progress {
   token?: boolean;
   githubState?: string;
-  github?: { slug: string; owner: string; installations: string[] };
+  // ownerId aims the install link at the app's owner; instances made before it was kept have none.
+  github?: { slug: string; owner: string; ownerId?: number };
   neon?: boolean;
   resend?: boolean;
 }

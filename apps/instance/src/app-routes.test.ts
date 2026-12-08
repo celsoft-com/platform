@@ -30,6 +30,8 @@ let made: { path: string; body: Record<string, unknown> }[];
 // Repos the instance's app is on; GitHub puts it on a repo the app makes, unless told not to.
 let appOn: Set<string>;
 let githubSkipsApp: boolean;
+// Whether the instance's app is installed on its owner, acme, at all.
+let ownerInstalled: boolean;
 let readTokens: Record<string, string>[];
 const SOURCE_COMMIT = "e".repeat(40);
 
@@ -68,7 +70,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (!githubSkipsApp) appOn.add(`acme/${body.name}`);
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
-    if (url.pathname === "/users/acme/installation") return Response.json({ id: 5, repository_selection: "selected" });
+    if (url.pathname === "/users/acme/installation") return ownerInstalled ? Response.json({ id: 5, repository_selection: "selected" }) : Response.json({ message: "Not Found" }, { status: 404 });
     // A token from the instance's own installation, for reading public sources it is not on.
     if (url.pathname === "/app/installations/5/access_tokens" && init?.method === "POST") {
       readTokens.push((JSON.parse(String(init.body)) as { permissions: Record<string, string> }).permissions);
@@ -133,6 +135,7 @@ beforeEach(() => {
   made = [];
   appOn = new Set();
   githubSkipsApp = false;
+  ownerInstalled = true;
 });
 
 describe("adding an app", () => {
@@ -152,6 +155,17 @@ describe("adding an app", () => {
     expect(apps.apps.get("pages")).toMatchObject({ repo: { owner: "acme", name: "pages", id: 99 }, address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "main", commit: SOURCE_COMMIT, clone: true, author: "pat@example.com" } })]);
+  });
+
+  test("refuses before making any repo while the instance's app is installed nowhere in its owner", async () => {
+    ownerInstalled = false;
+    // A private source the app is on, so reading it needs no installation on acme.
+    repos.set("celsoft-com/pages", { id: 7, private: true });
+    appOn.add("celsoft-com/pages");
+    const { body } = await call(PLATFORM, "add", add);
+    expect(body.error).toContain("not installed on acme");
+    expect(body.authorize).toBeUndefined();
+    expect(made).toEqual([]);
   });
 
   test("GitHub's answer works once, only for the admin who started it", async () => {

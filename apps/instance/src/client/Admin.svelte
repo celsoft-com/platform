@@ -1,4 +1,4 @@
-<!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
+<!-- Signed in: the super admin's three setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
   import { Button, Dialog, Field, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
@@ -32,6 +32,7 @@
   interface Instance {
     repo: string;
     suggested: string;
+    install: string;
     source: string;
     merged?: { ref: string; commit: string };
     available?: { ref: string; commit: string };
@@ -86,8 +87,13 @@
   // GitHub sends the super admin back here after creating or installing the app.
   async function returned() {
     const params = new URLSearchParams(location.search);
-    if (path === '/admin/github/created') report = await post('/admin/api/github/created', { code: params.get('code'), state: params.get('state') });
-    if (path === '/admin/github/installed') report = await post('/admin/api/github/installed', {});
+    if (path === '/admin/github/created') {
+      // A made app goes straight on to GitHub's install page.
+      const answer = await post<StepResult & { install?: string }>('/admin/api/github/created', { code: params.get('code'), state: params.get('state') });
+      if (answer.install && !answer.error) return void (location.href = answer.install);
+      report = answer;
+    }
+    if (path === '/admin/github/installed') report = await post('/admin/api/github/installed', { installation_id: params.get('installation_id') });
     if (path === '/admin/github/authorized' && params.get('error')) report = { done: [], error: `GitHub did not let the instance make the repo: ${params.get('error_description') ?? params.get('error')}.` };
     else if (path === '/admin/github/authorized') {
       // GitHub's answer to Add app: the instance makes the app's repo and queues its first run.
@@ -109,6 +115,7 @@
 
   const needsToken = $derived(state?.setup && (!state.setup.token || !state.setup.tokenWorks));
   const needsGithub = $derived(state?.setup && !needsToken && !state.setup.github);
+  const needsInstall = $derived(state?.setup && !needsToken && !needsGithub && state.instance && !state.instance.repo);
 
   async function saveToken() {
     report = await post('/admin/api/token', { token });
@@ -142,15 +149,7 @@
   const open = (url: string | undefined) => void window.open(url, '_blank', 'noopener');
 
   // The instance's own repo and its updates, on the GitHub page of Settings.
-  let instanceRepo = $state('');
   let githubReport = $state<StepResult>({ done: [] });
-  $effect(() => {
-    if (state?.instance && !instanceRepo) instanceRepo = state.instance.repo || state.instance.suggested;
-  });
-  async function saveRepo() {
-    githubReport = await post('/admin/api/instance/repo', { repo: instanceRepo });
-    if (!githubReport.error) await load();
-  }
   async function updateInstance() {
     githubReport = { done: ['Merging; this takes a minute.'] };
     githubReport = await post('/admin/api/instance/update', {});
@@ -210,7 +209,7 @@
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 1 of 2</p>
+      <p class="label step">Setup, step 1 of 3</p>
       <h1 class="display">{state.setup?.token ? 'Replace the token' : 'Give the instance its token'}</h1>
       <p class="body intro">
         {state.setup?.token
@@ -227,12 +226,22 @@
 {:else if needsGithub}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 2 of 2</p>
+      <p class="label step">Setup, step 2 of 3</p>
       <h1 class="display">Create the GitHub App</h1>
       <p class="body intro">The instance gets its own private GitHub App, which makes each app's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
       <Field label="GitHub org where your app repos live" bind:value={owner} mono autocomplete="off" placeholder="celsoft-com" />
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => createApp()}>Create on GitHub</Button>
+    </section>
+  </main>
+{:else if needsInstall}
+  <main class="page">
+    <section class="sd-panel card">
+      <p class="label step">Setup, step 3 of 3</p>
+      <h1 class="display">Install the GitHub App</h1>
+      <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each app's repo is added to the same installation when you add the app.</p>
+      <Report done={report.done} error={report.error} />
+      <Button variant="primary" block onclick={() => (location.href = state!.instance!.install)}>Install on GitHub</Button>
     </section>
   </main>
 {:else}
@@ -339,11 +348,10 @@
     <div class="sd-setting">
       <div class="sd-setting-text">
         <span class="sd-setting-label">This instance's repo</span>
-        <span class="sd-setting-desc">The repo Deploy to Cloudflare made, which Cloudflare deploys. Update merges {inst.source}'s newer versions into it.</span>
+        <span class="sd-setting-desc">{inst.repo ? `The repo Deploy to Cloudflare made, which Cloudflare deploys. Update merges ${inst.source}'s newer versions into it.` : 'Not known yet: install the app on the repo Deploy to Cloudflare made, with Only select repositories.'}</span>
       </div>
       <div class="sd-setting-control key">
-        <Field label="Repo" bind:value={instanceRepo} mono autocomplete="off" />
-        <Button size="sm" onclick={() => saveRepo()}>Save</Button>
+        {#if inst.repo}<span class="mono">{inst.repo}</span>{:else}<Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>{/if}
       </div>
     </div>
     {#if inst.repo}

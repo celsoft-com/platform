@@ -1,7 +1,7 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appRoute, githubEvent, instanceRepo, instanceUpdate, instanceView, type AppContext } from "./app-routes.ts";
+import { appRoute, githubEvent, instanceUpdate, instanceView, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, PERMISSIONS, SetupError } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
@@ -27,8 +27,8 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Response> {
   const done: string[] = [];
   try {
-    await step(done);
-    return json({ done } satisfies StepResult);
+    const extra = await step(done);
+    return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
     if (error instanceof SetupError) return json({ done, error: error.message } satisfies StepResult, 400);
     console.error(error);
@@ -149,9 +149,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     case "github/created":
       return attempt((done) => complete.githubCreated(ctx, text(input.code), text(input.state), done));
     case "github/installed":
-      return attempt((done) => complete.githubInstalled(ctx, done));
-    case "instance/repo":
-      return attempt((done) => instanceRepo(ctx, text(input.repo), done));
+      return attempt((done) => complete.githubInstalled(ctx, text(input.installation_id), done));
     case "instance/update":
       return attempt((done) => instanceUpdate(ctx, who, done));
     case "settings": {
@@ -172,8 +170,8 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   return json({ error: "Not found." }, 404);
 }
 
-// The setup an agent acting for the super admin may do: point the instance at its repo, and update it.
-const AGENT_SETUP = new Set(["instance/repo", "instance/update"]);
+// The setup an agent acting for the super admin may do: update the instance.
+const AGENT_SETUP = new Set(["instance/update"]);
 
 // Approving, refusing and revoking agents: people signed in only, never an agent, and never an app admin.
 async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Context): Promise<Response> {

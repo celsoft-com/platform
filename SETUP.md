@@ -23,12 +23,15 @@ section 16 is the full design, including what happens in each state.
 
 ## After you sign in
 
-Setup has two steps; each checks its own work and says what it confirmed, or what stopped it.
+Setup has three steps; each checks its own work and says what it confirmed, or what stopped it.
 
 1. **Token:** create a token with the listed permissions, the zone ones on all zones, and paste
    it. It replaces the setup token.
 2. **GitHub App:** name the GitHub org your app repos live in, or leave it empty for your own
-   account, then create the app on GitHub. Installing it on a repo happens when you add that app.
+   account, then create the app on GitHub.
+3. **Install it:** GitHub's install page opens next. Choose **Only select repositories**, pick the
+   repo Deploy to Cloudflare made, and install. The instance learns its own repo from that; each
+   app's repo joins the same installation when you add the app.
 
 Then you are in the admin interface: Apps, and Settings, where you connect Neon (a Neon
 organization API key) and Resend (an API key with Full access) and name platform admins whenever
@@ -50,7 +53,7 @@ you want.
 
 ## Updating the instance
 
-1. **Name its repo:** in Settings, GitHub, enter the repo Deploy to Cloudflare made and save.
+1. **Its repo:** Settings, GitHub shows the repo setup step 3 installed the app on.
 2. **Update:** when a newer platform version is out, Settings, GitHub shows it; **Update** merges it
    into that repo, and Cloudflare deploys it.
 

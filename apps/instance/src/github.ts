@@ -58,14 +58,52 @@ async function github<T>(fetcher: typeof fetch, what: string, method: string, pa
 }
 
 // GitHub hands back a one-time code after the app is created; it is good for an hour.
-export async function convert(code: string, fetcher: typeof fetch = fetch): Promise<GitHubApp> {
-  const app = await github<Omit<GitHubApp, "owner"> & { owner: { login: string } }>(fetcher, "finish creating the app; codes last an hour, so create it again if this one is old", "POST", `/app-manifests/${encodeURIComponent(code)}/conversions`);
-  return { id: app.id, slug: app.slug, owner: app.owner.login, pem: app.pem, webhook_secret: app.webhook_secret, client_id: app.client_id, client_secret: app.client_secret };
+export async function convert(code: string, fetcher: typeof fetch = fetch): Promise<GitHubApp & { ownerId: number }> {
+  const app = await github<Omit<GitHubApp, "owner"> & { owner: { login: string; id: number } }>(fetcher, "finish creating the app; codes last an hour, so create it again if this one is old", "POST", `/app-manifests/${encodeURIComponent(code)}/conversions`);
+  return { id: app.id, slug: app.slug, owner: app.owner.login, ownerId: app.owner.id, pem: app.pem, webhook_secret: app.webhook_secret, client_id: app.client_id, client_secret: app.client_secret };
 }
 
-export async function installations(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<string[]> {
-  const list = await github<{ account: { login: string } }[]>(fetcher, "list the app's installations", "GET", "/app/installations", `Bearer ${await appJwt(app, now)}`);
-  return list.map((i) => i.account.login);
+// GitHub's page that installs the app; aimed at its owner when GitHub said who that is.
+export function appInstallUrl(app: { slug: string }, ownerId?: number): string {
+  return `https://github.com/apps/${app.slug}/installations/new${ownerId ? `/permissions?suggested_target_id=${ownerId}` : ""}`;
+}
+
+export interface Installed {
+  // "all" or "selected": which repos the owner gave the app.
+  selection: string;
+  // Where the owner changes which repos the app is on.
+  settings: string;
+  repos: { owner: string; name: string; defaultBranch: string; wrangler?: string }[];
+}
+
+// One of the app's installations, the repos it was given, and each one's root wrangler.jsonc.
+export async function installationRepos(app: GitHubApp, id: number, fetcher: typeof fetch = fetch, now = Date.now()): Promise<Installed> {
+  const jwt = `Bearer ${await appJwt(app, now)}`;
+  const found = await fetcher(`${API}/app/installations/${id}`, { headers: { ...HEADERS, authorization: jwt } });
+  if (found.status === 404) throw new SetupError("That installation is not this instance's GitHub App's; install it from this page again.");
+  if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${found.status}).`);
+  const installation = (await found.json()) as { repository_selection: string; account: { login: string; type: string } };
+  const { login, type } = installation.account;
+  const settings = type === "Organization" ? `https://github.com/organizations/${encodeURIComponent(login)}/settings/installations/${id}` : `https://github.com/settings/installations/${id}`;
+  if (installation.repository_selection !== "selected") return { selection: installation.repository_selection, settings, repos: [] };
+  const token = `token ${(await github<{ token: string }>(fetcher, "get a token for the installation", "POST", `/app/installations/${id}/access_tokens`, jwt, { permissions: { contents: "read", metadata: "read" } })).token}`;
+  const repos: Installed["repos"] = [];
+  for (let page = 1; ; page++) {
+    const list = await github<{ repositories: { name: string; default_branch: string; owner: { login: string } }[] }>(fetcher, "list the installation's repos", "GET", `/installation/repositories?per_page=100&page=${page}`, token);
+    for (const r of list.repositories) {
+      const file = await fetcher(`${API}/repos/${encodeURIComponent(r.owner.login)}/${encodeURIComponent(r.name)}/contents/wrangler.jsonc?ref=${encodeURIComponent(r.default_branch)}`, { headers: { ...HEADERS, accept: "application/vnd.github.raw+json", authorization: token } });
+      repos.push({ owner: r.owner.login, name: r.name, defaultBranch: r.default_branch, ...(file.ok ? { wrangler: await file.text() } : {}) });
+    }
+    if (list.repositories.length < 100) return { selection: "selected", settings, repos };
+  }
+}
+
+// Whether the app is installed on an account, so a repo it makes as the admin lands on that installation.
+export async function installedOn(app: GitHubApp, owner: string, fetcher: typeof fetch = fetch, now = Date.now()): Promise<boolean> {
+  const found = await fetcher(`${API}/users/${encodeURIComponent(owner)}/installation`, { headers: { ...HEADERS, authorization: `Bearer ${await appJwt(app, now)}` } });
+  if (found.status === 404) return false;
+  if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${found.status}).`);
+  return true;
 }
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");

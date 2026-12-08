@@ -5,7 +5,7 @@ import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, typ
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { machineStep, remove, type Builder, type DeployEnv, type Merge, type Run } from "./deploy.ts";
-import { authorizeUrl, callbackUrl, checkApp, createRepo, installUrl, parseRepo, Source, userToken, type GitHubApp } from "./github.ts";
+import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, installedOn, installUrl, parseRepo, Source, userToken, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
 import { EMAIL, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
@@ -338,6 +338,8 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
     return { name };
   }
 
+  // GitHub puts a repo the app makes as the admin only on an installation the app already has there.
+  if (!(await installedOn(gh, gh.owner, ctx.fetcher))) throw new SetupError(`The instance's GitHub App is not installed on ${gh.owner}, so it could not reach a repo made there; the super admin installs it from Settings, GitHub.`);
   if (await new Source(gh.owner, name, gh, ctx.fetcher).repo().then(() => true, () => false)) {
     throw new SetupError(`${gh.owner}/${name} already exists on GitHub; choose another name, or add that repo itself.`);
   }
@@ -428,6 +430,7 @@ export async function instanceView(ctx: AppContext, record: InstanceRecord) {
   return {
     repo: record.repo ? `${record.repo.owner}/${record.repo.name}` : "",
     suggested: gh ? `${gh.owner}/${record.script}` : "",
+    install: appInstallUrl({ slug: record.setup!.github!.slug }, record.setup!.github!.ownerId),
     source: `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`,
     merged: record.source,
     available: record.available,
@@ -435,20 +438,10 @@ export async function instanceView(ctx: AppContext, record: InstanceRecord) {
   };
 }
 
-export async function instanceRepo(ctx: AppContext, input: string, done: string[]): Promise<void> {
-  const parsed = parseRepo(input);
-  if (!parsed) throw new SetupError("Enter the instance's repo, like celsoft-com/platform-deployed or its link.");
-  const repo = await new Source(parsed.owner, parsed.name, github(ctx), ctx.fetcher).repo();
-  if (!(await new Source(repo.owner, repo.name, github(ctx), ctx.fetcher).installed())) throw new SetupError(`The instance's GitHub App is not on ${repo.owner}/${repo.name}; install it there, then save again.`);
-  const record = (await ctx.store.get())!;
-  await ctx.store.put({ ...record, repo: { owner: repo.owner, name: repo.name, branch: repo.defaultBranch } });
-  done.push(`Updates merge into ${repo.owner}/${repo.name}'s ${repo.defaultBranch}, which Cloudflare deploys.`);
-}
-
 // Merges the platform's newest version into the instance's repo; Workers Builds deploys the push.
 export async function instanceUpdate(ctx: AppContext, who: Viewer, done: string[]): Promise<void> {
   const record = (await ctx.store.get())!;
-  if (!record.repo) throw new SetupError("Name the instance's repo first.");
+  if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
   if (!ctx.builder) throw new SetupError("This instance has no machine to merge on.");
   const gh = github(ctx);
   const from = `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`;
