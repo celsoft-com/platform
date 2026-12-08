@@ -115,11 +115,13 @@
 {:else if page}
   <PropertyList title={page.app.name} rows={rows}>
     {#snippet actions()}
-      {#if page!.app.available}<Button variant="primary" size="sm" icon="refresh-cw" onclick={() => update()}>Update to {page!.app.available.ref}</Button>{/if}
-      <Button variant={page!.app.available ? 'secondary' : 'primary'} size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
-      <Button size="sm" icon="link" onclick={() => void window.open(`https://${page!.app.address}`, '_blank', 'noopener')}>Open</Button>
-      <Button size="sm" icon="git-branch" onclick={() => void window.open(`https://github.com/${page!.app.repo}${page!.app.dir ? `/tree/HEAD/${page!.app.dir}` : ''}`, '_blank', 'noopener')}>GitHub repo</Button>
-      {#if page!.canManage}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}
+      <div class="actions">
+        {#if page!.app.available}<Button variant="primary" size="sm" icon="refresh-cw" onclick={() => update()}>Update to {page!.app.available.ref}</Button>{/if}
+        <Button variant={page!.app.available ? 'secondary' : 'primary'} size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
+        <Button size="sm" icon="link" onclick={() => void window.open(`https://${page!.app.address}`, '_blank', 'noopener')}>Open</Button>
+        <Button size="sm" icon="git-branch" onclick={() => void window.open(`https://github.com/${page!.app.repo}${page!.app.dir ? `/tree/HEAD/${page!.app.dir}` : ''}`, '_blank', 'noopener')}>GitHub repo</Button>
+        {#if page!.canManage}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}
+      </div>
     {/snippet}
   </PropertyList>
 
@@ -221,6 +223,7 @@
   .pad { padding: var(--space-4); margin: 0; }
   .rows { padding: 0 var(--space-4); }
   .note { margin: 0; color: var(--ink-200); }
+  .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
   .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
   .dim { color: var(--ink-300); }
   .warn { display: flex; gap: var(--space-2); margin: 0; color: var(--warning); }
