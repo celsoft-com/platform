@@ -395,6 +395,7 @@ describe("setup and settings", () => {
 
     cf.denied.add(APP_PERMISSIONS.containers);
     expect((await state()).machine).toContain("its Cloudflare token lacks Workers Containers Read");
+    expect((await state()).machine).toContain("(Cloudflare said: 10000 Authentication error)");
 
     // A 401 from Containers alone is a missing permission, never a token that stopped working.
     cf.denied.clear();
