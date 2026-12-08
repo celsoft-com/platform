@@ -15,7 +15,7 @@ export const APP_PERMISSIONS = {
   zones: "Zone Read",
   dns: "DNS Edit",
   routes: "Workers Routes Edit",
-  containers: "Containers Read",
+  containers: "Workers Containers Read",
 } as const;
 
 type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS] | (typeof APP_PERMISSIONS)[keyof typeof APP_PERMISSIONS];

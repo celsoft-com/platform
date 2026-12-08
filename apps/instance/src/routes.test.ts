@@ -394,7 +394,7 @@ describe("setup and settings", () => {
     expect((await state()).machine).toContain("platform-builder exists but serves another Durable Object namespace (ns-gone)");
 
     cf.denied.add(APP_PERMISSIONS.containers);
-    expect((await state()).machine).toContain("its Cloudflare token lacks");
+    expect((await state()).machine).toContain("its Cloudflare token lacks Workers Containers Read");
 
     // A 401 from Containers alone is a missing permission, never a token that stopped working.
     cf.denied.clear();

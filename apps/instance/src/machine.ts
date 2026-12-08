@@ -24,7 +24,7 @@ export async function machineProblem(cf: Cloudflare, account: string, script: st
     if (!(error instanceof MissingPermission)) throw error;
     return {
       missing: false,
-      problem: `The instance cannot check its build machine: its Cloudflare token lacks ${APP_PERMISSIONS.containers}. In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${APP_PERMISSIONS.containers}, save, and paste the same token under Settings, Cloudflare; editing keeps its value.`,
+      problem: `The instance cannot check its build machine: its Cloudflare token lacks ${APP_PERMISSIONS.containers}. In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${APP_PERMISSIONS.containers} and save; editing keeps its value, and the instance checks again on your next visit.`,
     };
   }
   if (applications.some((a) => a.durable_objects?.namespace_id === namespace.id)) return undefined;
