@@ -1,0 +1,42 @@
+import { beforeAll, expect, test } from "vitest";
+import { SetupError } from "./cloudflare.ts";
+import { checkApp, Source, type GitHubApp } from "./github.ts";
+import { testApp } from "./test-keys.ts";
+
+let app: GitHubApp;
+beforeAll(async () => {
+  app = await testApp("ann");
+});
+
+// Records every call, and answers only those made signed in: GitHub's anonymous reads run out on Cloudflare's shared addresses.
+function signedOnly(answers: Record<string, unknown>) {
+  const calls: string[] = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    if (!new Headers(init?.headers).get("authorization")) return Response.json({ message: "API rate limit exceeded" }, { status: 403 });
+    const answer = answers[`${init?.method ?? "GET"} ${url.pathname}`];
+    return answer === undefined ? Response.json({ message: "Not Found" }, { status: 404 }) : Response.json(answer);
+  }) as typeof fetch;
+  return { fetcher, calls };
+}
+
+test("the app check signs every read, and names what the app and its installation lack", async () => {
+  const { fetcher } = signedOnly({
+    "GET /app": { owner: { type: "User" }, permissions: { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write" } },
+    "GET /users/ann/installation": { id: 9, permissions: { contents: "write", metadata: "read" } },
+  });
+  const check = await checkApp(app, fetcher);
+  expect(check.app).toEqual(["workflows: read and write"]);
+  expect(check.installation).toContain("administration: read and write");
+  expect(check.settings).toBe("https://github.com/settings/apps/platform-acme/permissions");
+  expect(check.installationUrl).toBe("https://github.com/settings/installations/9");
+});
+
+test("reading a repo when the app is not installed on its owner says so, instead of falling back to an anonymous read", async () => {
+  const { fetcher, calls } = signedOnly({});
+  const read = new Source("celsoft-com", "pages", app, fetcher).repo();
+  await expect(read).rejects.toThrow(SetupError);
+  await expect(read).rejects.toThrow("not installed on ann");
+  expect(calls).not.toContain("/repos/celsoft-com/pages");
+});

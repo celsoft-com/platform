@@ -180,7 +180,7 @@ export class Source {
       if (token || !this.app) return token;
       const jwt = `Bearer ${await appJwt(this.app, this.now())}`;
       const found = await (0, this.fetcher)(`${API}/users/${encodeURIComponent(this.app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
-      if (!found.ok) return undefined;
+      if (!found.ok) throw new SetupError(`The instance's GitHub App is not installed on ${this.app.owner} (GitHub answered ${found.status}), so it cannot read ${this.owner}/${this.name}. Install it from the GitHub page of Settings.`);
       const { id } = (await found.json()) as { id: number };
       return (await github<{ token: string }>(this.fetcher, `get a token for reading ${this.owner}/${this.name}`, "POST", `/app/installations/${id}/access_tokens`, jwt, { permissions: { metadata: "read" } })).token;
     });
@@ -259,9 +259,9 @@ export interface AppCheck {
 export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<AppCheck> {
   const jwt = `Bearer ${await appJwt(app, now)}`;
   const lacks = (has: Record<string, string> = {}) => Object.entries(PERMISSIONS).filter(([key, level]) => (LEVEL[has[key] ?? ""] ?? 0) < LEVEL[level]!).map(([key, level]) => `${key.replace(/_/g, " ")}: ${level === "write" ? "read and write" : "read"}`);
-  const own = await github<{ permissions: Record<string, string> }>(fetcher, "read the instance's app", "GET", "/app", jwt);
-  const owner = await github<{ type: string }>(fetcher, `read ${app.owner}`, "GET", `/users/${encodeURIComponent(app.owner)}`);
-  const org = owner.type === "Organization";
+  // Signed as the app: GitHub's anonymous reads are shared by every Worker on Cloudflare's addresses, and run out.
+  const own = await github<{ permissions: Record<string, string>; owner: { type: string } }>(fetcher, "read the instance's app", "GET", "/app", jwt);
+  const org = own.owner.type === "Organization";
   const settings = org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/apps/${app.slug}/permissions` : `https://github.com/settings/apps/${app.slug}/permissions`;
   const found = await fetcher(`${API}/users/${encodeURIComponent(app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
   if (found.status === 404) return { app: lacks(own.permissions), installation: [], installed: false, settings };
