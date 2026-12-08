@@ -501,6 +501,12 @@ The direction the platform is taking: instead of each app deploying the platform
     6. **App admins**: each app's admins join the same Access rule; signing in, they see only the apps that name them.
     7. **Redeploys**: saving a secret deploys a new version; a step that reaches the old version in the seconds after says to wait and reload.
     8. **Kept through a reset**: resetting the super admin keeps every step's progress, the platform admins and the app admins.
+    10. **Agents**: a program, such as a coding agent, works the admin API at `/agent/api/` with a key, outside Access.
+        1. **Asking**: the agent posts its name to `/agent/api/request` and alone gets back the key, a code such as `QF7-K2M`, and an approval link under `/admin/agents/`; the key does nothing until approved, and the request lapses after 15 minutes.
+        2. **Approving**: the super admin or a platform admin, signed in, opens the link, checks the code matches the one the agent showed, and approves or refuses.
+        3. **Acting**: the agent acts as the admin who approved it while that person is still an admin, but never changes the instance's keys, its admins or its agents.
+        4. **Kept**: the instance keeps only the key's SHA-256; no page or answer after the agent's own ever carries the key or its hash.
+        5. **Revoking**: Settings, Agents lists each agent, who approved it and when it was last used, with **Revoke**.
     9. **Revoked token**: `/admin` checks the instance's token on every load; once it stops working, revoked, expired or deleted, setup's first step comes back to take a new one. Signing in never needs the token.
 13. **Apps**: an app is a GitHub repo with a `platform.jsonc` and its code; the instance builds and deploys it, and makes everything it needs, in the app's own namespace. Apps and the instance itself work the same way: each runs from its own repo in the org, cloned from its source, and Update merges the source's newer versions into it.
     1. **Adding one**: a platform admin opens Apps, clicks **Add app** and names the source repo, as `owner/name` or its link, and its folder when the app is not at the root. The instance reads `platform.jsonc` from the default branch and shows what the app needs and any warnings. Then the admin gives the app a name, an address, its admins, and optionally its build commands, and clicks **Add and deploy**.

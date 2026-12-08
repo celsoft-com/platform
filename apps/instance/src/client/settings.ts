@@ -28,6 +28,7 @@ export const InstanceSettings = z.object({
         .meta({ title: "Platform admins", description: "People who add and manage apps. They sign in with an emailed code and never see these settings." }),
     })
     .meta({ title: "Platform admins", icon: "users", description: "Who manages apps.", save: "button" }),
+  agents: z.object({}).meta({ title: "Agents", icon: "terminal", description: "Programs, such as coding agents, that work the instance for the admin who approved them." }),
 });
 
 export type InstanceSettings = z.infer<typeof InstanceSettings>;

@@ -3,6 +3,7 @@
 
 import { accessEmail } from "./access.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
+import type { Agent, AgentRequest } from "./agents.ts";
 
 // No record means Unclaimed.
 export interface InstanceRecord {
@@ -20,6 +21,8 @@ export interface InstanceRecord {
   repo?: { owner: string; name: string; branch: string };
   source?: { ref: string; commit: string };
   available?: { ref: string; commit: string };
+  agents?: Agent[];
+  agentRequests?: AgentRequest[];
 }
 
 // Where the platform's releases come from.
@@ -103,6 +106,8 @@ async function findSelf(cf: Cloudflare, version: string): Promise<{ account: str
 export interface Viewer {
   email: string;
   role: "super" | "platform" | "app";
+  // Set when an agent acts for the admin named by email.
+  agent?: string;
 }
 
 // Who is signed in, when the request carries Cloudflare Access's signature for this instance: the
@@ -116,8 +121,14 @@ export async function viewer(store: Store, header: string | null, fetcher: typeo
     if (record.state === "reserved") await store.put({ ...record, state: "claimed" });
     return { email, role: "super" };
   }
+  const role = await roleOf(email, record, appAdmins);
+  return role && { email, role };
+}
+
+export async function roleOf(email: string, record: InstanceRecord, appAdmins: () => Promise<string[]>): Promise<Viewer["role"] | undefined> {
+  if (email === record.email) return "super";
   if (record.state !== "claimed") return undefined;
-  if (record.admins?.includes(email)) return { email, role: "platform" };
-  if ((await appAdmins()).includes(email)) return { email, role: "app" };
+  if (record.admins?.includes(email)) return "platform";
+  if ((await appAdmins()).includes(email)) return "app";
   return undefined;
 }

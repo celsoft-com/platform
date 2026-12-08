@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Ask a Platform Instance for agent access: mise run instance:access -- <instance url> [agent name]; keeps the key in .env.secrets without printing it, and prints the code and link for an admin to approve"
+set -euo pipefail
+node "$MISE_PROJECT_ROOT/mise-tasks/instance/_access.mjs" "$MISE_PROJECT_ROOT/.env.secrets" "$@"

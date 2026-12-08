@@ -1,6 +1,6 @@
 <!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
-  import { Button, Dialog, Field, Settings, Sidebar } from './lib/service-dark';
+  import { Button, Dialog, Field, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Report from './Report.svelte';
   import Apps from './Apps.svelte';
@@ -18,6 +18,15 @@
     tokenUrl?: string;
     permissions?: string[];
     instance?: Instance;
+    agents?: Agent[];
+  }
+
+  interface Agent {
+    id: string;
+    name: string;
+    by: string;
+    at: string;
+    used?: string;
   }
 
   interface Instance {
@@ -50,6 +59,19 @@
     report = { done: [] };
   }
   addEventListener('popstate', () => (current = location.pathname));
+  // An agent's approval link: who asks, and the code it shows its person.
+  const agentRequest = /^\/admin\/agents\/([\w-]+)$/.exec(path)?.[1];
+  let asking = $state<{ name: string; code: string; expires: string; error?: string }>();
+  let decided = $state<StepResult>();
+  if (agentRequest) get<{ name: string; code: string; expires: string }>(`/admin/api/agents/${agentRequest}`).then((a) => (asking = 'error' in a ? { name: '', code: '', expires: '', error: a.error } : a));
+  async function decide(choice: 'approve' | 'refuse') {
+    decided = await post(`/admin/api/agents/${choice}`, { id: agentRequest });
+  }
+  async function revokeAgent(id: string) {
+    report = await post('/admin/api/agents/revoke', { id });
+    await load();
+  }
+
   let category = $state('cloudflare');
   let settings = $state<InstanceSettings>();
 
@@ -165,6 +187,26 @@
       {/if}
     </section>
   </main>
+{:else if agentRequest}
+  <main class="page">
+    <section class="sd-panel card">
+      <p class="label step">Agent access</p>
+      {#if asking?.error}
+        <h1 class="display">No such request</h1>
+        <p class="body intro">{asking.error}</p>
+      {:else if asking}
+        <h1 class="display">{asking.name} asks to act as you</h1>
+        <p class="body intro">Approve only if your agent showed you this same code. It can then add, deploy and manage apps as {state.viewer.email}, but never change this instance's keys, admins or agents. Revoke it any time in Settings, Agents.</p>
+        <PairingCode code={asking.code} status={decided && !decided.error ? 'paired' : 'waiting'} device={asking.name} />
+        <Report done={decided?.done ?? []} error={decided?.error} />
+        {#if !decided || decided.error}
+          <Button variant="primary" block onclick={() => decide('approve')}>Approve</Button>
+          <Button variant="quiet" block onclick={() => decide('refuse')}>Refuse</Button>
+        {/if}
+      {/if}
+      <Button variant="secondary" block onclick={() => (location.href = '/admin')}>Open the instance</Button>
+    </section>
+  </main>
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
@@ -217,7 +259,7 @@
             bind:category
             label="Instance settings"
             onsave={save}
-            pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: keyPage }}
+            pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: keyPage, agents: agentsPage }}
           />
         {:else if current === '/admin/apps/new'}
           <AddApp {go} />
@@ -246,6 +288,20 @@
       </div>
       {#if page.errors[s.key]}<span class="sd-field-error">{page.errors[s.key]}</span>{/if}
     </div>
+  {/each}
+{/snippet}
+
+{#snippet agentsPage(_page: SettingsPage)}
+  {#each state?.agents ?? [] as a (a.id)}
+    <div class="sd-setting">
+      <div class="sd-setting-text">
+        <span class="sd-setting-label">{a.name}</span>
+        <span class="sd-setting-desc">Acts as {a.by}, approved {new Date(a.at).toLocaleString()}{a.used ? `, last used ${new Date(a.used).toLocaleString()}` : ', not used yet'}.</span>
+      </div>
+      <div class="sd-setting-control key"><Button size="sm" variant="danger" icon="trash-2" onclick={() => revokeAgent(a.id)}>Revoke</Button></div>
+    </div>
+  {:else}
+    <div class="sd-setting"><div class="sd-setting-text"><span class="sd-setting-desc">No agents. An agent asks for access and hands you a link to approve here.</span></div></div>
   {/each}
 {/snippet}
 

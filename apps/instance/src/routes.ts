@@ -6,7 +6,8 @@ import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, PERMISSIONS, SetupError } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
-import { reserve, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
+import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
+import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { SETUP_TOKEN_URL, WIDER_TOKEN_URL } from "./token-links.ts";
 
 export interface Context extends AppContext {
@@ -73,12 +74,25 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
     return new Response(null, { status: 202 });
   }
 
-  if (pathname.startsWith("/admin/api/")) {
-    const who = await viewer(store, request.headers.get("cf-access-jwt-assertion"), fetcher, Date.now(), () => appAdmins(ctx.apps));
-    if (!who) return json({ error: "Not signed in to this instance." }, 401);
+  // An agent asks for access; only it ever sees the key, which works once an admin approves.
+  if (pathname === `${AGENT_PATH}request` && post) {
+    try {
+      return json(await requestAccess(store, self.host, text((await body(request)).name)));
+    } catch (error) {
+      if (error instanceof SetupError) return json({ error: error.message }, 400);
+      throw error;
+    }
+  }
+
+  const agent = pathname.startsWith(AGENT_PATH);
+  if (pathname.startsWith("/admin/api/") || agent) {
+    const who = agent
+      ? await agentViewer(store, request.headers.get("authorization"), (email, r) => roleOf(email, r, () => appAdmins(ctx.apps)))
+      : await viewer(store, request.headers.get("cf-access-jwt-assertion"), fetcher, Date.now(), () => appAdmins(ctx.apps));
+    if (!who) return json({ error: agent ? "This agent's key does not work: it was never approved, was revoked, or the admin who approved it no longer is one." : "Not signed in to this instance." }, 401);
     // Scheduled checks have no request to learn the instance's address from.
     if (record?.state === "claimed" && record.host !== self.host) await store.put({ ...(await store.get())!, host: self.host });
-    const route = pathname.slice("/admin/api/".length);
+    const route = pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length);
     if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);
     return admin(request, route, who, ctx);
   }
@@ -91,7 +105,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   const record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who };
+    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who) } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
@@ -105,6 +119,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         database: { neonKey: "" },
         email: { resendKey: "" },
         admins: { emails: record.admins ?? [] },
+        agents: {},
       },
       configured: { token: !!ctx.secrets.CLOUDFLARE_API_TOKEN, neonKey: !!ctx.secrets.NEON_API_KEY, resendKey: !!ctx.secrets.RESEND_API_KEY },
       tokenUrl: WIDER_TOKEN_URL,
@@ -113,7 +128,10 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     });
   }
 
+  if (route.startsWith("agents/")) return agentsRoute(request, route.slice("agents/".length), who, ctx);
+
   if (who.role !== "super") return json({ error: "Only the super admin can change this instance's setup." }, 403);
+  if (who.agent && !AGENT_SETUP.has(route)) return json({ error: "An agent never changes the instance's credentials or admins; the super admin does that signed in." }, 403);
 
   if (request.method !== "POST") return json({ error: "Not found." }, 404);
   const input = await body(request);
@@ -150,6 +168,29 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       }
       return json({ done: [], error: "That setting cannot be changed here." } satisfies StepResult, 400);
     }
+  }
+  return json({ error: "Not found." }, 404);
+}
+
+// The setup an agent acting for the super admin may do: point the instance at its repo, and update it.
+const AGENT_SETUP = new Set(["instance/repo", "instance/update"]);
+
+// Approving, refusing and revoking agents: people signed in only, never an agent, and never an app admin.
+async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Context): Promise<Response> {
+  if (who.agent || who.role === "app") return json({ error: "Only the super admin and platform admins, signed in, manage agents." }, 403);
+  if (request.method === "GET") {
+    const found = await pending(ctx.store, route);
+    return found ? json(found) : json({ error: "This request is gone: it was approved or refused already, or is over 15 minutes old. Ask the agent for a new link." }, 404);
+  }
+  if (request.method !== "POST") return json({ error: "Not found." }, 404);
+  const id = text((await body(request)).id);
+  switch (route) {
+    case "approve":
+      return attempt((done) => approve(ctx.store, who, id, done));
+    case "refuse":
+      return attempt((done) => refuse(ctx.store, id, done));
+    case "revoke":
+      return attempt((done) => revoke(ctx.store, who, id, done));
   }
   return json({ error: "Not found." }, 404);
 }

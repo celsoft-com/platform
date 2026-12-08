@@ -492,11 +492,114 @@ describe("setup and settings", () => {
     expect((await state()).settings?.admins).toEqual({ emails: ["bob@example.com"] });
 
     const bob = await jwt(cf.keys!, { email: "bob@example.com" });
-    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" } });
+    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" }, agents: [] });
     for (const route of ["token", "github/start", "settings"]) expect((await request(`/admin/api/${route}`, { jwt: bob, json: {} })).status).toBe(403);
 
     await submit("ann@new.example", TOKEN, "/api/reset");
     expect(store.record?.admins).toEqual(["bob@example.com"]);
     expect(cf.policies[0]!.include).toEqual([{ email: { email: "ann@new.example" } }, { email: { email: "bob@example.com" } }]);
+  });
+});
+
+describe("agents", () => {
+  let ann: string;
+  const admin = (route: string, json?: unknown, jwtFor = ann) => request(`/admin/api/${route}`, { jwt: jwtFor, ...(json !== undefined ? { json } : {}) });
+  const as = (key: string, route: string, json?: unknown) => request(`/agent/api/${route}`, { headers: { authorization: `Bearer ${key}` }, ...(json !== undefined ? { json } : {}) });
+  type Asked = { key: string; code: string; approve: string; expires: string; error?: string };
+  const ask = (name = "claude on mac-mini") => answer<Asked>(request("/agent/api/request", { json: { name } }));
+  const idOf = (asked: Asked) => asked.approve.split("/").at(-1)!;
+
+  beforeEach(async () => {
+    await submit("ann@example.com");
+    ann = await jwt(cf.keys!, { email: "ann@example.com" });
+    await admin("state");
+  });
+
+  test("an agent's key does nothing until a signed-in admin approves the code it shows, then acts as that admin", async () => {
+    const asked = await ask();
+    expect(asked.key).toMatch(/^pia_[\w-]{43}$/);
+    expect(asked.code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
+    expect(asked.approve).toBe(`https://${HOST}/admin/agents/${idOf(asked)}`);
+    expect((await as(asked.key, "state")).status).toBe(401);
+
+    const page = await answer<Record<string, unknown>>(admin(`agents/${idOf(asked)}`));
+    expect(page).toEqual({ name: "claude on mac-mini", code: asked.code, expires: asked.expires });
+    expect((await answer(admin("agents/approve", { id: idOf(asked) }))).done.join()).toContain("may now act as you, ann@example.com");
+
+    const s = await answer<AdminState & { agents: unknown[] }>(as(asked.key, "state"));
+    expect(s.viewer).toEqual({ email: "ann@example.com", role: "super", agent: "claude on mac-mini" });
+    expect((await as(asked.key, "apps")).status).toBe(200);
+  });
+
+  test("the key and its hash never leave the instance after the agent's own answer", async () => {
+    const asked = await ask();
+    await admin("agents/approve", { id: idOf(asked) });
+    const hash = store.record!.agents![0]!.hash;
+    for (const response of [await admin("state"), await as(asked.key, "state"), await admin(`agents/${idOf(asked)}`)]) {
+      const text = await response.text();
+      expect(text).not.toContain(asked.key);
+      expect(text).not.toContain(hash);
+    }
+    expect(JSON.stringify(store.record)).not.toContain(asked.key);
+  });
+
+  test("an agent never changes credentials, admins or agents", async () => {
+    const asked = await ask();
+    await admin("agents/approve", { id: idOf(asked) });
+    for (const [route, json] of [
+      ["token", { token: WIDE }],
+      ["settings", { category: "admins", changes: { emails: ["eve@example.com"] } }],
+      ["settings", { category: "database", changes: { neonKey: "x" } }],
+      ["github/start", { owner: "" }],
+      ["agents/approve", { id: idOf(await ask("another")) }],
+      ["agents/revoke", { id: idOf(asked) }],
+    ] as const) {
+      expect((await as(asked.key, route, json)).status).toBe(403);
+    }
+    expect(store.record?.admins).toBeUndefined();
+    expect(store.record?.agents).toHaveLength(1);
+  });
+
+  test("revoking the key, or the approver no longer being an admin, stops it working", async () => {
+    store.record = { ...store.record!, admins: ["bob@example.com"] };
+    const bob = await jwt(cf.keys!, { email: "bob@example.com" });
+    const first = await ask("first");
+    const second = await ask("second");
+    await admin("agents/approve", { id: idOf(first) });
+    await admin("agents/approve", { id: idOf(second) }, bob);
+    expect((await as(second.key, "state")).status).toBe(200);
+
+    expect((await answer<{ agents: { name: string; by: string }[] }>(admin("state", undefined, bob))).agents.map((a) => a.name)).toEqual(["second"]);
+    expect((await admin("agents/revoke", { id: idOf(first) }, bob)).status).toBe(400);
+    expect((await admin("agents/revoke", { id: idOf(first) })).status).toBe(200);
+    expect((await as(first.key, "state")).status).toBe(401);
+
+    store.record = { ...store.record!, admins: [] };
+    expect((await as(second.key, "state")).status).toBe(401);
+  });
+
+  test("a refused, stale or unclaimed request never becomes a key", async () => {
+    const refused = await ask();
+    await admin("agents/refuse", { id: idOf(refused) });
+    expect((await admin("agents/approve", { id: idOf(refused) })).status).toBe(400);
+
+    const stale = await ask();
+    store.record = { ...store.record!, agentRequests: store.record!.agentRequests!.map((r) => ({ ...r, at: new Date(Date.now() - 16 * 60 * 1000).toISOString() })) };
+    expect((await admin(`agents/${idOf(stale)}`)).status).toBe(404);
+    expect((await admin("agents/approve", { id: idOf(stale) })).status).toBe(400);
+    expect((await as(stale.key, "state")).status).toBe(401);
+
+    store.record = undefined;
+    expect((await ask()).error).toContain("not claimed");
+  });
+
+  test("an app admin cannot approve, and waiting requests are capped", async () => {
+    const asked = await ask();
+    store.record = { ...store.record!, admins: [] };
+    const carol = await jwt(cf.keys!, { email: "carol@example.com" });
+    expect((await admin("agents/approve", { id: idOf(asked) }, carol)).status).toBe(401);
+    for (let i = 0; i < 9; i++) await ask(`agent ${i}`);
+    expect((await ask("one too many")).error).toContain("Too many agents");
+    expect((await answer<Asked>(request("/agent/api/request", { json: { name: "<script>" } }))).error).toContain("Name the agent");
   });
 });
