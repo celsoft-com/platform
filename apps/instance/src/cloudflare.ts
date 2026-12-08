@@ -8,7 +8,7 @@ export const PERMISSIONS = {
   organizations: "Access: Organizations, Identity Providers, and Groups Edit",
 } as const;
 
-// What deploying apps adds, asked for by complete setup's wider token.
+// What deploying apps adds; the one token holds both sets.
 export const APP_PERMISSIONS = {
   hyperdrive: "Hyperdrive Edit",
   r2: "Workers R2 Storage Edit",
@@ -226,7 +226,7 @@ export class Cloudflare {
     return this.call<unknown[]>(APP_PERMISSIONS.routes, "GET", `/zones/${zone}/workers/routes`);
   }
 
-  // What deploying apps does, each reached by the wider token.
+  // What deploying apps does, each reached by the instance's token.
 
   scriptList(account: string) {
     return this.call<{ id: string; migration_tag?: string }[]>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts`);

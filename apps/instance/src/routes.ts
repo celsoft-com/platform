@@ -8,7 +8,7 @@ import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
-import { SETUP_TOKEN_URL, WIDER_TOKEN_URL } from "./token-links.ts";
+import { TOKEN_URL } from "./token-links.ts";
 
 export interface Context extends AppContext {
   // The built pages; absent in tests.
@@ -20,6 +20,8 @@ export interface StepResult {
   done: string[];
   error?: string;
 }
+
+const ALL_PERMISSIONS = [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)];
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -53,7 +55,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   const stage = record?.state ?? "unclaimed";
 
   if (pathname === "/api/state") {
-    return json({ build: build(ctx), stage, reserved: record?.state === "reserved" ? record.email : undefined, tokenUrl: SETUP_TOKEN_URL, permissions: Object.values(PERMISSIONS) });
+    return json({ build: build(ctx), stage, reserved: record?.state === "reserved" ? record.email : undefined, tokenUrl: TOKEN_URL, permissions: ALL_PERMISSIONS });
   }
   if ((pathname === "/api/reserve" || pathname === "/api/reset") && post) {
     // Reserving belongs before the claim and resetting after it.
@@ -111,7 +113,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
     return json({
       ...base,
-      setup: { token: !!setup.token, tokenWorks: await complete.tokenWorks(ctx), github },
+      setup: { tokenWorks: await complete.tokenWorks(ctx), github },
       // Secrets are write-only: no part of one ever leaves the Worker, only whether it is set.
       settings: {
         cloudflare: { token: "" },
@@ -122,8 +124,8 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         agents: {},
       },
       configured: { token: !!ctx.secrets.CLOUDFLARE_API_TOKEN, neonKey: !!ctx.secrets.NEON_API_KEY, resendKey: !!ctx.secrets.RESEND_API_KEY },
-      tokenUrl: WIDER_TOKEN_URL,
-      permissions: [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)],
+      tokenUrl: TOKEN_URL,
+      permissions: ALL_PERMISSIONS,
       ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record) } : {}),
     });
   }
@@ -138,7 +140,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
 
   switch (route) {
     case "token":
-      return attempt((done) => complete.widerToken(ctx, text(input.token), done));
+      return attempt((done) => complete.replaceToken(ctx, text(input.token), done));
     case "github/start":
       try {
         return json(await complete.githubStart(ctx, text(input.owner)));
@@ -156,7 +158,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       const changes = (input.changes ?? {}) as Record<string, unknown>;
       switch (input.category) {
         case "cloudflare":
-          return attempt((done) => complete.widerToken(ctx, text(changes.token), done));
+          return attempt((done) => complete.replaceToken(ctx, text(changes.token), done));
         case "database":
           return attempt((done) => complete.neon(ctx, text(changes.neonKey), done));
         case "email":

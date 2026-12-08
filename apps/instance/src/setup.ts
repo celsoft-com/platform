@@ -2,7 +2,7 @@
 // email signs in through Cloudflare Access. docs/design.md section 16 is the design.
 
 import { accessEmail } from "./access.ts";
-import { Cloudflare, SetupError } from "./cloudflare.ts";
+import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone } from "./cloudflare.ts";
 import type { Agent, AgentRequest } from "./agents.ts";
 
 // No record means Unclaimed.
@@ -30,7 +30,6 @@ export const PLATFORM_SOURCE = { owner: "celsoft-com", name: "platform" } as con
 
 // Complete setup's steps, each kept once the instance has confirmed it.
 export interface Progress {
-  token?: boolean;
   githubState?: string;
   // ownerId aims the install link at the app's owner; instances made before it was kept have none.
   github?: { slug: string; owner: string; ownerId?: number };
@@ -66,6 +65,7 @@ export async function reserve(store: Store, self: Self, input: { token: string; 
   const cf = new Cloudflare(token, fetcher);
   const { account, script } = await findSelf(cf, self.version);
   done.push(`Token accepted: it reaches the account running this instance, the Worker ${script}.`);
+  await checkToken(cf, account, script, done, false);
 
   const org = (await cf.organization(account)) ?? (await cf.createOrganization(account));
   done.push(`Cloudflare Access is on for the account, team ${org.auth_domain}.`);
@@ -92,6 +92,47 @@ export async function reserve(store: Store, self: Self, input: { token: string; 
   if (!(await cf.secrets(account, script)).some((s) => s.name === TOKEN_SECRET)) throw new SetupError("Cloudflare accepted the token as this instance's secret but does not list it; submit again.");
   done.push("Token saved as this instance's secret.");
   return record;
+}
+
+// The token must hold every permission the instance uses, from claiming to deploying apps; every
+// one is checked, so one edit of the token can fix all that is missing. Claiming skips Access: an
+// account that never used it refuses every Access call until claiming switches it on.
+export async function checkToken(cf: Cloudflare, account: string, script: string, done: string[], access = true): Promise<void> {
+  const missing = new Set<string>();
+  const check = async (label: string, run: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await run();
+      if (label) done.push(`${label}: reachable.`);
+      return true;
+    } catch (error) {
+      if (!(error instanceof MissingPermission)) throw error;
+      missing.add(error.permission);
+      return false;
+    }
+  };
+  await check("Workers", () => cf.servingVersions(account, script));
+  if (access) await check("Cloudflare Access", async () => {
+    await cf.identityProviders(account);
+    await cf.apps(account);
+  });
+  await check("Hyperdrive", () => cf.hyperdrives(account));
+  await check("R2 storage", () => cf.buckets(account));
+  let zones: Zone[] = [];
+  if (await check("", async () => (zones = await cf.zones(account)))) {
+    if (!zones.length) throw new SetupError("The token reaches none of this account's domains; edit it in Cloudflare so its zone permissions cover all zones, then paste it again.");
+    let reached = true;
+    for (const zone of zones) {
+      reached = (await check("", () => cf.dnsRecords(zone.id))) && reached;
+      reached = (await check("", () => cf.routes(zone.id))) && reached;
+    }
+    if (reached) done.push(`DNS and Worker routes: reachable on all ${zones.length} domains (${zones.map((z) => z.name).join(", ")}).`);
+  }
+  if (missing.size) {
+    const unchecked = missing.has(APP_PERMISSIONS.zones) ? ` Without ${APP_PERMISSIONS.zones}, ${APP_PERMISSIONS.dns} and ${APP_PERMISSIONS.routes} could not be checked; make sure it has those too.` : "";
+    throw new SetupError(
+      `The token is missing ${[...missing].join(", ")}.${unchecked} In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${missing.size === 1 ? "that permission" : "those permissions"} (zone ones on all zones), save, and paste the same token here again; editing keeps its value.`,
+    );
+  }
 }
 
 // The token must reach the account running this very Worker: the script whose serving deployment is this version.

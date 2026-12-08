@@ -5,11 +5,14 @@ import { MemoryApps } from "./memory-apps.ts";
 import { handle } from "./routes.ts";
 import { ADMIN_PATH, TOKEN_SECRET, type InstanceRecord, type Self, type Store } from "./setup.ts";
 
+// Tokens with every permission the instance uses.
 const TOKEN = "good-token";
-// A setup token whose characters can only appear in a reply if the token itself leaked.
+// One whose characters can only appear in a reply if the token itself leaked.
 const TOKEN_LIKE = "Tq8wE3rY6uI1oP4aS7dF";
-// A token with the permissions deploying apps adds, which the setup token lacks.
+// Another, to replace the first.
 const WIDE = "wide-token";
+// A token with only what claiming once needed, lacking what deploying apps adds.
+const NARROW = "narrow-token";
 const VERSION = "0f1e2d3c-4b5a-4687-9a1b-2c3d4e5f6071";
 const HOST = "platform.acme.workers.dev";
 const TEAM = "acme.cloudflareaccess.com";
@@ -39,12 +42,12 @@ class FakeCloudflare {
       return Response.json({ keys: [{ ...jwk, kid: "k1" }] });
     }
     const auth = new Headers(init?.headers).get("authorization");
-    if (![TOKEN, TOKEN_LIKE, WIDE, ...this.tokens].some((t) => auth === `Bearer ${t}`)) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 401 });
+    if (![TOKEN, TOKEN_LIKE, WIDE, NARROW, ...this.tokens].some((t) => auth === `Bearer ${t}`)) return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 401 });
     const method = init?.method ?? "GET";
     const path = url.pathname.replace("/client/v4", "");
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
-    const narrow = auth === `Bearer ${TOKEN}` || auth === `Bearer ${TOKEN_LIKE}`;
+    const narrow = auth === `Bearer ${NARROW}`;
     const deny = (permission: string) =>
       (this.denied.has(permission) || (narrow && (Object.values(APP_PERMISSIONS) as string[]).includes(permission))) && Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
     const id = () => `id-${++this.next}`;
@@ -161,7 +164,8 @@ describe("unclaimed", () => {
     expect(state.stage).toBe("unclaimed");
     expect(state.build.version).toBe(VERSION);
     expect(state.tokenUrl).toContain("permissionGroupKeys");
-    expect(state.permissions).toEqual(Object.values(PERMISSIONS));
+    expect(state.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)]);
+    expect(state.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
   });
 
   test("a valid token and email reserve it and set up Access for that email alone", async () => {
@@ -209,6 +213,15 @@ describe("refused tokens", () => {
     cf.denied.add(permission);
     expect((await answer(submit("ann@example.com"))).error).toContain(`missing the ${permission} permission`);
     expect(store.record).toBeUndefined();
+  });
+
+  test("a token lacking what deploying apps needs is refused before anything changes, naming all it lacks", async () => {
+    const { done, error } = await answer(submit("ann@example.com", NARROW));
+    expect(done).toContain("Workers: reachable.");
+    expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.zones}.`);
+    expect(store.record).toBeUndefined();
+    expect(cf.secrets[TOKEN_SECRET]).toBeUndefined();
+    expect(cf.policies).toEqual([]);
   });
 
   test("a token for an account not running this instance", async () => {
@@ -335,7 +348,7 @@ async function hmac(secret: string, body: string): Promise<string> {
 
 interface AdminState {
   viewer: { email: string; role: string };
-  setup?: { token: boolean; tokenWorks: boolean; github?: { slug: string; owner: string } };
+  setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
   settings?: Record<string, Record<string, unknown>>;
   tokenUrl?: string;
 }
@@ -351,29 +364,31 @@ describe("setup and settings", () => {
     await admin("state");
   });
 
-  test("a new instance's setup has neither step done, and names the wider token's link", async () => {
+  test("the token given when claiming does everything: setup starts at the GitHub App, with no token step", async () => {
     const s = await state();
-    expect(s.setup).toEqual({ token: false, tokenWorks: true, github: undefined });
+    expect(s.setup).toEqual({ tokenWorks: true, github: undefined });
+    expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(s.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
     expect(s.settings?.cloudflare).toEqual({ token: "" });
     expect(s).toMatchObject({ configured: { token: true, neonKey: false, resendKey: false } });
+    expect((await answer(admin("github/start", { owner: "acme" }))).error).toBeUndefined();
   });
 
   test("a revoked token is reported by the state, and every step that uses it says so", async () => {
     cf.secrets[TOKEN_SECRET] = "revoked";
     expect((await state()).setup?.tokenWorks).toBe(false);
     expect((await answer(admin("settings", { category: "admins", changes: { emails: ["bob@example.com"] } }))).error).toContain("Cloudflare token no longer works");
-    expect((await answer(admin("token", { token: WIDE }))).done.join("\n")).toContain("Saved the wider token");
+    expect((await answer(admin("token", { token: WIDE }))).done.join("\n")).toContain("Saved the token");
     expect((await state()).setup?.tokenWorks).toBe(true);
   });
 
-  test("the setup token is refused as the wider token, listing everything it lacks at once and how to add it", async () => {
-    const { done, error } = await answer(admin("token", { token: TOKEN }));
+  test("a replacement lacking what deploying apps needs is refused, listing everything it lacks at once and how to add it", async () => {
+    const { done, error } = await answer(admin("token", { token: NARROW }));
     expect(done).toContain("Workers: reachable.");
     expect(done).toContain("Cloudflare Access: reachable.");
     expect(error).toContain(`The token is missing ${APP_PERMISSIONS.hyperdrive}, ${APP_PERMISSIONS.r2}, ${APP_PERMISSIONS.zones}.`);
     expect(error).toContain(`${APP_PERMISSIONS.dns} and ${APP_PERMISSIONS.routes} could not be checked`);
-    expect(store.record?.setup?.token).toBeUndefined();
+    expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
   });
 
   test("a token missing only some zone permissions names just those", async () => {
@@ -384,11 +399,10 @@ describe("setup and settings", () => {
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
   });
 
-  test("a wider token is checked on every domain and replaces the setup token, also from Settings", async () => {
+  test("a replacement is checked on every domain and replaces the token, also from Settings", async () => {
     expect((await answer(admin("token", { token: WIDE }))).done.join("\n")).toContain("reachable on all 2 domains (acme.dev, acme.app)");
     expect(cf.secrets[TOKEN_SECRET]).toBe(WIDE);
-    expect((await state()).setup?.token).toBe(true);
-    expect((await answer(admin("settings", { category: "cloudflare", changes: { token: TOKEN } }))).error).toContain(`missing ${APP_PERMISSIONS.hyperdrive}`);
+    expect((await answer(admin("settings", { category: "cloudflare", changes: { token: NARROW } }))).error).toContain(`missing ${APP_PERMISSIONS.hyperdrive}`);
   });
 
   test("the GitHub App is created from a manifest, then installed on the instance's repo, which the install names", async () => {

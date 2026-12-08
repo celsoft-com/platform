@@ -66,11 +66,11 @@
             : 'Paste a token for this Cloudflare account and your email. You become the super admin once you sign in with the code Cloudflare emails you.'}
         </p>
         <div class="body-sm permissions">
-          <p class="label">The token needs</p>
+          <p class="label">The token needs, the zone ones on all zones</p>
           <ul>{#each state.permissions as p}<li>{p}</li>{/each}</ul>
         </div>
         <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
-        <Field label="Token" bind:value={token} mono autocomplete="off" hint="The token named platform setup, not the build token Cloudflare made for this Worker." />
+        <Field label="Token" bind:value={token} mono autocomplete="off" hint="The token named platform, not the build token Cloudflare made for this Worker. If Cloudflare's page says it could not add a permission, add it there by hand." />
         <Field label="Your email" type="email" bind:value={email} autocomplete="email" />
         <Report {done} {error} />
         <Button variant="primary" block onclick={() => reserve()}>{resetting ? 'Reset' : 'Reserve'}</Button>

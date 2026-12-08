@@ -1,4 +1,4 @@
-<!-- Signed in: the super admin's three setup steps, then the admin interface; a platform admin sees Apps only. -->
+<!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
   import { Button, Dialog, Field, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
@@ -12,7 +12,7 @@
   interface State {
     build: Build;
     viewer: { email: string; role: 'super' | 'platform' | 'app' };
-    setup?: { token: boolean; tokenWorks: boolean; github?: { slug: string; owner: string } };
+    setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
     settings?: InstanceSettings;
     configured?: Record<string, boolean>;
     tokenUrl?: string;
@@ -113,7 +113,8 @@
   }
   returned();
 
-  const needsToken = $derived(state?.setup && (!state.setup.token || !state.setup.tokenWorks));
+  // The token given when claiming does everything; this asks again only once it stops working.
+  const needsToken = $derived(state?.setup && !state.setup.tokenWorks);
   const needsGithub = $derived(state?.setup && !needsToken && !state.setup.github);
   const needsInstall = $derived(state?.setup && !needsToken && !needsGithub && state.instance && !state.instance.repo);
 
@@ -209,13 +210,9 @@
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 1 of 3</p>
-      <h1 class="display">{state.setup?.token ? 'Replace the token' : 'Give the instance its token'}</h1>
-      <p class="body intro">
-        {state.setup?.token
-          ? "The instance's Cloudflare token stopped working: it was revoked, expired or deleted. Create a new one and paste it here."
-          : 'Deploying apps needs more than claiming did. Create a token with these permissions, the zone ones on all zones; it replaces the setup token.'}
-      </p>
+      <p class="label step">Cloudflare token</p>
+      <h1 class="display">Replace the token</h1>
+      <p class="body intro">The instance's Cloudflare token stopped working: it was revoked, expired or deleted. Create a new one with these permissions, the zone ones on all zones, and paste it here.</p>
       <ul class="body-sm permissions">{#each state.permissions ?? [] as p}<li>{p}</li>{/each}</ul>
       <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
       <Field label="Token" bind:value={token} mono autocomplete="off" hint="If Cloudflare's page says it could not add a permission, add it there by hand." />
@@ -226,7 +223,7 @@
 {:else if needsGithub}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 2 of 3</p>
+      <p class="label step">Setup, step 1 of 2</p>
       <h1 class="display">Create the GitHub App</h1>
       <p class="body intro">The instance gets its own private GitHub App, which makes each app's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
       <Field label="GitHub org where your app repos live" bind:value={owner} mono autocomplete="off" placeholder="celsoft-com" />
@@ -237,7 +234,7 @@
 {:else if needsInstall}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 3 of 3</p>
+      <p class="label step">Setup, step 2 of 2</p>
       <h1 class="display">Install the GitHub App</h1>
       <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each app's repo is added to the same installation when you add the app.</p>
       <Report done={report.done} error={report.error} />
