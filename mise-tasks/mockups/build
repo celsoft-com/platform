@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Build a live mockup of the instance's pages on mock data: mise run mockups:build -- <mock.json> <out dir>; then inline <out dir>/mockup/index.html into one file"
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: mockups:build <mock.json> <out dir>" >&2; exit 1; }
+data="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+mkdir -p "$2"
+out="$(cd "$2" && pwd)"
+cd "$MISE_PROJECT_ROOT/apps/instance"
+MOCKUP_DATA="$data" MOCKUP_OUT="$out" pnpm exec vite build --config vite.mockup.config.ts --base ./

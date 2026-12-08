@@ -17,6 +17,12 @@
     canAdd = answer.canAdd;
   }
   load();
+
+  function open(event: MouseEvent, name: string) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
+    event.preventDefault();
+    go(`/admin/apps/${name}`);
+  }
 </script>
 
 <section class="sd-panel">
@@ -29,24 +35,28 @@
   {:else if apps && !apps.length}
     <p class="sd-list-empty">{canAdd ? 'No apps yet. Add one from its GitHub repo.' : 'No apps name you as an admin yet.'}</p>
   {:else}
-    {#each apps ?? [] as app (app.name)}
-      <div class="sd-setting">
-        <div class="sd-setting-text">
-          <span class="sd-setting-label">{app.name}</span>
-          <span class="sd-setting-desc mono-sm">{app.address} · {app.repo}{app.dir ? `/${app.dir}` : ''}</span>
+    <div class="rows">
+      {#each apps ?? [] as app (app.name)}
+        <div class="sd-setting">
+          <div class="sd-setting-text">
+            <a class="sd-setting-label" href="/admin/apps/{app.name}" onclick={(e) => open(e, app.name)}>{app.name}</a>
+            <span class="sd-setting-desc mono-sm">{app.address} · {app.repo}{app.dir ? `/${app.dir}` : ''}</span>
+          </div>
+          <div class="sd-setting-control">
+            <div class="row">
+              {#if app.available}<Badge tone="info">Update available</Badge>{/if}
+              {#if app.last}<Badge tone={runTone(app.last.state)} dot>{runWord(app.last)}</Badge>{:else}<Badge>Not deployed</Badge>{/if}
+            </div>
+          </div>
         </div>
-        <div class="sd-setting-control row">
-          {#if app.available}<Badge tone="info">Update available</Badge>{/if}
-          {#if app.last}<Badge tone={runTone(app.last.state)} dot>{runWord(app.last)}</Badge>{:else}<Badge>Not deployed</Badge>{/if}
-          <Button size="sm" icon="chevron-right" onclick={() => go(`/admin/apps/${app.name}`)}>Open</Button>
-        </div>
-      </div>
-    {/each}
+      {/each}
+    </div>
   {/if}
 </section>
 
 <style>
   .head { display: flex; align-items: center; justify-content: space-between; }
-  .row { display: flex; align-items: center; gap: var(--space-3); }
+  .rows { padding: 0 var(--space-4); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); }
   .pad { padding: var(--space-4); margin: 0; }
 </style>

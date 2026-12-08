@@ -24,6 +24,10 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **Instance pages:** `apps/instance/src/client/` is Svelte 5 built with Service Dark's kit, copied
   unchanged into `src/client/lib/service-dark/` from the Service Dark design system; use its
   components as they ship, never restyle or fork them, and ask for a kit change instead.
+- **Mockups:** a plan's live mockup of the instance pages is `mise run mockups:build -- <mock.json>
+  <out dir>`, the real pages with each request answered from `mock.json` (`path` to open, and
+  `routes` from a pathname, or `POST <pathname>`, to its answer); inline `<out dir>/mockup/index.html`
+  into one file with the plan-page skill's `scripts/inline`.
 - **Dogfood:** `apps/demo` is still set up and run as the
   [celsoft-platform-setup](packages/platform/skills/celsoft-platform-setup/SKILL.md) skill says,
   from the workspace; never build repo-only tooling that stands in for a user command.

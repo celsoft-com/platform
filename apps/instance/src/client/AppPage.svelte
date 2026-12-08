@@ -157,15 +157,19 @@
         <h2 class="sd-panel-title">Secrets</h2>
         <p class="sd-panel-sub">What platform.jsonc asks for. Each is kept by the instance and handed to the app's Workers; it is never shown again.</p>
       </div>
-      {#each page.secrets as s (s.name)}
-        <div class="sd-setting">
-          <div class="sd-setting-text"><span class="sd-setting-label mono">{s.name}</span></div>
-          <div class="sd-setting-control row">
-            <span class="mono">{s.set ? '•••••••• set' : 'Not set'}</span>
-            <Button size="sm" onclick={() => ((draft = ''), (secretName = s.name))}>{s.set ? 'Replace' : 'Add'}</Button>
+      <div class="rows">
+        {#each page.secrets as s (s.name)}
+          <div class="sd-setting">
+            <div class="sd-setting-text"><span class="sd-setting-label mono">{s.name}</span></div>
+            <div class="sd-setting-control">
+              <div class="row">
+                <span class="mono">{s.set ? '•••••••• set' : 'Not set'}</span>
+                <Button size="sm" onclick={() => ((draft = ''), (secretName = s.name))}>{s.set ? 'Replace' : 'Add'}</Button>
+              </div>
+            </div>
           </div>
-        </div>
-      {/each}
+        {/each}
+      </div>
     </section>
   {/if}
 
@@ -214,6 +218,7 @@
 
 <style>
   .pad { padding: var(--space-4); margin: 0; }
+  .rows { padding: 0 var(--space-4); }
   .note { margin: 0; color: var(--ink-200); }
   .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
   .dim { color: var(--ink-300); }
