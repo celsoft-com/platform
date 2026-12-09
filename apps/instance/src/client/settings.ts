@@ -18,7 +18,10 @@ export const InstanceSettings = z.object({
     .object({ neonKey: secret("Neon API key", "An organization API key; the instance makes each app's database with it.", "Paste a Neon organization API key") })
     .meta({ title: "Database", icon: "database", description: "Where apps' databases live." }),
   email: z
-    .object({ resendKey: secret("Resend API key", "A key with Full access; the instance adds each app's sending domain with it.", "Paste a Resend API key") })
+    .object({
+      resendKey: secret("Resend API key", "A key with Full access; the instance adds sending domains and each app's sending key with it.", "Paste a Resend API key"),
+      sender: z.string().default("").meta({ title: "Default sender", description: "Every app sends email from this app's address, under its own name, unless it is set to send from its own." }),
+    })
     .meta({ title: "Email", icon: "mail", description: "How apps send email." }),
   admins: z
     .object({

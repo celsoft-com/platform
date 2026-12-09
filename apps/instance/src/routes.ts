@@ -1,7 +1,7 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appRoute, githubEvent, instanceUpdate, instanceView, type AppContext } from "./app-routes.ts";
+import { appRoute, githubEvent, instanceUpdate, instanceView, nominate, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
@@ -120,10 +120,12 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         cloudflare: { token: "" },
         github: { app: github?.slug ?? "", owner: github?.owner ?? "" },
         database: { neonKey: "" },
-        email: { resendKey: "" },
+        email: { resendKey: "", sender: record.sender?.app ?? "" },
         admins: { emails: record.admins ?? [] },
         agents: {},
       },
+      senders: await senders(ctx),
+      sending: record.sender?.domain,
       configured: { token: !!ctx.secrets.CLOUDFLARE_API_TOKEN, neonKey: !!ctx.secrets.NEON_API_KEY, resendKey: !!ctx.secrets.RESEND_API_KEY },
       tokenUrl: TOKEN_URL,
       permissions: ALL_PERMISSIONS,
@@ -163,6 +165,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         case "database":
           return attempt((done) => complete.neon(ctx, text(changes.neonKey), done));
         case "email":
+          if (changes.sender !== undefined) return attempt((done) => nominate(ctx, who, text(changes.sender), done));
           return attempt((done) => complete.resend(ctx, text(changes.resendKey), done));
         case "admins":
           return attempt((done) => complete.admins(ctx, (Array.isArray(changes.emails) ? changes.emails : []).map(String).join("\n"), done));

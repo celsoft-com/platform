@@ -33,6 +33,14 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     builder: ctx.builder ?? (() => ({ fetch: async () => Response.json({ error: "no build machine" }, { status: 500 }), destroy: async () => {} })),
     appSecrets,
     owned: { has: (r) => ctx.apps.owns(r), set: (r, owned) => ctx.apps.own(r, owned) },
+    apps: () => ctx.apps.list(),
+    sender: {
+      get: async () => (await ctx.store.get())?.sender,
+      set: async (sender) => {
+        const { sender: _old, ...rest } = (await ctx.store.get())!;
+        await ctx.store.put(sender ? { ...rest, sender } : rest);
+      },
+    },
     fetcher,
     now: () => new Date(),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
@@ -137,6 +145,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     const gh = github(ctx);
     return json({
       app: summary(app),
+      email: { from: app.sending, own: app.ownDomain === true, sender: record.sender?.app === app.name },
       admins: app.admins,
       build: app.build,
       runs: (await ctx.apps.runs(app.name)).slice().reverse(),
@@ -172,6 +181,11 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           if (!manages(who)) throw new SetupError("Only platform admins change who administers an app.");
           patch.admins = emails(body.admins);
         }
+        const ownDomain = body.ownDomain === undefined ? app.ownDomain === true : body.ownDomain === true;
+        if (ownDomain !== (app.ownDomain === true)) {
+          if (!manages(who)) throw new SetupError("Only platform admins choose where an app sends email from.");
+          patch.ownDomain = ownDomain || undefined;
+        }
         const address = body.address === undefined ? app.address : text(body.address).toLowerCase();
         if (address !== app.address) {
           if (!manages(who)) throw new SetupError("Only platform admins change an app's address.");
@@ -192,6 +206,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (patch.address) {
           await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
           done.push(`Queued a deploy that moves ${app.name} from ${app.address} to ${address}.`);
+        } else if ("ownDomain" in patch && app.deployed) {
+          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
+          done.push(`Queued a deploy that sends ${app.name}'s email from ${ownDomain ? "its own address" : "the default sender's domain"}.`);
         }
         done.push("Saved.");
       });
@@ -216,6 +233,24 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   }
   return json({ error: "Not found." }, 404);
 }
+
+// Settings, Email: the app every other sends from. One already sending from its own address takes the
+// part at once; another first deploys to make its sending domain, and apps keep the old one meanwhile.
+export async function nominate(ctx: AppContext, who: Viewer, name: string, done: string[]): Promise<void> {
+  const record = await claimed(ctx);
+  const app = await ctx.apps.get(name);
+  if (!app?.sending) throw new SetupError(`${name} has not deployed with email, so it cannot be the default sender yet.`);
+  if (record.sender?.app === name) return void done.push(`${name} is already the default sender.`);
+  const ready = app.sending === app.address;
+  const sender = { app: name, domain: ready ? app.address : (record.sender?.domain ?? app.sending) };
+  await ctx.store.put({ ...record, sender });
+  if (ready) return void done.push(`${name} is the default sender; other apps send from ${app.address}, each from its next deploy.`);
+  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
+  done.push(`${name} is the default sender. Queued a deploy that makes its sending domain ${app.address}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
+}
+
+// The apps that could be the default sender: those that send email.
+export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending).map((a) => ({ name: a.name, address: a.address }));
 
 function summary(app: App) {
   return {

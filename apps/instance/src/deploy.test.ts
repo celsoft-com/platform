@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { readConfig, type App } from "./apps.ts";
+import { readConfig, type App, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { deploy, cleanup, namespaceId, pendingMigrations, remove, type Builder, type DeployEnv, type Run, type Wrangler } from "./deploy.ts";
 import { Neon } from "./neon.ts";
@@ -52,6 +52,8 @@ class World {
   projects = new Map<string, { branches: { id: string; name: string; default: boolean }[] }>();
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
+  // How many sending domains Resend's plan holds.
+  domainLimit = Infinity;
   upload?: { metadata: Record<string, any>; modules: string[] };
   // Tokens the instance's GitHub App minted, with what each may do.
   tokens: { token: string; permissions: Record<string, string> }[] = [];
@@ -119,6 +121,7 @@ class World {
       }
       if (path.endsWith("/lifecycle")) return ok({});
       if (path.endsWith("/r2/buckets") && method === "POST") return this.buckets.add((body as { name: string }).name), ok({});
+      if (path === "/client/v4/zones" && method === "GET") return ok([{ id: "z1", name: "acme.dev" }]);
       if (path === "/client/v4/zones/z1/dns_records" && method === "GET") {
         const name = url.searchParams.get("name");
         const comment = url.searchParams.get("comment");
@@ -162,7 +165,10 @@ class World {
     if (host === "api.resend.com") {
       if (path === "/domains" && method === "GET") return Response.json({ data: this.mailDomains });
       if (path === "/domains" && method === "POST") {
-        const d = { id: "md1", name: (body as { name: string }).name, status: "not_started", records: [{ record: "DKIM", name: "resend._domainkey.pages", type: "TXT", value: "p=key" }, { record: "SPF", name: "send.pages", type: "MX", value: "feedback-smtp.amazonses.com", priority: 10 }] };
+        if (this.mailDomains.length >= this.domainLimit) return Response.json({ name: "validation_error", message: "You have reached the domain limit of your plan" }, { status: 403 });
+        const name = (body as { name: string }).name;
+        const sub = name.replace(/\.acme\.dev$/, "");
+        const d = { id: `md-${name}`, name, status: "not_started", records: [{ record: "DKIM", name: `resend._domainkey.${sub}`, type: "TXT", value: "p=key" }, { record: "SPF", name: `send.${sub}`, type: "MX", value: "feedback-smtp.amazonses.com", priority: 10 }] };
         this.mailDomains.push(d);
         return Response.json(d);
       }
@@ -272,6 +278,8 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   builder: () => builder,
   appSecrets: {},
   owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
+  apps: async () => stored,
+  sender: { get: async () => sender, set: async (s) => void (sender = s) },
   fetcher: world.fetch,
   now: () => new Date("2026-11-22T12:00:00Z"),
   sleep: async () => {},
@@ -284,11 +292,16 @@ const binding = (type: string) => world.upload!.metadata.bindings.filter((b: { t
 
 // What the instance made, as its storage keeps it across runs.
 let owned: Set<string>;
+// The other apps, and the default sender, as the instance keeps them.
+let stored: App[];
+let sender: Sender | undefined;
 
 beforeEach(() => {
   world = new World();
   builder = new FakeBuilder();
   owned = new Set();
+  stored = [];
+  sender = undefined;
 });
 
 describe("deploying to prod", () => {
@@ -590,19 +603,176 @@ describe("the app's repo", () => {
     expect(builder.received["/source"]).toBeUndefined();
   });
 
-  test("a moved app's next deploy retires its old address: domain, sending domain, records and key", async () => {
+  test("a moved app's next deploy retires its old address: domain, sending domain it made, records and key", async () => {
     world.domains.push({ id: "old", hostname: "old.acme.dev", service: "pages", zone_id: "z1" });
     world.records.push({ id: "rold", type: "TXT", name: "resend._domainkey.old.acme.dev", content: "p=old", comment: "managed by @celsoft/platform for pages" });
-    world.mailDomains.push({ id: "mdold", name: "old.acme.dev", status: "verified", records: [] });
+    world.mailDomains.push({ id: "mdold", name: "old.acme.dev", status: "verified", records: [{ record: "DKIM", name: "resend._domainkey.old", type: "TXT", value: "p=old" }] });
+    owned.add("maildomain:old.acme.dev");
+    sender = { app: "pages", domain: "old.acme.dev" };
     world.keys.push({ id: "kold", name: "platform old.acme.dev" });
     world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
-    const { patch } = await deploy(env(), { ...APP, moved: [{ address: "old.acme.dev", zone: { id: "z1", name: "acme.dev" } }] }, run(), async () => {});
+    const { patch } = await deploy(env(), { ...APP, sending: "old.acme.dev", moved: [{ address: "old.acme.dev", zone: { id: "z1", name: "acme.dev" } }] }, run(), async () => {});
     expect(world.domains.map((d) => d.hostname)).toEqual(["pages.acme.dev"]);
     expect(world.records.map((r) => r.name)).not.toContain("resend._domainkey.old.acme.dev");
     expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
-    expect(world.keys.map((k) => k.name)).toEqual(["platform pages.acme.dev"]);
+    expect(world.keys.map((k) => k.name)).toEqual(["platform pages.acme.dev from pages.acme.dev"]);
+    expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
+    expect(patch.sending).toBe("pages.acme.dev");
     // The new sending domain needs its own key, though the Worker had one.
     expect(binding("secret_text").map((b: { name: string }) => b.name)).toEqual(["EMAIL_API_KEY"]);
     expect("moved" in patch && patch.moved === undefined).toBe(true);
+  });
+});
+
+describe("sending email", () => {
+  const BLOG: App = { ...APP, name: "blog", address: "blog.acme.dev" };
+  const vars = () => Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
+  // The default sender, deployed and sending from its own address.
+  const pagesSends = async () => {
+    await deploy(env(), APP, run(), async () => {});
+    stored = [{ ...APP, deployed: { ref: "main", commit: COMMIT, at: "" }, sending: "pages.acme.dev" }];
+    world.upload = undefined;
+  };
+  const untouched = () => {
+    expect(world.projects.size).toBe(0);
+    expect(world.hyperdrives).toEqual([]);
+    expect(world.buckets.size).toBe(0);
+    expect(world.upload).toBeUndefined();
+  };
+
+  test("the first app to deploy with email becomes the default sender, its address the sending domain", async () => {
+    const { patch } = await deploy(env(), APP, run(), async () => {});
+    expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
+    expect(patch.sending).toBe("pages.acme.dev");
+    expect(owned.has("maildomain:pages.acme.dev")).toBe(true);
+  });
+
+  test("a second app sends from the default app's domain under its own name, adding no sending domain", async () => {
+    await pagesSends();
+    const r = run({ app: "blog" });
+    const { patch } = await deploy(env(), BLOG, r, async () => {});
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
+    expect(world.records.map((rec) => rec.name).filter((n) => n.includes("blog"))).toEqual([]);
+    expect(vars()).toMatchObject({ EMAIL_MODE: "send", EMAIL_FROM: "blog <noreply@pages.acme.dev>" });
+    expect(world.keys.map((k) => k.name)).toContain("platform blog.acme.dev from pages.acme.dev");
+    expect(patch.sending).toBe("pages.acme.dev");
+    expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
+    expect(r.done.join("\n")).toContain("Email sends from noreply@pages.acme.dev as blog, through pages's sending domain.");
+  });
+
+  test("a second app's previews send to their list from the same domain", async () => {
+    await pagesSends();
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: ["*@acme.dev"] } });
+    await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT }), async () => {});
+    expect(vars()).toMatchObject({ EMAIL_MODE: "capture", EMAIL_FROM: "blog <noreply@pages.acme.dev>", EMAIL_SEND_TO: "*@acme.dev" });
+    expect(world.keys.map((k) => k.name)).toContain("platform pr-2.blog.acme.dev from pages.acme.dev");
+  });
+
+  test("an app already sending from a domain at its address becomes the default sender over a newer one", async () => {
+    world.mailDomains.push({ id: "mdp", name: "pages.acme.dev", status: "verified", records: [] });
+    world.domainLimit = 1;
+    stored = [{ ...APP, deployed: { ref: "main", commit: COMMIT, at: "" } }];
+    await deploy(env(), BLOG, run({ app: "blog" }), async () => {});
+    expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
+    expect(vars().EMAIL_FROM).toBe("blog <noreply@pages.acme.dev>");
+    // It was in Resend before the instance, so it is never the instance's to delete.
+    expect(owned.has("maildomain:pages.acme.dev")).toBe(false);
+  });
+
+  test("an app set to send from its own address, at Resend's limit, is refused before anything changes", async () => {
+    await pagesSends();
+    world.domainLimit = 1;
+    world.projects.clear();
+    world.hyperdrives = [];
+    world.buckets.clear();
+    await expect(deploy(env(), { ...BLOG, ownDomain: true }, run({ app: "blog" }), async () => {})).rejects.toThrow(
+      "blog is set to send from its own address, and Resend's plan has no room for blog.acme.dev (the account holds pages.acme.dev). Upgrade Resend, or send from pages.acme.dev by turning off its own sending domain in the app's settings, then deploy again; nothing was changed.",
+    );
+    untouched();
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
+  });
+
+  test("an app set to send from its own address, with room, gets its own domain", async () => {
+    await pagesSends();
+    const { patch } = await deploy(env(), { ...BLOG, ownDomain: true }, run({ app: "blog" }), async () => {});
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev", "blog.acme.dev"]);
+    expect(vars().EMAIL_FROM).toBe("noreply@blog.acme.dev");
+    expect(patch.sending).toBe("blog.acme.dev");
+    expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
+  });
+
+  test("the first app at Resend's limit is refused before anything changes, naming the domains the account holds", async () => {
+    world.mailDomains.push({ id: "a", name: "sean.celsoft.com", status: "verified", records: [] }, { id: "b", name: "pages.odellfambly.us", status: "verified", records: [] });
+    world.domainLimit = 2;
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow(
+      "pages sends email from its address, and Resend's plan has no room for pages.acme.dev: the account holds sean.celsoft.com and pages.odellfambly.us. Delete one no app sends from in Resend, Domains (https://resend.com/domains), or upgrade Resend, then deploy again; nothing was changed.",
+    );
+    untouched();
+    expect(sender).toBeUndefined();
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.celsoft.com", "pages.odellfambly.us"]);
+  });
+
+  test("removing the default sender is refused while other apps send email, until another is chosen", async () => {
+    await pagesSends();
+    stored.push({ ...BLOG, sending: "pages.acme.dev" });
+    const pages = { ...stored[0]!, resources: { neonProject: "proj-1" } };
+    await expect(remove(env(), pages, false, [])).rejects.toThrow("pages is the default sender, and blog sends email too; choose another app to send from in Settings, Email, then remove pages.");
+    expect(world.scripts.has("pages")).toBe(true);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
+
+    // blog is chosen, and keeps sending from pages.acme.dev until its next deploy.
+    sender = { app: "blog", domain: "pages.acme.dev" };
+    await remove(env(), pages, false, []);
+    expect(world.scripts.has("pages")).toBe(false);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
+    expect(world.records.map((r) => r.name)).toEqual(["resend._domainkey.pages.acme.dev", "send.pages.acme.dev"]);
+
+    // blog's deploy makes its own domain; pages.acme.dev goes once nothing sends from it.
+    stored = [{ ...BLOG, sending: "pages.acme.dev" }];
+    const { patch } = await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, run({ app: "blog" }), async () => {});
+    expect(sender).toEqual({ app: "blog", domain: "blog.acme.dev" });
+    expect(patch.sending).toBe("blog.acme.dev");
+    expect(vars().EMAIL_FROM).toBe("noreply@blog.acme.dev");
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["blog.acme.dev"]);
+    expect(world.records.map((r) => r.name)).toEqual(["resend._domainkey.blog.acme.dev", "send.blog.acme.dev"]);
+  });
+
+  test("removing the only app that sends email lets the next app become the default sender", async () => {
+    await pagesSends();
+    await remove(env(), stored[0]!, false, []);
+    expect(sender).toBeUndefined();
+    expect(world.mailDomains).toEqual([]);
+  });
+
+  test("moving the default app moves the sending domain; the old one stays while another app sends from it", async () => {
+    await pagesSends();
+    stored.push({ ...BLOG, sending: "pages.acme.dev" });
+    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    const moved = { ...APP, address: "mail.acme.dev", sending: "pages.acme.dev", moved: [{ address: "pages.acme.dev", zone: APP.zone }] };
+    await deploy(env(), moved, run(), async () => {});
+    expect(sender).toEqual({ app: "pages", domain: "mail.acme.dev" });
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev", "mail.acme.dev"]);
+    expect(world.records.map((r) => r.name)).toContain("resend._domainkey.pages.acme.dev");
+
+    // blog switches on its next deploy, and the old domain goes with it.
+    stored = [{ ...moved, sending: "mail.acme.dev", moved: undefined }, { ...BLOG, sending: "pages.acme.dev" }];
+    const { patch } = await deploy(env(), stored[1]!, run({ app: "blog" }), async () => {});
+    expect(patch.sending).toBe("mail.acme.dev");
+    expect(vars().EMAIL_FROM).toBe("blog <noreply@mail.acme.dev>");
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["mail.acme.dev"]);
+    expect(world.records.map((r) => r.name)).not.toContain("resend._domainkey.pages.acme.dev");
+  });
+
+  test("removing or moving an app never deletes a sending domain the instance did not make", async () => {
+    world.mailDomains.push({ id: "mds", name: "pages.acme.dev", status: "verified", records: [] });
+    world.records.push({ id: "rs", type: "TXT", name: "resend._domainkey.pages.acme.dev", content: "p=key", comment: "managed by @celsoft/platform for pages" });
+    await remove(env(), { ...APP, sending: "pages.acme.dev" }, false, []);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
+    expect(world.records.map((r) => r.name)).toEqual(["resend._domainkey.pages.acme.dev"]);
+
+    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    await deploy(env(), { ...APP, address: "mail.acme.dev", sending: "pages.acme.dev", moved: [{ address: "pages.acme.dev", zone: APP.zone }] }, run(), async () => {});
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev", "mail.acme.dev"]);
+    expect(world.records.map((r) => r.name)).toContain("resend._domainkey.pages.acme.dev");
   });
 });

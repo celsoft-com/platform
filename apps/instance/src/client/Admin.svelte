@@ -1,6 +1,6 @@
 <!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
-  import { Button, Dialog, Field, PairingCode, Settings, Sidebar } from './lib/service-dark';
+  import { Button, Dialog, Field, Icon, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Report from './Report.svelte';
   import Apps from './Apps.svelte';
@@ -15,6 +15,9 @@
     setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
     settings?: InstanceSettings;
     configured?: Record<string, boolean>;
+    // The apps that send email, any of which can be the default sender, and the domain they send from now.
+    senders?: { name: string; address: string }[];
+    sending?: string;
     tokenUrl?: string;
     permissions?: string[];
     instance?: Instance;
@@ -169,6 +172,11 @@
     replacing = { category: page.category, key, title };
   }
 
+  async function chooseSender(name: string) {
+    report = await post('/admin/api/settings', { category: 'email', changes: { sender: name } });
+    await load();
+  }
+
   async function submitKey(): Promise<string | void | false> {
     if (!replacing) return;
     const sent = draft.trim();
@@ -268,7 +276,7 @@
             bind:category
             label="Instance settings"
             onsave={save}
-            pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: keyPage, agents: agentsPage }}
+            pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
           />
         {:else if current === '/admin/apps/new'}
           <AddApp {go} />
@@ -283,7 +291,38 @@
 {/if}
 
 {#snippet keyPage(page: SettingsPage)}
+  {#each page.settings as s (s.key)}{@render keyRow(page, s)}{/each}
+{/snippet}
+
+{#snippet emailPage(page: SettingsPage)}
   {#each page.settings as s (s.key)}
+    {#if s.key === 'sender'}
+      <div class="sd-setting">
+        <div class="sd-setting-text">
+          <span class="sd-setting-label">{s.title}</span>
+          <span class="sd-setting-desc">{s.description}{state?.sending ? ` Apps send from ${state.sending} now.` : ''}</span>
+        </div>
+        <div class="sd-setting-control">
+          {#if state?.senders?.length}
+            <div class="sd-select-wrap">
+              <select class="sd-input sd-select" aria-label={s.title} value={settings?.email.sender} onchange={(e) => chooseSender(e.currentTarget.value)}>
+                {#if !settings?.email.sender}<option value="">None yet</option>{/if}
+                {#each state.senders as a (a.name)}<option value={a.name}>{a.name} ({a.address})</option>{/each}
+              </select>
+              <Icon name="chevron-down" />
+            </div>
+          {:else}
+            <span class="sd-setting-desc">No app sends email yet; the first one deployed with email becomes the default sender.</span>
+          {/if}
+        </div>
+      </div>
+    {:else}
+      {@render keyRow(page, s)}
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet keyRow(page: SettingsPage, s: SettingsPage['settings'][number])}
     {@const set = state?.configured?.[s.key]}
     <div class="sd-setting">
       <div class="sd-setting-text">
@@ -297,7 +336,6 @@
       </div>
       {#if page.errors[s.key]}<span class="sd-field-error">{page.errors[s.key]}</span>{/if}
     </div>
-  {/each}
 {/snippet}
 
 {#snippet agentsPage(_page: SettingsPage)}

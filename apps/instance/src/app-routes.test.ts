@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { appRoute, githubEvent, type AppContext } from "./app-routes.ts";
+import { appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
 import type { App } from "./apps.ts";
 import type { GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
@@ -247,6 +247,49 @@ describe("updating and moving", () => {
     expect((await call(PLATFORM, "pages/settings", { address: "x.acme.dev", takeOver: "blog--pr-3" })).body.error).toContain("the app blog");
     expect((await call(PLATFORM, "pages/settings", { address: "old.acme.dev" })).body.error).toContain("which blog is moving away from");
     expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
+  });
+});
+
+describe("the default sender", () => {
+  test("one sending from its own address becomes the default sender at once", async () => {
+    await apps.put(app("pages", { sending: "pages.acme.dev" }));
+    await apps.put(app("blog", { sending: "blog.acme.dev", ownDomain: true }));
+    record.sender = { app: "pages", domain: "pages.acme.dev" };
+    const done: string[] = [];
+    await nominate(ctx(), SUPER, "blog", done);
+    expect(record.sender).toEqual({ app: "blog", domain: "blog.acme.dev" });
+    expect(apps.queued).toEqual([]);
+    expect(done).toEqual(["blog is the default sender; other apps send from blog.acme.dev, each from its next deploy."]);
+  });
+
+  test("one sending from the default's domain deploys to make its own, and apps keep the old one meanwhile", async () => {
+    await apps.put(app("pages", { sending: "pages.acme.dev" }));
+    await apps.put(app("blog", { sending: "pages.acme.dev" }));
+    record.sender = { app: "pages", domain: "pages.acme.dev" };
+    await nominate(ctx(), SUPER, "blog", []);
+    expect(record.sender).toEqual({ app: "blog", domain: "pages.acme.dev" });
+    expect(apps.queued).toEqual([expect.objectContaining({ app: "blog", kind: "deploy", target: { kind: "prod" } })]);
+  });
+
+  test("an app that has not deployed with email cannot be chosen", async () => {
+    await apps.put(app("blog"));
+    await expect(nominate(ctx(), SUPER, "blog", [])).rejects.toThrow("blog has not deployed with email");
+  });
+
+  test("removing the default sender is refused while another app sends email", async () => {
+    await apps.put(app("pages", { sending: "pages.acme.dev" }));
+    await apps.put(app("blog", { sending: "pages.acme.dev" }));
+    record.sender = { app: "pages", domain: "pages.acme.dev" };
+    expect((await call(PLATFORM, "pages/remove", { confirm: "pages" })).body.error).toContain("pages is the default sender, and blog sends email too");
+    expect(apps.apps.has("pages")).toBe(true);
+  });
+
+  test("a platform admin sets an app to send from its own address, which queues a deploy; an app admin cannot", async () => {
+    await apps.put(app("blog", { admins: ["bob@example.com"], deployed: { ref: "main", commit: "c", at: "" } }));
+    expect((await call(BOB, "blog/settings", { ownDomain: true })).body.error).toContain("Only platform admins");
+    expect((await call(PLATFORM, "blog/settings", { ownDomain: true })).body.done).toContain("Queued a deploy that sends blog's email from its own address.");
+    expect(apps.apps.get("blog")).toMatchObject({ ownDomain: true });
+    expect((await call(PLATFORM, "blog")).body.email).toEqual({ own: true, sender: false });
   });
 });
 

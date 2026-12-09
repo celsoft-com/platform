@@ -2,12 +2,12 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { readConfig, names, previewAddress, type App, type Target, type Features } from "./apps.ts";
+import { readConfig, names, previewAddress, zoneFor, type App, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, SetupError, type Zone } from "./cloudflare.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { Source, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
-import { Resend, type MailDomain } from "./resend.ts";
+import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
 
 export interface Run {
   id: string;
@@ -59,8 +59,11 @@ export interface DeployEnv {
   builder: (run: string) => Builder;
   // The app's own secrets, as its admins set them.
   appSecrets: Record<string, string>;
-  // What this instance made, by "hyperdrive:<name>" or "bucket:<name>"; nothing else is reused or deleted.
+  // What this instance made, by "hyperdrive:<name>", "bucket:<name>" or "maildomain:<name>"; nothing else is deleted.
   owned: { has(resource: string): Promise<boolean>; set(resource: string, owned: boolean): Promise<void> };
+  // Every app as stored, to find which send from a sending domain.
+  apps: () => Promise<App[]>;
+  sender: { get(): Promise<Sender | undefined>; set(sender: Sender | undefined): Promise<void> };
   fetcher: typeof fetch;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
@@ -73,7 +76,11 @@ export const VERIFY_WAIT_MS = 2 * 60_000;
 export const UNGENERATED = "The app's schema has changes with no migration. Run `npx @celsoft/platform db generate` in the app's repo, review the SQL in drizzle/, commit it, and deploy again.";
 
 export const dnsComment = (app: string) => `managed by @celsoft/platform for ${app}`;
-const sendKeyName = (hostname: string) => `platform ${hostname}`;
+const DNS_COMMENT = dnsComment("");
+// A sending key sends only from its own domain, so its name says which.
+const sendKeyName = (hostname: string, domain: string) => `platform ${hostname} from ${domain}`;
+const keyFor = (name: string, hostname: string) => name === `platform ${hostname}` || name.startsWith(`platform ${hostname} from `);
+const ownedDomain = (name: string) => `maildomain:${name}`;
 
 class Reporter {
   constructor(
@@ -137,15 +144,16 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
     const generated: Record<string, string> = {};
     if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
 
+    // Email first: a sending domain Resend has no room for stops the run before anything changes.
+    const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
+    Object.assign(generated, email.generated);
+
     let database: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string } | undefined;
     if (f.database) {
       const made = await prepareDatabase(env, app, target, say, patch);
       const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
       database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
     }
-
-    const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
-    Object.assign(generated, email.generated);
 
     if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview", say);
 
@@ -216,7 +224,10 @@ export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run
     await source.status(commit, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
     if (target.kind === "prod") {
       patch.deployed = { ref: run.ref, commit, at: env.now().toISOString() };
-      for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, say);
+      const sending = "sending" in email ? email.sending : undefined;
+      if (sending !== app.sending) patch.sending = sending;
+      for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, sending, say);
+      if (app.sending) await releaseDomain(env, app.sending, app.name, sending, say);
       if (app.moved) patch.moved = undefined;
       if (app.takeOver) patch.takeOver = undefined;
     } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
@@ -479,40 +490,89 @@ async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, sa
   }
 }
 
-// Prod sends from its own address; a preview emails only the addresses platform.jsonc lists,
-// from prod's address, and captures the rest.
-async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Reporter): Promise<{ vars: Record<string, string>; generated: Record<string, string> }> {
+// Prod sends from the default sender's domain under the app's own name, or from its own address when
+// it is the default sender or set to send from its own; a preview emails only the addresses
+// platform.jsonc lists, from prod's domain, and captures the rest.
+async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Reporter): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
   if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
   const resend = env.resend;
   const generated: Record<string, string> = {};
-  const fresh = async (domain: MailDomain) => {
-    const old = await resend.findKey(sendKeyName(hostname));
-    if (old) await resend.deleteKey(old);
-    generated.EMAIL_API_KEY = await resend.sendingKey(sendKeyName(hostname), domain.id);
-  };
   if (target.kind === "prod") {
-    const domain = await ensureMailDomain(env, app, hostname, say);
-    // A sending key sends only from its own domain, so a new address needs a new key.
-    if (!workerSecrets.includes("EMAIL_API_KEY") || app.moved?.length) await fresh(domain);
-    return { vars: { EMAIL_MODE: "send", EMAIL_FROM: `noreply@${hostname}` }, generated };
+    const sender = (await env.sender.get()) ?? (await firstSender(env, app));
+    const next = sender.app === app.name ? { app: app.name, domain: app.address } : sender;
+    const own = next.domain === app.address || app.ownDomain === true;
+    const name = own ? app.address : next.domain;
+    const domain = own ? await ensureMailDomain(env, app, sender, say) : await sharedDomain(env, app, next, say);
+    if (JSON.stringify(next) !== JSON.stringify(await env.sender.get())) await env.sender.set(next);
+    await sendingKey(resend, hostname, domain, workerSecrets, generated);
+    return { vars: { EMAIL_MODE: "send", EMAIL_FROM: fromAddress(app, name) }, generated, sending: name };
   }
+  const name = app.sending ?? app.address;
+  const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: fromAddress(app, name) };
   const allowed = f.previews.sendEmailTo;
-  const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: `noreply@${app.address}` };
   if (allowed.length) {
-    const domain = await resend.findDomain(app.address);
-    if (!domain) await say.warn(`Previews email nobody until prod has deployed and made the sending domain ${app.address}.`);
+    const domain = await resend.findDomain(name);
+    if (!domain) await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${name}.`);
     else {
       vars.EMAIL_SEND_TO = allowed.join(",");
-      if (!workerSecrets.includes("EMAIL_API_KEY")) await fresh(domain);
+      await sendingKey(resend, hostname, domain, workerSecrets, generated);
     }
   }
   return { vars, generated };
 }
 
-// Resend's records sit on names below the app's address, so the zone's own mail records are never touched.
-async function ensureMailDomain(env: DeployEnv, app: App, hostname: string, say: Reporter): Promise<MailDomain> {
+// An app sending from another app's domain sends under its own name.
+const fromAddress = (app: App, domain: string) => (domain === app.address ? `noreply@${domain}` : `${app.name} <noreply@${domain}>`);
+
+// The first app to deploy with email becomes the default sender; an app that already sends from a
+// sending domain at its address deployed with email first, so it takes the part over this one.
+async function firstSender(env: DeployEnv, app: App): Promise<Sender> {
+  const held = new Set((await env.resend!.domains()).map((d) => d.name));
+  const earlier = (await env.apps())
+    .filter((a) => a.name !== app.name && a.deployed && held.has(a.sending ?? a.address))
+    .sort((a, b) => a.addedAt.localeCompare(b.addedAt))[0];
+  return earlier ? { app: earlier.name, domain: earlier.sending ?? earlier.address } : { app: app.name, domain: app.address };
+}
+
+// A key of the Worker's own for the domain it sends from, made again only when that domain changes.
+async function sendingKey(resend: Resend, hostname: string, domain: MailDomain, workerSecrets: string[], generated: Record<string, string>): Promise<void> {
+  const name = sendKeyName(hostname, domain.name);
+  const keys = (await resend.keys()).filter((k) => keyFor(k.name, hostname));
+  if (workerSecrets.includes("EMAIL_API_KEY") && keys.some((k) => k.name === name)) return;
+  for (const k of keys) await resend.deleteKey(k.id);
+  generated.EMAIL_API_KEY = await resend.sendingKey(name, domain.id);
+}
+
+async function dropKeys(resend: Resend, hostnames: string[]): Promise<void> {
+  for (const k of await resend.keys()) if (hostnames.some((h) => keyFor(k.name, h))) await resend.deleteKey(k.id);
+}
+
+async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Reporter): Promise<MailDomain> {
+  const domain = await env.resend!.findDomain(sender.domain);
+  if (!domain) throw new SetupError(`${app.name} sends email from ${sender.domain}, the default sender ${sender.app}'s domain, and Resend no longer has it; deploy ${sender.app} to make it again, or choose another default sender in Settings, Email.`);
+  if (domain.status === "verified") await say.done(`Email sends from noreply@${sender.domain} as ${app.name}, through ${sender.app}'s sending domain.`);
+  else await say.warn(`Resend has not verified ${sender.domain}, ${sender.app}'s sending domain, yet, so no email sends until it does; it usually finishes within the hour.`);
+  return domain;
+}
+
+// Resend's records sit on names below the app's address, so the zone's own mail records are never
+// touched. A domain already in Resend is used as it is and never becomes the instance's to delete.
+async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Reporter): Promise<MailDomain> {
   const resend = env.resend!;
-  const domain = (await resend.findDomain(hostname)) ?? (await resend.createDomain(hostname));
+  const hostname = app.address;
+  let domain = await resend.findDomain(hostname);
+  if (!domain) {
+    try {
+      domain = await resend.createDomain(hostname);
+    } catch (error) {
+      if (!(error instanceof DomainLimit)) throw error;
+      const held = (await resend.domains()).map((d) => d.name);
+      const holds = `the account holds ${held.length ? list(held) : "none the key can see"}`;
+      if (sender.app !== app.name) throw new SetupError(`${app.name} is set to send from its own address, and Resend's plan has no room for ${hostname} (${holds}). Upgrade Resend, or send from ${sender.domain} by turning off its own sending domain in the app's settings, then deploy again; nothing was changed.`);
+      throw new SetupError(`${app.name} sends email from its address, and Resend's plan has no room for ${hostname}: ${holds}. Delete one no app sends from in Resend, Domains (https://resend.com/domains), or upgrade Resend, then deploy again; nothing was changed.`);
+    }
+    await env.owned.set(ownedDomain(hostname), true);
+  }
   const comment = dnsComment(app.name);
   const wanted = (domain.records ?? []).map((r) => ({ type: r.type, name: `${r.name}.${app.zone.name}`, content: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}) }));
   for (const record of wanted) {
@@ -539,24 +599,48 @@ async function ensureMailDomain(env: DeployEnv, app: App, hostname: string, say:
   return domain;
 }
 
+const list = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
+// A sending domain goes once no app sends from it, and only when the instance made it: one already in
+// Resend, such as an address's from before the instance, stays. `app` sends from `now` after this run.
+async function releaseDomain(env: DeployEnv, name: string, app: string, now: string | undefined, say: Reporter): Promise<void> {
+  if (!env.resend || name === now || !(await env.owned.has(ownedDomain(name)))) return;
+  if ((await env.sender.get())?.domain === name) return;
+  if ((await env.apps()).some((a) => a.name !== app && a.sending === name)) return;
+  const domain = await env.resend.findDomain(name);
+  if (domain) {
+    const zone = zoneFor(name, await env.cf.zones(env.account));
+    for (const r of zone ? (domain.records ?? []) : []) {
+      for (const e of await env.cf.records(zone!.id, `${r.name}.${zone!.name}`)) if (e.type === r.type && e.comment?.startsWith(DNS_COMMENT)) await env.cf.deleteRecord(zone!.id, e.id);
+    }
+    await env.resend.deleteDomain(domain.id);
+    await say.done(`Deleted the sending domain ${name}, which no app sends from now.`);
+  }
+  await env.owned.set(ownedDomain(name), false);
+}
+
+// The records the instance made below an address, except a sending domain's that Resend still holds.
+async function dropRecords(env: DeployEnv, zone: string, app: string, under: (name: string) => boolean): Promise<void> {
+  const held = env.resend ? (await env.resend.domains()).map((d) => d.name) : [];
+  for (const record of await env.cf.commented(zone, dnsComment(app))) {
+    if (under(record.name) && !held.some((h) => record.name.endsWith(`.${h}`))) await env.cf.deleteRecord(zone, record.id);
+  }
+}
+
 const unquote = (value: string) => value.replace(/^"|"$/g, "");
 
-// An address the app moved away from: its domains, its previews' domains, its sending domain and
-// the records the instance made for it go.
-async function retireAddress(env: DeployEnv, app: App, old: { address: string; zone: { id: string } }, say: Reporter): Promise<void> {
+// An address the app moved away from: its domains, its previews' domains and keys, and its sending
+// domain and records once nothing sends from them.
+async function retireAddress(env: DeployEnv, app: App, old: { address: string; zone: { id: string } }, sending: string | undefined, say: Reporter): Promise<void> {
   const ours = new Set([app.name, ...app.previews.map((pr) => names(app.name, { kind: "preview", pr }).worker)]);
   for (const hostname of [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))]) {
     for (const d of await env.cf.domains(env.account, hostname)) if (d.hostname === hostname && ours.has(d.service)) await env.cf.detachDomain(env.account, d.id);
   }
   if (env.resend) {
-    const domain = await env.resend.findDomain(old.address);
-    if (domain) await env.resend.deleteDomain(domain.id);
-    const key = await env.resend.findKey(sendKeyName(old.address));
-    if (key) await env.resend.deleteKey(key);
+    await dropKeys(env.resend, [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))]);
+    await releaseDomain(env, old.address, app.name, sending, say);
   }
-  for (const record of await env.cf.commented(old.zone.id, dnsComment(app.name))) {
-    if (record.name === old.address || record.name.endsWith(`.${old.address}`)) await env.cf.deleteRecord(old.zone.id, record.id);
-  }
+  await dropRecords(env, old.zone.id, app.name, (name) => name === old.address || name.endsWith(`.${old.address}`));
   await say.done(`${old.address} no longer serves the app.`);
 }
 
@@ -574,10 +658,7 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
       await say.done(`Deleted the database branch ${branch.name}.`);
     }
   }
-  if (env.resend) {
-    const key = await env.resend.findKey(sendKeyName(previewAddress(pr, app.address)));
-    if (key) await env.resend.deleteKey(key);
-  }
+  if (env.resend) await dropKeys(env.resend, [previewAddress(pr, app.address)]);
   return { patch: { previews: app.previews.filter((p) => p !== pr) } };
 }
 
@@ -595,9 +676,16 @@ async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, 
 }
 
 // Removes an app: every Worker, address, connection, sending domain and record the instance made
-// for it. With `data`, its database and files too; without, they stay for adding it back.
+// for it. With `data`, its database and files too; without, they stay for adding it back. The
+// default sender stays while other apps send email, until another is chosen.
 export async function remove(env: DeployEnv, app: App, data: boolean, done: string[]): Promise<void> {
   const say = new Reporter({ done, warnings: [] } as unknown as Run, async () => {});
+  const sender = await env.sender.get();
+  if (sender?.app === app.name) {
+    const others = (await env.apps()).filter((a) => a.name !== app.name && a.sending).map((a) => a.name);
+    if (others.length) throw new SetupError(`${app.name} is the default sender, and ${list(others)} send${others.length === 1 ? "s" : ""} email too; choose another app to send from in Settings, Email, then remove ${app.name}.`);
+    await env.sender.set(undefined);
+  }
   for (const pr of app.previews) {
     const n = names(app.name, { kind: "preview", pr });
     await removeWorker(env, n.worker, n.hyperdrive, say);
@@ -606,15 +694,10 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
   await removeWorker(env, prod.worker, prod.hyperdrive, say);
   for (const d of await env.cf.domains(env.account, app.address)) if (d.service === app.name) await env.cf.detachDomain(env.account, d.id);
   if (env.resend) {
-    const domain = await env.resend.findDomain(app.address);
-    if (domain) {
-      await env.resend.deleteDomain(domain.id);
-      await say.done(`Deleted the sending domain ${app.address}.`);
-    }
-    const key = await env.resend.findKey(sendKeyName(app.address));
-    if (key) await env.resend.deleteKey(key);
+    await dropKeys(env.resend, [app.address, ...app.previews.map((pr) => previewAddress(pr, app.address))]);
+    for (const name of new Set([app.sending ?? app.address, app.address])) await releaseDomain(env, name, app.name, undefined, say);
   }
-  for (const record of await env.cf.commented(app.zone.id, dnsComment(app.name))) await env.cf.deleteRecord(app.zone.id, record.id);
+  await dropRecords(env, app.zone.id, app.name, () => true);
   if (!data) {
     done.push("Kept the app's database and files; adding it back with the same name finds them.");
     return;

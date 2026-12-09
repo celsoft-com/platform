@@ -14,6 +14,8 @@
     build: { install?: string; build?: string; test?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
+    // The domain its prod sends from, whether that is its own by choice, and whether it is the default sender.
+    email: { from?: string; own: boolean; sender: boolean };
     installed: boolean;
     installUrl?: string;
     canManage: boolean;
@@ -27,6 +29,7 @@
   let test = $state('');
   let address = $state('');
   let admins = $state('');
+  let ownDomain = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function load(first = false) {
@@ -39,6 +42,7 @@
       test = answer.build.test ?? '';
       address = answer.app.address;
       admins = answer.admins.join(', ');
+      ownDomain = answer.email.own;
     }
     // While a run is queued or running, its steps appear as they happen.
     clearTimeout(timer);
@@ -63,7 +67,7 @@
   let takeOver = $state<{ worker: string; why: string }>();
   async function saveSettings(confirmed?: string): Promise<string | void> {
     const commands = { install: install.trim() || undefined, build: build.trim() || undefined, test: test.trim() || undefined };
-    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed } : {}) });
+    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ownDomain } : {}) });
     if (answer.takeOver && !confirmed) return void (takeOver = { worker: answer.takeOver, why: answer.error ?? '' });
     report = answer;
     takeOver = undefined;
@@ -102,6 +106,7 @@
       { key: 'Address', value: `https://${a.address}`, mono: true },
       { key: 'Repo', value: `${a.repo}${a.dir ? `/${a.dir}` : ''}`, mono: true },
       ...(a.source ? [{ key: 'Cloned from', value: `${a.source}, last merged at ${a.sourceRef}`, mono: true }] : []),
+      ...(page.email.from ? [{ key: 'Email from', value: `${page.email.from === a.address ? '' : `${a.name} `}noreply@${page.email.from}${page.email.sender ? ', the default sender' : ''}`, mono: true }] : []),
       { key: 'Deployed', value: a.deployed ? `${a.deployed.commit.slice(0, 7)}, ${when(a.deployed.at)}` : 'Not yet' },
       ...(a.available ? [{ key: 'Update available', value: `${a.source} ${a.available.ref} (${a.available.commit.slice(0, 7)})` }] : []),
       ...(a.previews.length ? [{ key: 'Previews', value: a.previews.map((p) => `https://pr-${p}.${a.address}`).join('\n'), mono: true }] : []),
@@ -180,6 +185,7 @@
     <div class="sd-panel-head"><h2 class="sd-panel-title">Settings</h2></div>
     <div class="sd-stack">
       {#if page.canManage}<Field label="Address" bind:value={address} mono autocomplete="off" hint="A new address moves the app: its next deploy serves it there, with email from there, and retires the old one." />{/if}
+      {#if page.canManage && !page.email.sender}<Switch bind:checked={ownDomain} label="Send email from its own address, not the default sender's; Resend's plan needs room for another domain" />{/if}
       {#if page.canManage}<Field label="App admins" bind:value={admins} autocomplete="off" hint="They sign in with an emailed code and manage only this app." />{/if}
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="Found from the lockfile" />
       <Field label="Build" bind:value={build} mono autocomplete="off" placeholder="The build script, if any" />
@@ -209,7 +215,7 @@
 {/if}
 
 {#if removing}
-  <Dialog open title={`Remove ${name}`} description="Deletes its Workers, address, previews and sending domain." icon="trash-2" onclose={() => (removing = false)} onsubmit={submitRemove}>
+  <Dialog open title={`Remove ${name}`} description="Deletes its Workers, address and previews, and its sending domain once no app sends from it." icon="trash-2" onclose={() => (removing = false)} onsubmit={submitRemove}>
     <Switch bind:checked={data} label="Also delete its database and files; this cannot be undone" />
     <Field label={`Type ${name} to confirm`} bind:value={confirm} mono autocomplete="off" />
     {#snippet footer()}

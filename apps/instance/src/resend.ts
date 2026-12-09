@@ -1,5 +1,5 @@
-// The Resend calls deploying an app makes: a sending domain at the app's address, and a key that
-// can only send from it, kept as the app Worker's secret.
+// The Resend calls deploying an app makes: a sending domain, and a key that can only send from it,
+// kept as the app Worker's secret.
 
 import { SetupError } from "./cloudflare.ts";
 
@@ -18,6 +18,9 @@ export interface MailDomain {
   records?: MailRecord[];
 }
 
+// Resend's plan holds no more sending domains.
+export class DomainLimit extends SetupError {}
+
 export class Resend {
   constructor(
     private readonly key: string,
@@ -33,13 +36,17 @@ export class Resend {
     });
     const result = (await response.json().catch(() => undefined)) as (T & { message?: string }) | undefined;
     if (response.status === 401) throw new SetupError("Resend no longer accepts the instance's key; replace it in Settings, Email.");
+    if (response.status === 403 && /domain limit/i.test(result?.message ?? "")) throw new DomainLimit(`Resend refused to ${what}: ${result!.message}.`);
     if (!response.ok) throw new SetupError(`Resend refused to ${what} (${response.status}${result?.message ? `: ${result.message}` : ""}).`);
     return result as T;
   }
 
+  async domains(): Promise<MailDomain[]> {
+    return (await this.call<{ data: MailDomain[] }>("list sending domains", "GET", "/domains")).data;
+  }
+
   async findDomain(name: string): Promise<MailDomain | undefined> {
-    const { data } = await this.call<{ data: MailDomain[] }>("list sending domains", "GET", "/domains");
-    const found = data.find((d) => d.name === name);
+    const found = (await this.domains()).find((d) => d.name === name);
     return found && this.call<MailDomain>(`read the sending domain ${name}`, "GET", `/domains/${found.id}`);
   }
 
@@ -55,9 +62,8 @@ export class Resend {
     return this.call<unknown>("delete the sending domain", "DELETE", `/domains/${id}`);
   }
 
-  async findKey(name: string): Promise<string | undefined> {
-    const { data } = await this.call<{ data: { id: string; name: string }[] }>("list API keys", "GET", "/api-keys");
-    return data.find((k) => k.name === name)?.id;
+  async keys(): Promise<{ id: string; name: string }[]> {
+    return (await this.call<{ data: { id: string; name: string }[] }>("list API keys", "GET", "/api-keys")).data;
   }
 
   async sendingKey(name: string, domain: string): Promise<string> {

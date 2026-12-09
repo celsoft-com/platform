@@ -4,6 +4,7 @@
 import { accessEmail } from "./access.ts";
 import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone } from "./cloudflare.ts";
 import type { Agent, AgentRequest } from "./agents.ts";
+import type { Sender } from "./apps.ts";
 
 // No record means Unclaimed.
 export interface InstanceRecord {
@@ -23,6 +24,7 @@ export interface InstanceRecord {
   available?: { ref: string; commit: string };
   agents?: Agent[];
   agentRequests?: AgentRequest[];
+  sender?: Sender;
 }
 
 // Where the platform's releases come from.

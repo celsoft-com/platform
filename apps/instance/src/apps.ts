@@ -36,9 +36,20 @@ export interface App {
   cloning?: { source: { owner: string; name: string }; ref: string; commit: string; author: string };
   // A Worker outside the instance that serves the address now, which the next production deploy takes it from.
   takeOver?: string;
+  // The sending domain its prod sent from at its last deploy; its previews send from it too.
+  sending?: string;
+  // Sends from a sending domain at its own address instead of the default sender's.
+  ownDomain?: boolean;
   previews: number[];
   addedBy: string;
   addedAt: string;
+}
+
+// The app every other app sends email from, under its own name, and the domain it sends from now:
+// the default app's address once its deploy has made it, until then the domain it sent from before.
+export interface Sender {
+  app: string;
+  domain: string;
 }
 
 export interface Upstream {
@@ -152,7 +163,7 @@ export interface AppStore {
   // Keeps an Add app between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;
-  // The Hyperdrive connections and buckets this instance made, such as "bucket:blog--files", so it
+  // The Hyperdrive connections, buckets and sending domains this instance made, such as "bucket:blog--files", so it
   // never takes over or deletes one of the account's others that happens to share a name.
   owns(resource: string): Promise<boolean>;
   own(resource: string, owned: boolean): Promise<void>;
