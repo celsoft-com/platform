@@ -5,8 +5,16 @@ section 16 is the full design, including what happens in each state.
 
 ## You need
 
-1. **Cloudflare:** an account on the Workers Paid plan.
-2. **GitHub:** an account, or an org, to hold your clone of this repo, a new repo Deploy to Cloudflare creates.
+1. **Cloudflare Workers Paid, $5 a month:** the instance builds every app in a Cloudflare
+   Container, which Workers Free refuses. It covers the instance and all its apps, with about 100
+   builds a month included and about $0.004 a build after that. Upgrade before you click Deploy to
+   Cloudflare, so its first deploy makes the build machine.
+2. **Cloudflare Zero Trust Free:** signs admins in to the instance (Access), free for up to 50
+   people. Reserving switches it on for you.
+3. **GitHub Free:** an account, or an org, to hold your clone of this repo, which Deploy to
+   Cloudflare creates, and a private clone of each app.
+4. **Neon and Resend, optional:** each one's free plan is enough to start. Neon gives apps their
+   databases and Resend sends their email; add their keys under Settings when an app needs them.
 
 ## Steps
 

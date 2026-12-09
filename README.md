@@ -8,8 +8,8 @@ every pull request.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/celsoft-com/platform)
 
-You need a Cloudflare account on Workers Paid and a GitHub account. The button copies this repo
-into your GitHub account and deploys it; [SETUP.md](SETUP.md) walks through the rest of initial
+You need a Cloudflare account on Workers Paid ($5 a month; [SETUP.md](SETUP.md) lists every plan
+and why) and a GitHub account. The button clones this repo into your GitHub account and deploys it; [SETUP.md](SETUP.md) walks through the rest of initial
 setup, about five minutes in the browser.
 
 Then add apps: in the instance's Apps, name an app's GitHub repo, give it an address and its
