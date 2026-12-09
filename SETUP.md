@@ -12,8 +12,8 @@ section 16 is the full design, including what happens in each state.
 2. **Cloudflare Zero Trust Free:** signs admins in to the instance (Access), free for up to 50
    people. Reserving switches it on for you.
 3. **GitHub Free:** an account, or an org, to hold your clone of this repo, `platform-deployed`,
-   which Deploy to Cloudflare creates, and one private clone of each app source, such as
-   `pages-deployed`, however many apps run from it.
+   which Deploy to Cloudflare creates, and one Source for each app upstream, a private clone such
+   as `pages-deployed`, however many apps run from it.
 4. **Neon and Resend, optional:** each one's free plan is enough to start. Neon gives apps their
    databases and Resend sends their email; add their keys under Settings when an app needs them.
    Resend Free covers one sending domain, which is enough for every app: they all send from the
@@ -43,35 +43,46 @@ The token you claimed with already does everything, so there is no token step.
    account, then create the app on GitHub.
 2. **Install it:** GitHub's install page opens next. Choose **Only select repositories**, pick the
    repo Deploy to Cloudflare made, and install. The instance learns its own repo from that; each
-   app's repo joins the same installation when you add the app.
+   Source's repo joins the same installation when you adopt it.
 
-Then you are in the admin interface: Apps, and Settings, where you connect Neon (a Neon
+Then you are in the admin interface: Apps, Sources, and Settings, where you connect Neon (a Neon
 organization API key) and Resend (an API key with Full access) and name platform admins whenever
 you want.
+
+## Adopting a Source
+
+A Source is a repo the instance's GitHub App manages; every app deploys one. Only the super admin
+adopts them.
+
+1. **Open Sources** and click **Adopt a Source**.
+2. **Name the upstream:** `owner/name` or its link, such as `celsoft-com/pages`; click **Read repo**.
+3. **Continue on GitHub:** GitHub asks you once to let the instance make
+   `<owner>/<upstream>-deployed`, a private clone of it, and the instance clones the upstream in.
+   A repo already in your owner is adopted as it is instead, once the GitHub App is on it.
+4. **From then on:** when the upstream has a newer version, Sources shows it waiting; **Update**
+   merges it in, and its push deploys every app on the Source. **Remove** works once no app uses it,
+   and leaves the repo on GitHub.
 
 ## Adding an app
 
 1. **Open Apps** and click **Add app**.
-2. **Name the source repo:** `owner/name` or its link, such as `celsoft-com/pages`, and its folder if
-   the app is not at the root; click **Read repo**. The page shows what the app needs.
+2. **Pick its Source,** and its folder if the app is not at the root; click **Read Source**. The page
+   shows what the app needs.
 3. **Fill in:** a name, an address under one of your domains such as `notes.example.com`, and the
    app's admins. Leave the build commands empty to use the repo's own.
-4. **Click Add and deploy:** for the first app from a source, GitHub asks you once to let the
-   instance make `<owner>/<source>-deployed`, a private clone of it; later apps from the same source
-   deploy that clone, with no GitHub step. Then the app's page shows each step as it runs, and links to the
-   app once it is live. A database needs a Neon key in Settings, and email a Resend key.
-5. **From then on:** pushes to the app's repo deploy it, its pull requests get previews, and
-   **Update** on its page merges the source's newer versions in.
+4. **Click Add and deploy:** the app's page shows each step as it runs, and links to the app once
+   it is live. A database needs a Neon key in Settings, and email a Resend key.
+5. **From then on:** pushes to its Source deploy it, and pull requests there get previews.
 
 ## Updating the instance
 
-1. **Its repo:** Settings, GitHub shows the repo setup step 2 installed the app on.
-2. **Update:** when a newer platform version is out, Settings, GitHub shows it; **Update** merges it
+1. **Its repo:** Sources lists it first, as this instance's own Source.
+2. **Update:** when a newer platform version is out, Sources shows it waiting; **Update** merges it
    into that repo, and Cloudflare deploys it.
 
-## Before adding apps with an older GitHub App
+## Before adopting Sources with an older GitHub App
 
-An instance whose GitHub App was made before apps were cloned needs two changes to it, which
+An instance whose GitHub App was made before Sources were cloned needs two changes to it, which
 Settings, GitHub lists with links: give it Administration, Contents and Workflows read and write, set its
 Callback URL to the address shown, then accept the new permissions where it is installed.
 
