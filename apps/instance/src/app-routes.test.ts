@@ -27,6 +27,8 @@ let gh: GitHubApp;
 // Repos on GitHub by owner/name, and who the user token belongs to.
 let repos: Map<string, { id: number; private: boolean }>;
 let made: { path: string; body: Record<string, unknown> }[];
+// Private repos in acme the instance's app is not on: it reads them as missing, but GitHub refuses their names.
+let unseen: Set<string>;
 // Repos the instance's app is on; GitHub puts it on a repo the app makes, unless told not to.
 let appOn: Set<string>;
 let githubSkipsApp: boolean;
@@ -65,6 +67,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (url.pathname === "/user") return Response.json({ login: "ann" });
     if (url.pathname === "/orgs/acme/repos" && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as { name: string; private: boolean };
+      if (unseen.has(`acme/${body.name}`)) return Response.json({ message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] }, { status: 422 });
       made.push({ path: url.pathname, body, ...(auth === "token gho_user" ? {} : { wrongAuth: auth }) });
       repos.set(`acme/${body.name}`, { id: 99, private: body.private });
       if (!githubSkipsApp) appOn.add(`acme/${body.name}`);
@@ -133,6 +136,7 @@ beforeEach(() => {
   readTokens = [];
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
   made = [];
+  unseen = new Set();
   appOn = new Set();
   githubSkipsApp = false;
   ownerInstalled = true;
@@ -166,6 +170,18 @@ describe("adding an app", () => {
     expect(body.error).toContain("not installed on acme");
     expect(body.authorize).toBeUndefined();
     expect(made).toEqual([]);
+  });
+
+  test("refuses, with its name, a private repo of the same name the instance's app cannot see, and makes nothing", async () => {
+    unseen.add("acme/pages");
+    const started = await call(PLATFORM, "add", add);
+    expect(started.body.error).toBeUndefined();
+    const state = new URL(started.body.authorize).searchParams.get("state");
+    const { body } = await call(PLATFORM, "authorized", { code: "good", state });
+    expect(body.error).toContain("acme/pages already exists on GitHub");
+    expect(made).toEqual([]);
+    expect(apps.apps.size).toBe(0);
+    expect(apps.queued).toEqual([]);
   });
 
   test("GitHub's answer works once, only for the admin who started it", async () => {

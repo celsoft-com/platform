@@ -331,7 +331,15 @@ export async function createRepo(app: GitHubApp, token: string, name: string, de
   const user = `token ${token}`;
   const me = await github<{ login: string }>(fetcher, "say who you are", "GET", "/user", user);
   const path = me.login.toLowerCase() === app.owner.toLowerCase() ? "/user/repos" : `/orgs/${encodeURIComponent(app.owner)}/repos`;
-  const made = await github<{ id: number; name: string; private: boolean; default_branch: string; owner: { login: string; id: number } }>(fetcher, `make the repo ${app.owner}/${name} as ${me.login}`, "POST", path, user, { name, description, private: true, has_wiki: false });
+  // The checks before the admin went to GitHub see only repos the app is on; a private repo of the
+  // same name that it is not on shows up only here, when GitHub refuses the name.
+  const created = await fetcher(`${API}${path}`, { method: "POST", headers: { ...HEADERS, authorization: user, "content-type": "application/json" }, body: JSON.stringify({ name, description, private: true, has_wiki: false }) });
+  const result = (await created.json().catch(() => undefined)) as { message?: string; errors?: { message?: string }[] } | undefined;
+  if (created.status === 422 && result?.errors?.some((e) => /already exists/i.test(e.message ?? ""))) {
+    throw new SetupError(`${app.owner}/${name} already exists on GitHub, where the instance's app cannot see it, so nothing was made; add the app again with another name.`);
+  }
+  if (!created.ok) throw new SetupError(`GitHub refused to make the repo ${app.owner}/${name} as ${me.login} (${created.status}${result?.message ? `: ${result.message}` : ""}).`);
+  const made = result as unknown as { id: number; name: string; private: boolean; owner: { login: string; id: number } };
   const jwt = `Bearer ${await appJwt(app, now)}`;
   const repo: Repo = { id: made.id, owner: made.owner.login, ownerId: made.owner.id, name: made.name, private: made.private, defaultBranch: "main" };
   // GitHub adds a repo the app makes as the admin to the app's installation itself; its API never
