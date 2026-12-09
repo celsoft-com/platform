@@ -155,10 +155,32 @@ describe("adding an app", () => {
 
     const { body } = await call(PLATFORM, "authorized", { code: "good", state: authorize.searchParams.get("state") });
     expect(body.error).toBeUndefined();
-    expect(made).toEqual([{ path: "/orgs/acme/repos", body: expect.objectContaining({ name: "pages", private: true }) }]);
-    expect(apps.apps.get("pages")).toMatchObject({ repo: { owner: "acme", name: "pages", id: 99 }, address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
+    expect(made).toEqual([{ path: "/orgs/acme/repos", body: expect.objectContaining({ name: "pages-deployed", private: true }) }]);
+    expect(apps.apps.get("pages")).toMatchObject({ repo: { owner: "acme", name: "pages-deployed", id: 99 }, address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "main", commit: SOURCE_COMMIT, clone: true, author: "pat@example.com" } })]);
+  });
+
+  test("a second app from the same source deploys the one clone, with no second repo and no GitHub sign-in", async () => {
+    const state = new URL((await call(PLATFORM, "add", add)).body.authorize).searchParams.get("state");
+    await call(PLATFORM, "authorized", { code: "good", state });
+
+    // While the clone is still being made, the second app waits for its push.
+    const second = await call(PLATFORM, "add", { ...add, name: "family", address: "family.acme.dev", admins: "" });
+    expect(second.body.error).toBeUndefined();
+    expect(second.body.authorize).toBeUndefined();
+    expect(made).toHaveLength(1);
+    expect(apps.apps.get("family")).toMatchObject({ repo: { owner: "acme", name: "pages-deployed", id: 99 } });
+    expect(apps.queued.map((r) => r.app)).toEqual(["pages"]);
+
+    // Once it is made, a third app deploys it at once.
+    const first = apps.apps.get("pages")!;
+    apps.apps.set("pages", { ...first, cloning: undefined, source: { owner: "celsoft-com", name: "pages", ref: "main", commit: SOURCE_COMMIT } });
+    const third = await call(PLATFORM, "add", { ...add, name: "third", address: "third.acme.dev", admins: "" });
+    expect(third.body.done).toContain("Deploys acme/pages-deployed, the clone of celsoft-com/pages that pages also deploys.");
+    expect(apps.apps.get("third")).toMatchObject({ repo: { name: "pages-deployed" }, source: { owner: "celsoft-com", name: "pages" } });
+    expect(apps.queued.map((r) => r.app)).toEqual(["pages", "third"]);
+    expect(made).toHaveLength(1);
   });
 
   test("refuses before making any repo while the instance's app is installed nowhere in its owner", async () => {
@@ -173,12 +195,12 @@ describe("adding an app", () => {
   });
 
   test("refuses, with its name, a private repo of the same name the instance's app cannot see, and makes nothing", async () => {
-    unseen.add("acme/pages");
+    unseen.add("acme/pages-deployed");
     const started = await call(PLATFORM, "add", add);
     expect(started.body.error).toBeUndefined();
     const state = new URL(started.body.authorize).searchParams.get("state");
     const { body } = await call(PLATFORM, "authorized", { code: "good", state });
-    expect(body.error).toContain("acme/pages already exists on GitHub");
+    expect(body.error).toContain("acme/pages-deployed already exists on GitHub");
     expect(made).toEqual([]);
     expect(apps.apps.size).toBe(0);
     expect(apps.queued).toEqual([]);
@@ -213,8 +235,8 @@ describe("adding an app", () => {
     await apps.own("hyperdrive:pages", true);
     await apps.own("bucket:pages--previews", true);
     expect((await call(PLATFORM, "add", add)).body.error ?? "").not.toContain("did not make");
-    repos.set("acme/pages", { id: 50, private: true });
-    expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages already exists");
+    repos.set("acme/pages-deployed", { id: 50, private: true });
+    expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages-deployed already exists");
   });
 
   test("an app admin cannot add apps", async () => {

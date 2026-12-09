@@ -10,6 +10,9 @@
     repo: { owner: string; name: string; private: boolean; defaultBranch: string };
     // Cloned into the instance's owner, or, for a repo already there, used as it is.
     clone: boolean;
+    // The one clone of this source every app from it deploys, and the app that made it, if any.
+    cloneTo: string;
+    cloned?: string;
     owner: string;
     installed: boolean;
     installUrl?: string;
@@ -78,8 +81,10 @@
         <ul class="body-sm list">{#each found.needs as need}<li><span class="ok"><Icon name="check" /></span>{need}</li>{/each}</ul>
       </div>
       {#each found.warnings as warning}<p class="body-sm warn">{warning}</p>{/each}
-      {#if found.clone}
-        <p class="body-sm note">Adding it makes {found.owner}/{name || 'app'}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}, which the instance deploys: pushes to it deploy, its pull requests get previews, and Update brings in the source's newer versions. GitHub asks you once to let the instance make the repo as you.</p>
+      {#if found.clone && found.cloned}
+        <p class="body-sm note">The app deploys {found.owner}/{found.cloneTo}, the clone of {found.repo.owner}/{found.repo.name} that {found.cloned} already deploys: a push to it deploys both, and Update brings the source's newer versions to both.</p>
+      {:else if found.clone}
+        <p class="body-sm note">Adding it makes {found.owner}/{found.cloneTo}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}, which the instance deploys: pushes to it deploy, its pull requests get previews, and Update brings in the source's newer versions. Every app later added from this source deploys the same clone. GitHub asks you once to let the instance make the repo as you.</p>
       {:else if found.installed}
         <p class="body-sm"><span class="ok"><Icon name="check" /></span> The repo is in {found.owner} with the instance's GitHub App on it, so the instance deploys it as it is.</p>
       {:else if found.installUrl}

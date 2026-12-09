@@ -11,8 +11,9 @@ section 16 is the full design, including what happens in each state.
    Cloudflare, so its first deploy makes the build machine.
 2. **Cloudflare Zero Trust Free:** signs admins in to the instance (Access), free for up to 50
    people. Reserving switches it on for you.
-3. **GitHub Free:** an account, or an org, to hold your clone of this repo, which Deploy to
-   Cloudflare creates, and a private clone of each app.
+3. **GitHub Free:** an account, or an org, to hold your clone of this repo, `platform-deployed`,
+   which Deploy to Cloudflare creates, and one private clone of each app source, such as
+   `pages-deployed`, however many apps run from it.
 4. **Neon and Resend, optional:** each one's free plan is enough to start. Neon gives apps their
    databases and Resend sends their email; add their keys under Settings when an app needs them.
    Resend Free covers one sending domain, which is enough for every app: they all send from the
@@ -54,10 +55,10 @@ you want.
 2. **Name the source repo:** `owner/name` or its link, such as `celsoft-com/pages`, and its folder if
    the app is not at the root; click **Read repo**. The page shows what the app needs.
 3. **Fill in:** a name, an address under one of your domains such as `notes.example.com`, and the
-   app's admins. The name also names the app's repo. Leave the build commands empty to use the
-   repo's own.
-4. **Click Add and deploy:** GitHub asks you once to let the instance make `<owner>/<name>`, a
-   private clone of the source. Then the app's page shows each step as it runs, and links to the
+   app's admins. Leave the build commands empty to use the repo's own.
+4. **Click Add and deploy:** for the first app from a source, GitHub asks you once to let the
+   instance make `<owner>/<source>-deployed`, a private clone of it; later apps from the same source
+   deploy that clone, with no GitHub step. Then the app's page shows each step as it runs, and links to the
    app once it is live. A database needs a Neon key in Settings, and email a Resend key.
 5. **From then on:** pushes to the app's repo deploy it, its pull requests get previews, and
    **Update** on its page merges the source's newer versions in.

@@ -94,6 +94,17 @@ export async function newest(source: Source): Promise<{ ref: string; commit: str
 // An app's repo is its own clone of its source, in the instance's owner; a repo already there is used as it is.
 const clones = (gh: GitHubApp | undefined, owner: string) => !gh || gh.owner.toLowerCase() !== owner.toLowerCase();
 
+// A source is cloned once per instance, into <source>-deployed in the GitHub App's owner, as the
+// instance itself is into platform-deployed; every app added from that source deploys that one clone.
+export const cloneName = (source: string) => `${source.toLowerCase()}-deployed`;
+
+// The clone an earlier app already made of this source, and the source it tracks.
+async function existingClone(ctx: AppContext, gh: GitHubApp, source: { owner: string; name: string }): Promise<App | undefined> {
+  const name = cloneName(source.name).toLowerCase();
+  const same = (s?: { owner: string; name: string }) => s?.owner.toLowerCase() === source.owner.toLowerCase() && s?.name.toLowerCase() === source.name.toLowerCase();
+  return (await ctx.apps.list()).find((a) => a.repo.owner.toLowerCase() === gh.owner.toLowerCase() && a.repo.name.toLowerCase() === name && (same(a.source) || same(a.cloning?.source)));
+}
+
 interface Held {
   by: string;
   app: Omit<App, "repo" | "addedAt">;
@@ -319,9 +330,12 @@ async function inspect(ctx: AppContext, record: InstanceRecord, input: string, d
   const config = readConfig(text, suggested, "app.invalid");
   const zones = (await stored(ctx).zones(record.account)).map((z) => z.name).sort();
   const clone = clones(gh, repo.owner);
+  const shared = clone ? await existingClone(ctx, gh, repo) : undefined;
   return {
     repo: { owner: repo.owner, name: repo.name, private: repo.private, defaultBranch: repo.defaultBranch },
     clone,
+    cloneTo: cloneName(repo.name),
+    ...(shared ? { cloned: shared.name } : {}),
     owner: gh.owner,
     installed,
     ...(!clone && !installed ? { installUrl: installUrl(gh, repo) } : {}),
@@ -375,15 +389,22 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
     return { name };
   }
 
+  const shared = await existingClone(ctx, gh, repo);
+  if (shared) {
+    done.push(`Deploys ${shared.repo.owner}/${shared.repo.name}, the clone of ${repo.owner}/${repo.name} that ${shared.name} also deploys.`);
+    await finish(ctx, record, who, { ...app, repo: shared.repo, ...(shared.source ? { source: shared.source } : {}), ...(shared.available ? { available: shared.available } : {}), addedAt: new Date().toISOString() }, undefined, done, !shared.cloning);
+    return { name };
+  }
   // GitHub puts a repo the app makes as the admin only on an installation the app already has there.
   if (!(await installedOn(gh, gh.owner, ctx.fetcher))) throw new SetupError(`The instance's GitHub App is not installed on ${gh.owner}, so it could not reach a repo made there; the super admin installs it from Settings, GitHub.`);
-  if (await new Source(gh.owner, name, gh, ctx.fetcher).repo().then(() => true, () => false)) {
-    throw new SetupError(`${gh.owner}/${name} already exists on GitHub; choose another name, or add that repo itself.`);
+  const into = cloneName(repo.name);
+  if (await new Source(gh.owner, into, gh, ctx.fetcher).repo().then(() => true, () => false)) {
+    throw new SetupError(`${gh.owner}/${into} already exists on GitHub, and no app here deploys it; add that repo itself, or remove it from GitHub.`);
   }
   const state = random(16);
   const held: Held = { by: who.email, app, source: { owner: repo.owner, name: repo.name, ...(await newest(source)) } };
   await ctx.apps.hold(state, held);
-  done.push(`GitHub asks you to let the instance make ${gh.owner}/${name} as you, once.`);
+  done.push(`GitHub asks you to let the instance make ${gh.owner}/${into} as you, once.`);
   return { name, authorize: authorizeUrl(gh, ctx.self.host, state) };
 }
 
@@ -394,19 +415,30 @@ async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, 
   if (!held || held.by !== who.email) throw new SetupError("This answer from GitHub is not for an Add app you started, or it is over an hour old; add the app again.");
   const gh = github(ctx)!;
   if (await ctx.apps.get(held.app.name)) throw new SetupError(`There is already an app named ${held.app.name}.`);
+  // Another app from the same source may have made the clone since this one was held.
+  const shared = await existingClone(ctx, gh, held.source);
+  if (shared) {
+    done.push(`Deploys ${shared.repo.owner}/${shared.repo.name}, the clone of ${held.source.owner}/${held.source.name} that ${shared.name} also deploys.`);
+    await finish(ctx, record, who, { ...held.app, repo: shared.repo, ...(shared.source ? { source: shared.source } : {}), addedAt: new Date().toISOString() }, undefined, done, !shared.cloning);
+    return { name: held.app.name };
+  }
   const token = await userToken(gh, code, ctx.fetcher);
-  const repo = await createRepo(gh, token, held.app.name, `${held.app.name}, cloned from ${held.source.owner}/${held.source.name}; deployed by the Platform Instance at ${ctx.self.host}.`, ctx.fetcher);
+  const repo = await createRepo(gh, token, cloneName(held.source.name), `${cloneName(held.source.name)}, cloned from ${held.source.owner}/${held.source.name}; deployed by the Platform Instance at ${ctx.self.host}.`, ctx.fetcher);
   done.push(`Made ${repo.owner}/${repo.name}, private, with the instance's GitHub App on it.`);
   const merge: Merge = { source: { owner: held.source.owner, name: held.source.name }, ref: held.source.ref, commit: held.source.commit, clone: true, author: who.email };
   await finish(ctx, record, who, { ...held.app, repo, addedAt: new Date().toISOString() }, merge, done);
   return { name: held.app.name };
 }
 
-async function finish(ctx: AppContext, record: InstanceRecord, who: Viewer, app: App, merge: Merge | undefined, done: string[]) {
+async function finish(ctx: AppContext, record: InstanceRecord, who: Viewer, app: App, merge: Merge | undefined, done: string[], queue = true) {
   await ctx.apps.put(merge ? { ...app, cloning: { source: merge.source, ref: merge.ref, commit: merge.commit, author: merge.author } } : app);
   if (app.admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${app.admins.join(", ")} as ${app.name}'s admins.`);
+  }
+  if (!queue) {
+    done.push(`Added ${app.name}; it deploys when the clone it shares is made.`);
+    return;
   }
   await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, merge?.ref ?? app.repo.defaultBranch, who.email, undefined, merge), ctx.self.host);
   done.push(`Added ${app.name}, and queued its first ${merge ? "clone and " : ""}deploy.`);

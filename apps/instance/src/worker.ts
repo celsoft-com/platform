@@ -136,7 +136,11 @@ export class AppRuns extends DurableObject<Env> {
       Object.assign(run, { state: "failed", error: error instanceof Error ? error.message : String(error) });
     }
     // What the run made is kept even when it failed part way, such as the app's Neon project.
-    if (patching && Object.keys(patch).length) await state.patchApp(patching, patch);
+    if (patching && Object.keys(patch).length) {
+      const app = await state.patchApp(patching, patch);
+      // Apps sharing a clone share what was merged into it, and its push deploys each of them.
+      if (app && patch.source) for (const other of await state.apps()) if (other.name !== app.name && other.repo.id === app.repo.id) await state.patchApp(other.name, { source: patch.source, available: undefined });
+    }
     run.finishedAt = new Date().toISOString();
     await write(run);
     if ((await this.list()).some((r) => r.state === "queued")) await this.ctx.storage.setAlarm(Date.now());
