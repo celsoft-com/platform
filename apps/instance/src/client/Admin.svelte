@@ -6,8 +6,9 @@
   import Apps from './Apps.svelte';
   import AddApp from './AddApp.svelte';
   import AppPage from './AppPage.svelte';
+  import Sources from './Sources.svelte';
   import { InstanceSettings } from './settings';
-  import { get, post, type Build, type StepResult } from './api';
+  import { get, post, type Build, type SourceRow, type StepResult } from './api';
 
   interface State {
     build: Build;
@@ -21,6 +22,8 @@
     tokenUrl?: string;
     permissions?: string[];
     instance?: Instance;
+    // The Sources the GitHub App manages, for Settings, GitHub.
+    sources?: SourceRow[];
     agents?: Agent[];
     // Why apps cannot be built here, when the instance has no build machine.
     machine?: string;
@@ -38,12 +41,10 @@
     repo: string;
     suggested: string;
     install: string;
-    source: string;
-    merged?: { ref: string; commit: string };
-    available?: { ref: string; commit: string };
     github: {
       callback: string;
-      check?: { error: string } | { app: string[]; installation: string[]; installed: boolean; settings: string; installationUrl?: string };
+      // selection: whether the owner put the app on all its repos or only selected ones.
+      check?: { error: string } | { app: string[]; installation: string[]; installed: boolean; settings: string; installationUrl?: string; selection?: 'all' | 'selected' };
     };
   }
 
@@ -54,17 +55,25 @@
   let report = $state<StepResult>({ done: [] });
   let token = $state('');
   let owner = $state('');
-  let active = $state('apps');
-  // Which apps page shows: the list, Add app, or one app's page, kept in the address so it survives a reload.
+  // Which page shows, kept in the address so it survives a reload: Apps (its list, Add app, or one
+  // app's page), Sources, or a category of Settings.
   let current = $state(path);
   const appName = $derived(/^\/admin\/apps\/([^/]+)$/.exec(current)?.[1]);
+  const section = (at: string) => (at.startsWith('/admin/sources') ? 'sources' : at.startsWith('/admin/settings') ? 'settings' : 'apps');
+  let active = $state(section(path));
   function go(to: string) {
     history.pushState(null, '', to);
     current = to;
-    active = 'apps';
+    active = section(to);
+    if (active === 'settings') category = /^\/admin\/settings\/([^/]+)/.exec(to)?.[1] ?? 'cloudflare';
     report = { done: [] };
   }
-  addEventListener('popstate', () => (current = location.pathname));
+  addEventListener('popstate', () => {
+    current = location.pathname;
+    active = section(current);
+  });
+  // What GitHub's answer to Adopt a Source made, shown on Sources.
+  let adopted = $state<StepResult>();
   // An agent's approval link: who asks, and the code it shows its person.
   const agentRequest = /^\/admin\/agents\/([\w-]+)$/.exec(path)?.[1];
   let asking = $state<{ name: string; code: string; expires: string; error?: string }>();
@@ -78,7 +87,11 @@
     await load();
   }
 
-  let category = $state('cloudflare');
+  // svelte-ignore state_referenced_locally
+  let category = $state(/^\/admin\/settings\/([^/]+)/.exec(path)?.[1] ?? 'cloudflare');
+  $effect(() => {
+    if (active === 'settings' && current !== `/admin/settings/${category}`) history.replaceState(null, '', (current = `/admin/settings/${category}`));
+  });
   let settings = $state<InstanceSettings>();
 
   async function load() {
@@ -99,16 +112,17 @@
       report = answer;
     }
     if (path === '/admin/github/installed') report = await post('/admin/api/github/installed', { installation_id: params.get('installation_id') });
-    if (path === '/admin/github/authorized' && params.get('error')) report = { done: [], error: `GitHub did not let the instance make the repo: ${params.get('error_description') ?? params.get('error')}.` };
-    else if (path === '/admin/github/authorized') {
-      // GitHub's answer to Add app: the instance makes the app's repo and queues its first run.
-      const answer = await post<StepResult & { name?: string }>('/admin/api/apps/authorized', { code: params.get('code'), state: params.get('state') });
-      if (answer.name && !answer.error) {
-        history.replaceState(null, '', `/admin/apps/${answer.name}`);
-        current = `/admin/apps/${answer.name}`;
-        return load();
-      }
-      report = answer;
+    if (path === '/admin/github/authorized') {
+      // GitHub's answer to Adopt a Source: the instance makes the Source's repo and clones its upstream into it.
+      adopted = params.get('error')
+        ? { done: [], error: `GitHub did not let the instance make the repo: ${params.get('error_description') ?? params.get('error')}.` }
+        : { done: ['Making the repo and cloning into it; this takes a minute.'] };
+      history.replaceState(null, '', '/admin/sources');
+      current = '/admin/sources';
+      active = 'sources';
+      await load();
+      if (!params.get('error')) adopted = await post('/admin/api/sources/authorized', { code: params.get('code'), state: params.get('state') });
+      return;
     }
     if (path.startsWith('/admin/github/')) {
       history.replaceState(null, '', '/admin');
@@ -153,14 +167,6 @@
     resendKey: { label: 'Open Resend API keys', url: () => 'https://resend.com/api-keys' },
   };
   const open = (url: string | undefined) => void window.open(url, '_blank', 'noopener');
-
-  // The instance's own repo and its updates, on the GitHub page of Settings.
-  let githubReport = $state<StepResult>({ done: [] });
-  async function updateInstance() {
-    githubReport = { done: ['Merging; this takes a minute.'] };
-    githubReport = await post('/admin/api/instance/update', {});
-    if (!githubReport.error) await load();
-  }
 
   // A key is write-only: typed into the dialog, sent once straight to the Worker, then cleared. It never
   // enters Settings' values, and nothing ever sends it back.
@@ -235,7 +241,7 @@
     <section class="sd-panel card">
       <p class="label step">Setup, step 1 of 2</p>
       <h1 class="display">Create the GitHub App</h1>
-      <p class="body intro">The instance gets its own private GitHub App, which makes each app's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
+      <p class="body intro">The instance gets its own private GitHub App, which manages each Source's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
       <Field label="GitHub org where your app repos live" bind:value={owner} mono autocomplete="off" placeholder="celsoft-com" />
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => createApp()}>Create on GitHub</Button>
@@ -246,7 +252,7 @@
     <section class="sd-panel card">
       <p class="label step">Setup, step 2 of 2</p>
       <h1 class="display">Install the GitHub App</h1>
-      <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each app's repo is added to the same installation when you add the app.</p>
+      <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each Source's repo is added to the same installation when you adopt it.</p>
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => (location.href = state!.instance!.install)}>Install on GitHub</Button>
     </section>
@@ -255,15 +261,23 @@
   <div class="shell">
     <Sidebar
       product="Platform"
-      groups={[{ items: [{ id: 'apps', label: 'Apps', icon: 'box' }, ...(state.viewer.role === 'super' ? [{ id: 'settings', label: 'Settings', icon: 'settings' }] : [])] }]}
+      groups={[
+        {
+          items: [
+            { id: 'apps', label: 'Apps', icon: 'box' },
+            ...(state.viewer.role !== 'app' ? [{ id: 'sources', label: 'Sources', icon: 'git-fork' }] : []),
+            ...(state.viewer.role === 'super' ? [{ id: 'settings', label: 'Settings', icon: 'settings' }] : []),
+          ],
+        },
+      ]}
       footer={[{ id: 'signout', label: 'Sign out', icon: 'log-out', href: '/cdn-cgi/access/logout' }]}
       bind:active
-      onselect={(id: string) => id === 'apps' && go('/admin')}
+      onselect={(id: string) => id !== 'signout' && go(id === 'apps' ? '/admin' : `/admin/${id}`)}
       storageKey="platform-sidebar-width"
     />
     <main class="content">
       <header class="topbar">
-        <h1 class="title">{active === 'settings' ? 'Settings' : 'Apps'}</h1>
+        <h1 class="title">{{ apps: 'Apps', sources: 'Sources', settings: 'Settings' }[active]}</h1>
         <span class="body-sm who">{state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}</span>
       </header>
       <div class="body-area">
@@ -278,6 +292,8 @@
             onsave={save}
             pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
           />
+        {:else if active === 'sources'}
+          {#key adopted}<Sources {go} returned={adopted} />{/key}
         {:else if current === '/admin/apps/new'}
           <AddApp {go} />
         {:else if appName}
@@ -367,48 +383,43 @@
   {#if inst}
     <div class="sd-setting">
       <div class="sd-setting-text">
-        <span class="sd-setting-label">What the app may do</span>
+        <span class="sd-setting-label">Installed on</span>
         {#if check && 'error' in check}
           <span class="sd-field-error">{check.error}</span>
-        {:else if check && (check.app.length || check.installation.length || !check.installed)}
-          <span class="sd-setting-desc">Making each app's repo and merging updates needs more than the app has. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
+        {:else if check?.installed}
+          <span class="sd-setting-desc">{settings?.github.owner}, on {check.selection === 'all' ? 'all its repos' : 'only the repos it was given'}. Each Source's repo is on it; GitHub adds the ones the instance makes.</span>
         {:else}
-          <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono">{inst.github.callback}</span>.</span>
+          <span class="sd-setting-desc">Not on {settings?.github.owner}, so no Source can be adopted. Install it there, with Only select repositories.</span>
         {/if}
       </div>
       <div class="sd-setting-control key">
-        {#if check && !('error' in check)}
-          <Button size="sm" variant="quiet" icon="link" onclick={() => open(check.settings)}>App settings</Button>
-          {#if check.installationUrl}<Button size="sm" variant="quiet" icon="link" onclick={() => open(check.installationUrl)}>Installation</Button>{/if}
+        {#if check && !('error' in check) && check.installationUrl}
+          <Button size="sm" variant="quiet" icon="link" onclick={() => open(check.installationUrl)}>Installation</Button>
+        {:else if check && !('error' in check)}
+          <Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>
         {/if}
       </div>
     </div>
-    <div class="sd-setting">
-      <div class="sd-setting-text">
-        <span class="sd-setting-label">This instance's repo</span>
-        <span class="sd-setting-desc">{inst.repo ? `The repo Deploy to Cloudflare made, which Cloudflare deploys. Update merges ${inst.source}'s newer versions into it.` : 'Not known yet: install the app on the repo Deploy to Cloudflare made, with Only select repositories.'}</span>
-      </div>
-      <div class="sd-setting-control key">
-        {#if inst.repo}
-          <span class="mono">{inst.repo}</span>
-          <Button size="sm" icon="git-branch" onclick={() => open(`https://github.com/${inst.repo}`)}>GitHub repo</Button>
-        {:else}<Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>{/if}
-      </div>
-    </div>
-    {#if inst.repo}
+    {#if check && !('error' in check)}
       <div class="sd-setting">
         <div class="sd-setting-text">
-          <span class="sd-setting-label">Version</span>
-          <span class="sd-setting-desc">
-            {inst.merged ? `${inst.source} ${inst.merged.ref} (${inst.merged.commit.slice(0, 7)})` : `Not updated by this instance yet`}{inst.available ? `; ${inst.available.ref} (${inst.available.commit.slice(0, 7)}) is available` : ''}.
-          </span>
+          <span class="sd-setting-label">What the app may do</span>
+          {#if check.app.length || check.installation.length}
+            <span class="sd-setting-desc">Making each Source's repo and merging updates needs more than the app has. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
+          {:else}
+            <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono">{inst.github.callback}</span>.</span>
+          {/if}
         </div>
-        <div class="sd-setting-control key">
-          <Button size="sm" variant={inst.available ? 'primary' : 'secondary'} icon="refresh-cw" onclick={() => updateInstance()}>{inst.available ? `Update to ${inst.available.ref}` : 'Update now'}</Button>
-        </div>
+        <div class="sd-setting-control key"><Button size="sm" variant="quiet" icon="link" onclick={() => open(check.settings)}>App settings</Button></div>
       </div>
     {/if}
-    <Report done={githubReport.done} error={githubReport.error} />
+    <div class="sd-setting">
+      <div class="sd-setting-text">
+        <span class="sd-setting-label">Sources</span>
+        <span class="sd-setting-desc">The repos it manages: {(state?.sources ?? []).map((s) => `${s.repo}${s.instance ? ' (this instance)' : s.upstream ? ` (from ${s.upstream.repo})` : ''}`).join(', ') || 'none yet'}.</span>
+      </div>
+      <div class="sd-setting-control key"><Button size="sm" icon="git-fork" onclick={() => go('/admin/sources')}>Sources</Button></div>
+    </div>
   {/if}
 {/snippet}
 

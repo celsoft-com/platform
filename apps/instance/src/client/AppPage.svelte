@@ -57,12 +57,6 @@
     await load();
   }
 
-  async function update() {
-    report = await post(`/admin/api/apps/${name}/update`, {});
-    if (report.error) return report.error;
-    await load();
-  }
-
   // A new address another Worker serves is saved only once the admin confirms taking it over.
   let takeOver = $state<{ worker: string; why: string }>();
   async function saveSettings(confirmed?: string): Promise<string | void> {
@@ -104,11 +98,10 @@
     const a = page.app;
     return [
       { key: 'Address', value: `https://${a.address}`, mono: true },
-      { key: 'Repo', value: `${a.repo}${a.dir ? `/${a.dir}` : ''}`, mono: true },
-      ...(a.source ? [{ key: 'Cloned from', value: `${a.source}, last merged at ${a.sourceRef}`, mono: true }] : []),
+      { key: 'Source', value: `${a.repo}${a.dir ? `/${a.dir}` : ''}${a.upstream ? `, from ${a.upstream.repo} ${a.upstream.ref}` : ''}`, mono: true },
       ...(page.email.from ? [{ key: 'Email from', value: `${page.email.from === a.address ? '' : `${a.name} `}noreply@${page.email.from}${page.email.sender ? ', the default sender' : ''}`, mono: true }] : []),
       { key: 'Deployed', value: a.deployed ? `${a.deployed.commit.slice(0, 7)}, ${when(a.deployed.at)}` : 'Not yet' },
-      ...(a.available ? [{ key: 'Update available', value: `${a.source} ${a.available.ref} (${a.available.commit.slice(0, 7)})` }] : []),
+      ...(a.available ? [{ key: 'Update waiting', value: `${a.upstream?.repo} ${a.available.ref}, which ${page.canManage ? 'Update on Sources' : 'a platform admin'} brings to every app on ${a.source}` }] : []),
       ...(a.previews.length ? [{ key: 'Previews', value: a.previews.map((p) => `https://pr-${p}.${a.address}`).join('\n'), mono: true }] : []),
       { key: 'Admins', value: page.admins.join(', ') || 'None' },
     ];
@@ -121,8 +114,7 @@
   <PropertyList title={page.app.name} rows={rows}>
     {#snippet actions()}
       <div class="actions">
-        {#if page!.app.available}<Button variant="primary" size="sm" icon="refresh-cw" onclick={() => update()}>Update to {page!.app.available.ref}</Button>{/if}
-        <Button variant={page!.app.available ? 'secondary' : 'primary'} size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
+        <Button variant="primary" size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
         <Button size="sm" icon="link" onclick={() => void window.open(`https://${page!.app.address}`, '_blank', 'noopener')}>Open</Button>
         <Button size="sm" icon="git-branch" onclick={() => void window.open(`https://github.com/${page!.app.repo}${page!.app.dir ? `/tree/HEAD/${page!.app.dir}` : ''}`, '_blank', 'noopener')}>GitHub repo</Button>
         {#if page!.canManage}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}

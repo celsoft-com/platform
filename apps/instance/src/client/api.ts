@@ -34,20 +34,36 @@ export interface RunView {
   error?: string;
   log?: string[];
   url?: string;
-  merge?: { source: { owner: string; name: string }; ref: string; clone: boolean };
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
 }
 
+// A Source: a repo the instance's GitHub App manages, which apps, or the instance itself, deploy.
+export interface SourceRow {
+  // Its repo's name in the GitHub App's owner, such as pages-deployed.
+  name: string;
+  repo: string;
+  // The repo it was cloned from, and the version of it last merged in; a repo adopted as it is has none.
+  upstream?: { repo: string; ref: string; commit: string };
+  available?: { ref: string; commit: string };
+  // Its clone is not made yet, since the first one failed.
+  cloning?: boolean;
+  // Whether the GitHub App is on its repo, so pushes deploy and Update can merge.
+  installed: boolean;
+  apps: string[];
+  // The instance's own repo, which Cloudflare deploys; never removed.
+  instance?: boolean;
+}
+
 export interface AppRow {
   name: string;
   address: string;
+  // The Source it deploys, and that Source's repo.
+  source: string;
   repo: string;
   dir: string;
-  // The repo it was cloned from, and the version of it last merged in.
-  source?: string;
-  sourceRef?: string;
+  upstream?: SourceRow["upstream"];
   deployed?: { ref: string; commit: string; at: string };
   available?: { ref: string; commit: string };
   previews: number[];
