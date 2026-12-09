@@ -15,6 +15,9 @@ section 16 is the full design, including what happens in each state.
    Cloudflare creates, and a private clone of each app.
 4. **Neon and Resend, optional:** each one's free plan is enough to start. Neon gives apps their
    databases and Resend sends their email; add their keys under Settings when an app needs them.
+   Resend Free covers one sending domain, which is enough for every app: they all send from the
+   first app's address, each under its own name. An app that sends from its own address needs a
+   Resend plan with room for another domain.
 
 ## Steps
 
