@@ -22,6 +22,8 @@ export async function machineProblem(cf: Cloudflare, account: string, script: st
     applications = await cf.containerApplications(account);
   } catch (error) {
     if (!(error instanceof MissingPermission)) throw error;
+    // Cloudflare refuses every Containers call on Workers Free with the same 401 as a missing permission.
+    if (error.message.includes("Workers Paid")) return { missing: true, problem: `This instance has no build machine: Cloudflare Containers need the Workers Paid plan, and this account is on Workers Free. Upgrade at https://dash.cloudflare.com/?to=/:account/workers/plans, then deploy the instance again (Update, or any push to its repo) so Cloudflare makes the machine.` };
     return {
       missing: false,
       problem: `The instance cannot check its build machine: its Cloudflare token lacks ${APP_PERMISSIONS.containers}. In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${APP_PERMISSIONS.containers} and save; editing keeps its value, and the instance checks again on your next visit. ${error.message}`,
