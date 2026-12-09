@@ -1,15 +1,14 @@
-// The admin API for apps: adding one from its repo, its page, deploying it, its secrets and its
-// removal, each scoped to who is asking; and the GitHub events and checks that deploy apps by themselves.
+// The admin API for apps: adding one from a Source, its page, deploying it, its secrets and its
+// removal, each scoped to who is asking; and the GitHub events that deploy apps by themselves.
 
-import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, type App, type Upstream } from "./apps.ts";
+import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, type App, type Source } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { claimed, stored, syncAccess, type Context } from "./complete.ts";
-import { machineProblem } from "./machine.ts";
-import { machineStep, remove, type Builder, type DeployEnv, type Merge, type Run } from "./deploy.ts";
-import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, installedOn, installUrl, parseRepo, Source, userToken, type GitHubApp } from "./github.ts";
+import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
+import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
-import { EMAIL, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
+import { EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
   builder?: (run: string) => Builder;
@@ -17,7 +16,7 @@ export interface AppContext extends Context {
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
-const github = (ctx: Context): GitHubApp | undefined => (ctx.secrets.GITHUB_APP ? (JSON.parse(ctx.secrets.GITHUB_APP) as GitHubApp) : undefined);
+export const github = (ctx: Context): GitHubApp | undefined => (ctx.secrets.GITHUB_APP ? (JSON.parse(ctx.secrets.GITHUB_APP) as GitHubApp) : undefined);
 
 export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string, appSecrets: Record<string, string>): DeployEnv {
   const { secrets, fetcher } = ctx;
@@ -47,17 +46,17 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
   };
 }
 
-const random = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const random = (bytes: number) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
-export function newRun(app: string, kind: Run["kind"], target: Run["target"], ref: string, by: string, commit?: string, merge?: Merge): Run {
+export function newRun(app: string, kind: Run["kind"], target: Run["target"], ref: string, by: string, commit?: string): Run {
   const id = `${Date.now().toString(36)}-${random(4)}`;
-  return { id, app, kind, target, ref, ...(commit ? { commit } : {}), ...(merge ? { merge } : {}), by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+  return { id, app, kind, target, ref, ...(commit ? { commit } : {}), by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
 }
 
-const sees = (who: Viewer, app: App) => who.role !== "app" || app.admins.includes(who.email);
-const manages = (who: Viewer) => who.role !== "app";
+export const sees = (who: Viewer, app: App) => who.role !== "app" || app.admins.includes(who.email);
+export const manages = (who: Viewer) => who.role !== "app";
 
-async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Response> {
+export async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Response> {
   const done: string[] = [];
   try {
     const extra = await step(done);
@@ -69,7 +68,7 @@ async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Resp
   }
 }
 
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+export const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
 function emails(value: unknown): string[] {
   const list = (Array.isArray(value) ? value.map(String) : text(value).split(/[\s,]+/)).map((e) => e.trim().toLowerCase()).filter(Boolean);
@@ -85,32 +84,6 @@ function build(value: unknown): App["build"] {
   return out;
 }
 
-// A source's newest version: its latest release, or its default branch if it makes none.
-export async function newest(source: Source): Promise<{ ref: string; commit: string }> {
-  const ref = (await source.latestRelease()) ?? (await source.repo()).defaultBranch;
-  return { ref, commit: await source.commit(ref) };
-}
-
-// An app's repo is its own clone of its source, in the instance's owner; a repo already there is used as it is.
-const clones = (gh: GitHubApp | undefined, owner: string) => !gh || gh.owner.toLowerCase() !== owner.toLowerCase();
-
-// A source is cloned once per instance, into <source>-deployed in the GitHub App's owner, as the
-// instance itself is into platform-deployed; every app added from that source deploys that one clone.
-export const cloneName = (source: string) => `${source.toLowerCase()}-deployed`;
-
-// The clone an earlier app already made of this source, and the source it tracks.
-async function existingClone(ctx: AppContext, gh: GitHubApp, source: { owner: string; name: string }): Promise<App | undefined> {
-  const name = cloneName(source.name).toLowerCase();
-  const same = (s?: { owner: string; name: string }) => s?.owner.toLowerCase() === source.owner.toLowerCase() && s?.name.toLowerCase() === source.name.toLowerCase();
-  return (await ctx.apps.list()).find((a) => a.repo.owner.toLowerCase() === gh.owner.toLowerCase() && a.repo.name.toLowerCase() === name && (same(a.source) || same(a.cloning?.source)));
-}
-
-interface Held {
-  by: string;
-  app: Omit<App, "repo" | "addedAt">;
-  source: Upstream;
-}
-
 export async function appRoute(request: Request, route: string, who: Viewer, ctx: AppContext): Promise<Response> {
   const record = await claimed(ctx);
   const body = request.method === "POST" ? (((await request.json().catch(() => ({}))) ?? {}) as Record<string, unknown>) : {};
@@ -118,13 +91,14 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
   if (route === "" && !post) {
     const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
-    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a), last: (await ctx.apps.runs(a.name)).at(-1) })));
+    const sources = await ctx.apps.sources();
+    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a, sources), last: (await ctx.apps.runs(a.name)).at(-1) })));
     return json({ apps: rows, canAdd: manages(who) });
   }
 
   if (route === "inspect" && post) {
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
-    return attempt(async () => inspect(ctx, record, text(body.repo), text(body.dir)));
+    return attempt(async () => inspect(ctx, record, text(body.source), text(body.dir)));
   }
 
   if (route === "add" && post) {
@@ -132,30 +106,28 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     return attempt((done) => add(ctx, record, who, body, done));
   }
 
-  if (route === "authorized" && post) {
-    if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
-    return attempt((done) => authorized(ctx, record, who, text(body.code), text(body.state), done));
-  }
-
   const [name = "", action = ""] = route.split("/");
   const app = await ctx.apps.get(name);
   if (!app || !sees(who, app)) return json({ error: "No such app." }, 404);
 
+  const source = await ctx.apps.source(app.source);
+  if (!source) return json({ error: `${app.source}, the Source ${app.name} deploys, is gone.` }, 404);
+
   if (action === "" && !post) {
     const declared = await ctx.apps.secrets(app.name);
-    const source = new Source(app.repo.owner, app.repo.name, github(ctx), ctx.fetcher);
+    const repo = new GitHubRepo(source.repo.owner, source.repo.name, github(ctx), ctx.fetcher);
     let secretNames: string[] = Object.keys(declared);
     let installed = false;
     try {
-      installed = await source.installed();
-      const textAt = await source.file(app.dir ? `${app.dir}/${CONFIG_FILE}` : CONFIG_FILE, app.deployed?.commit ?? app.repo.defaultBranch);
+      installed = await repo.installed();
+      const textAt = await repo.file(app.dir ? `${app.dir}/${CONFIG_FILE}` : CONFIG_FILE, app.deployed?.commit ?? source.repo.defaultBranch);
       if (textAt) secretNames = [...new Set([...readConfig(textAt, app.name, app.address).features.secrets, ...secretNames])];
     } catch {
       // The page still shows what it has.
     }
     const gh = github(ctx);
     return json({
-      app: summary(app),
+      app: summary(app, [source]),
       email: { from: app.sending, own: app.ownDomain === true, sender: record.sender?.app === app.name },
       admins: app.admins,
       build: app.build,
@@ -163,7 +135,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       // Write-only: only whether each is set.
       secrets: secretNames.map((s) => ({ name: s, set: Boolean(declared[s]) })),
       installed,
-      ...(gh && !installed ? { installUrl: installUrl(gh, app.repo) } : {}),
+      ...(gh && !installed ? { installUrl: installUrl(gh, source.repo) } : {}),
       canManage: manages(who),
     });
   }
@@ -172,17 +144,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   switch (action) {
     case "deploy":
       return attempt(async (done) => {
-        // A clone that failed is made again first.
-        const merge: Merge | undefined = app.cloning ? { ...app.cloning, clone: true, author: who.email } : undefined;
-        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, merge?.ref ?? app.repo.defaultBranch, who.email, undefined, merge), ctx.self.host);
-        done.push(merge ? `Queued cloning ${merge.source.owner}/${merge.source.name} ${merge.ref} into ${app.repo.owner}/${app.repo.name} again, then a deploy.` : `Queued a deploy of ${app.repo.defaultBranch}.`);
-      });
-    case "update":
-      return attempt(async (done) => {
-        if (!app.source || !app.available) throw new SetupError(`${app.name} has no update waiting.`);
-        const merge: Merge = { source: { owner: app.source.owner, name: app.source.name }, ref: app.available.ref, commit: app.available.commit, clone: false, author: who.email };
-        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.available.ref, who.email, undefined, merge), ctx.self.host);
-        done.push(`Queued merging ${app.source.owner}/${app.source.name} ${app.available.ref} into ${app.repo.owner}/${app.repo.name}, then a deploy.`);
+        if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);
+        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+        done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
       });
     case "settings":
       return attempt(async (done) => {
@@ -215,10 +179,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           done.push(patch.admins.length ? `${patch.admins.join(", ")} administer ${app.name}.` : `${app.name} has no app admins.`);
         }
         if (patch.address) {
-          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
+          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
           done.push(`Queued a deploy that moves ${app.name} from ${app.address} to ${address}.`);
         } else if ("ownDomain" in patch && app.deployed) {
-          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
+          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
           done.push(`Queued a deploy that sends ${app.name}'s email from ${ownDomain ? "its own address" : "the default sender's domain"}.`);
         }
         done.push("Saved.");
@@ -256,22 +220,25 @@ export async function nominate(ctx: AppContext, who: Viewer, name: string, done:
   const sender = { app: name, domain: ready ? app.address : (record.sender?.domain ?? app.sending) };
   await ctx.store.put({ ...record, sender });
   if (ready) return void done.push(`${name} is the default sender; other apps send from ${app.address}, each from its next deploy.`);
-  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, app.repo.defaultBranch, who.email), ctx.self.host);
+  const source = await ctx.apps.source(app.source);
+  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", who.email), ctx.self.host);
   done.push(`${name} is the default sender. Queued a deploy that makes its sending domain ${app.address}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
 }
 
 // The apps that could be the default sender: those that send email.
 export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending).map((a) => ({ name: a.name, address: a.address }));
 
-function summary(app: App) {
+function summary(app: App, sources: Source[]) {
+  const source = sources.find((s) => s.name === app.source);
   return {
     name: app.name,
     address: app.address,
-    repo: `${app.repo.owner}/${app.repo.name}`,
+    source: app.source,
+    repo: source ? `${source.repo.owner}/${source.repo.name}` : "",
     dir: app.dir,
-    ...(app.source ? { source: `${app.source.owner}/${app.source.name}`, sourceRef: app.source.ref } : {}),
+    ...(source?.upstream ? { upstream: { repo: `${source.upstream.owner}/${source.upstream.name}`, ref: source.upstream.ref, commit: source.upstream.commit } } : {}),
     deployed: app.deployed,
-    available: app.available,
+    available: source?.available,
     previews: app.previews,
   };
 }
@@ -314,51 +281,43 @@ async function checkNewAddress(ctx: AppContext, record: InstanceRecord, address:
   return zone;
 }
 
-// What Add app shows once a repo is named: what the app needs, and the repo it will deploy from.
-async function inspect(ctx: AppContext, record: InstanceRecord, input: string, dir: string) {
-  const parsed = parseRepo(input);
-  if (!parsed) throw new SetupError("Enter a GitHub repo, like celsoft-com/pages or its link.");
-  const gh = github(ctx);
-  if (!gh) throw new SetupError("This instance has no GitHub App yet; the super admin creates it first.");
-  const source = new Source(parsed.owner, parsed.name, gh, ctx.fetcher);
-  const repo = await source.repo();
-  const installed = await source.installed();
+// The Source an app is added from: one adopted and cloned, never the instance's own.
+async function addable(ctx: AppContext, name: string): Promise<Source> {
+  if (!name) throw new SetupError("Pick the Source the app deploys.");
+  const source = await ctx.apps.source(name);
+  if (!source) throw new SetupError(`There is no Source named ${name}; the super admin adopts one on Sources.`);
+  if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);
+  return source;
+}
+
+// What Add app shows once a Source is picked: what the app needs.
+async function inspect(ctx: AppContext, record: InstanceRecord, name: string, dir: string) {
+  const source = await addable(ctx, name);
+  const repo = new GitHubRepo(source.repo.owner, source.repo.name, github(ctx), ctx.fetcher);
   const path = dir ? `${dir}/${CONFIG_FILE}` : CONFIG_FILE;
-  const text = await source.file(path, repo.defaultBranch);
-  if (text === undefined) throw new SetupError(`${repo.owner}/${repo.name} has no ${path} on ${repo.defaultBranch}, so it is not a platform app${dir ? "" : "; if the app is in a folder, name the folder"}.`);
-  const suggested = repo.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  const text = await repo.file(path, source.repo.defaultBranch);
+  const full = `${source.repo.owner}/${source.repo.name}`;
+  if (text === undefined) throw new SetupError(`${full} has no ${path} on ${source.repo.defaultBranch}, so it is not a platform app${dir ? "" : "; if the app is in a folder, name the folder"}.`);
+  const suggested = (dir ? dir.split("/").at(-1)! : (source.upstream?.name ?? source.repo.name)).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const config = readConfig(text, suggested, "app.invalid");
   const zones = (await stored(ctx).zones(record.account)).map((z) => z.name).sort();
-  const clone = clones(gh, repo.owner);
-  const shared = clone ? await existingClone(ctx, gh, repo) : undefined;
   return {
-    repo: { owner: repo.owner, name: repo.name, private: repo.private, defaultBranch: repo.defaultBranch },
-    clone,
-    cloneTo: cloneName(repo.name),
-    ...(shared ? { cloned: shared.name } : {}),
-    owner: gh.owner,
-    installed,
-    ...(!clone && !installed ? { installUrl: installUrl(gh, repo) } : {}),
+    repo: { owner: source.repo.owner, name: source.repo.name, private: source.repo.private, defaultBranch: source.repo.defaultBranch },
     needs: needs(config.features),
     warnings: config.warnings,
     zones,
     name: suggested,
-    release: await source.latestRelease(),
   };
 }
 
-// Adding an app checks everything, then, for a source outside the instance's owner, sends the admin
-// to GitHub to let the instance make the app's repo as them; GitHub's answer finishes it.
+// Adding an app checks everything, then deploys its Source's repo; no GitHub step.
 async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: Record<string, unknown>, done: string[]) {
-  const parsed = parseRepo(text(body.repo));
-  if (!parsed) throw new SetupError("Enter a GitHub repo, like celsoft-com/pages or its link.");
-  const gh = github(ctx);
-  if (!gh) throw new SetupError("This instance has no GitHub App yet; the super admin creates it first.");
   const name = text(body.name);
   if (!APP_NAME.test(name)) throw new SetupError("The name must be 3 to 50 characters of a-z, 0-9 and single hyphens, starting with a letter.");
   const address = text(body.address).toLowerCase();
   const admins = emails(body.admins);
   const dir = text(body.dir).replace(/^\/+|\/+$/g, "");
+  const source = await addable(ctx, text(body.source));
 
   if (await ctx.apps.get(name)) throw new SetupError(`There is already an app named ${name}.`);
   const cf = stored(ctx);
@@ -374,87 +333,36 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (others.length) throw new SetupError(`${address} is served now by the Worker ${others.join(", ")}, outside this instance. Add the app at another address, then move it to ${address} from its Settings, which offers to take the address over.`);
   done.push(`${address} is in the account's domain ${zone.name}.`);
 
-  const source = new Source(parsed.owner, parsed.name, gh, ctx.fetcher);
-  const repo = await source.repo();
+  const full = `${source.repo.owner}/${source.repo.name}`;
   const path = dir ? `${dir}/${CONFIG_FILE}` : CONFIG_FILE;
-  const config = await source.file(path, repo.defaultBranch);
-  if (config === undefined) throw new SetupError(`${repo.owner}/${repo.name} has no ${path}.`);
+  const config = await new GitHubRepo(source.repo.owner, source.repo.name, github(ctx), ctx.fetcher).file(path, source.repo.defaultBranch);
+  if (config === undefined) throw new SetupError(`${full} has no ${path}.`);
   readConfig(config, name, address);
-  done.push(`Read ${path} from ${repo.owner}/${repo.name}.`);
+  done.push(`Read ${path} from ${full}.`);
 
-  const app: Held["app"] = { name, dir, address, zone: { id: zone.id, name: zone.name }, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email };
-  if (!clones(gh, repo.owner)) {
-    if (!(await source.installed())) throw new SetupError(`The instance's GitHub App is not on ${repo.owner}/${repo.name}; install it there first.`);
-    await finish(ctx, record, who, { ...app, repo, addedAt: new Date().toISOString() }, undefined, done);
-    return { name };
-  }
-
-  const shared = await existingClone(ctx, gh, repo);
-  if (shared) {
-    done.push(`Deploys ${shared.repo.owner}/${shared.repo.name}, the clone of ${repo.owner}/${repo.name} that ${shared.name} also deploys.`);
-    await finish(ctx, record, who, { ...app, repo: shared.repo, ...(shared.source ? { source: shared.source } : {}), ...(shared.available ? { available: shared.available } : {}), addedAt: new Date().toISOString() }, undefined, done, !shared.cloning);
-    return { name };
-  }
-  // GitHub puts a repo the app makes as the admin only on an installation the app already has there.
-  if (!(await installedOn(gh, gh.owner, ctx.fetcher))) throw new SetupError(`The instance's GitHub App is not installed on ${gh.owner}, so it could not reach a repo made there; the super admin installs it from Settings, GitHub.`);
-  const into = cloneName(repo.name);
-  if (await new Source(gh.owner, into, gh, ctx.fetcher).repo().then(() => true, () => false)) {
-    throw new SetupError(`${gh.owner}/${into} already exists on GitHub, and no app here deploys it; add that repo itself, or remove it from GitHub.`);
-  }
-  const state = random(16);
-  const held: Held = { by: who.email, app, source: { owner: repo.owner, name: repo.name, ...(await newest(source)) } };
-  await ctx.apps.hold(state, held);
-  done.push(`GitHub asks you to let the instance make ${gh.owner}/${into} as you, once.`);
-  return { name, authorize: authorizeUrl(gh, ctx.self.host, state) };
-}
-
-// GitHub's answer: the app's repo is made as the admin, the instance's app put on it, and the
-// first run clones the source into it, then deploys.
-async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, code: string, state: string, done: string[]) {
-  const held = (await ctx.apps.take(state)) as Held | undefined;
-  if (!held || held.by !== who.email) throw new SetupError("This answer from GitHub is not for an Add app you started, or it is over an hour old; add the app again.");
-  const gh = github(ctx)!;
-  if (await ctx.apps.get(held.app.name)) throw new SetupError(`There is already an app named ${held.app.name}.`);
-  // Another app from the same source may have made the clone since this one was held.
-  const shared = await existingClone(ctx, gh, held.source);
-  if (shared) {
-    done.push(`Deploys ${shared.repo.owner}/${shared.repo.name}, the clone of ${held.source.owner}/${held.source.name} that ${shared.name} also deploys.`);
-    await finish(ctx, record, who, { ...held.app, repo: shared.repo, ...(shared.source ? { source: shared.source } : {}), addedAt: new Date().toISOString() }, undefined, done, !shared.cloning);
-    return { name: held.app.name };
-  }
-  const token = await userToken(gh, code, ctx.fetcher);
-  const repo = await createRepo(gh, token, cloneName(held.source.name), `${cloneName(held.source.name)}, cloned from ${held.source.owner}/${held.source.name}; deployed by the Platform Instance at ${ctx.self.host}.`, ctx.fetcher);
-  done.push(`Made ${repo.owner}/${repo.name}, private, with the instance's GitHub App on it.`);
-  const merge: Merge = { source: { owner: held.source.owner, name: held.source.name }, ref: held.source.ref, commit: held.source.commit, clone: true, author: who.email };
-  await finish(ctx, record, who, { ...held.app, repo, addedAt: new Date().toISOString() }, merge, done);
-  return { name: held.app.name };
-}
-
-async function finish(ctx: AppContext, record: InstanceRecord, who: Viewer, app: App, merge: Merge | undefined, done: string[], queue = true) {
-  await ctx.apps.put(merge ? { ...app, cloning: { source: merge.source, ref: merge.ref, commit: merge.commit, author: merge.author } } : app);
-  if (app.admins.length) {
+  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
+  if (admins.length) {
     await syncAccess(ctx, record);
-    done.push(`Cloudflare Access lets in ${app.admins.join(", ")} as ${app.name}'s admins.`);
+    done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);
   }
-  if (!queue) {
-    done.push(`Added ${app.name}; it deploys when the clone it shares is made.`);
-    return;
-  }
-  await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, merge?.ref ?? app.repo.defaultBranch, who.email, undefined, merge), ctx.self.host);
-  done.push(`Added ${app.name}, and queued its first ${merge ? "clone and " : ""}deploy.`);
+  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+  done.push(`Added ${name}, and queued its first deploy of ${full}.`);
+  return { name };
 }
 
-// GitHub's events for app repos: a push to the default branch deploys, unless a run already has
-// that commit; a pull request from the same repo gets a preview.
+// GitHub's events for Sources' repos: a push to the default branch deploys every app on it, unless a
+// run already has that commit; a pull request from the same repo gets a preview of each.
 export async function githubEvent(ctx: AppContext, event: string | null, payload: Record<string, any>): Promise<void> {
   const repoId = payload.repository?.id as number | undefined;
   if (!repoId) return;
-  const apps = (await ctx.apps.list()).filter((a) => a.repo.id === repoId);
+  const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);
+  if (!source) return;
+  const apps = (await ctx.apps.list()).filter((a) => a.source === source.name);
   for (const app of apps) {
-    if (event === "push" && payload.ref === `refs/heads/${app.repo.defaultBranch}` && payload.after && !payload.deleted) {
+    if (event === "push" && payload.ref === `refs/heads/${source.repo.defaultBranch}` && payload.after && !payload.deleted) {
       const runs = await ctx.apps.runs(app.name);
-      if (runs.some((r) => r.state !== "failed" && (r.commit === payload.after || (r.merge && r.state !== "done")))) continue;
-      await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, app.repo.defaultBranch, `push by ${payload.pusher?.name ?? "someone"}`, payload.after), ctx.self.host);
+      if (runs.some((r) => r.state !== "failed" && r.commit === payload.after)) continue;
+      await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, `push by ${payload.pusher?.name ?? "someone"}`, payload.after), ctx.self.host);
     }
     if (event === "pull_request") {
       const pr = payload.number as number;
@@ -466,70 +374,5 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
         await ctx.apps.enqueue(newRun(app.name, "cleanup", { kind: "preview", pr }, payload.pull_request?.head?.ref ?? "", `pull request ${pr} closed`), ctx.self.host);
       }
     }
-  }
-}
-
-// The scheduled check: each source's newest version, shown as available until someone updates.
-export async function checkUpdates(ctx: AppContext): Promise<void> {
-  const gh = github(ctx);
-  for (const app of await ctx.apps.list()) {
-    if (!app.source) continue;
-    try {
-      const found = await newest(new Source(app.source.owner, app.source.name, gh, ctx.fetcher));
-      if (found.commit !== app.source.commit && found.commit !== app.available?.commit) await ctx.apps.patch(app.name, { available: found });
-    } catch (error) {
-      console.error(`checking ${app.name} for updates`, error);
-    }
-  }
-  try {
-    const record = await ctx.store.get();
-    if (!record?.repo) return;
-    const found = await newest(new Source(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher));
-    if (found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.put({ ...record, available: found });
-  } catch (error) {
-    console.error("checking the platform for updates", error);
-  }
-}
-
-// The instance's own repo and its updates, which only the super admin sees.
-export async function instanceView(ctx: AppContext, record: InstanceRecord) {
-  const gh = github(ctx);
-  let check: Awaited<ReturnType<typeof checkApp>> | { error: string } | undefined;
-  if (gh) check = await checkApp(gh, ctx.fetcher).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }));
-  return {
-    repo: record.repo ? `${record.repo.owner}/${record.repo.name}` : "",
-    suggested: gh ? `${gh.owner}/${record.script}` : "",
-    install: appInstallUrl({ slug: record.setup!.github!.slug }, record.setup!.github!.ownerId),
-    source: `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`,
-    merged: record.source,
-    available: record.available,
-    github: { check, callback: callbackUrl(ctx.self.host) },
-  };
-}
-
-// Merges the platform's newest version into the instance's repo; Workers Builds deploys the push.
-export async function instanceUpdate(ctx: AppContext, who: Viewer, done: string[]): Promise<void> {
-  const record = (await ctx.store.get())!;
-  if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
-  if (!ctx.builder) throw new SetupError("This instance has no machine to merge on.");
-  const missing = await machineProblem(stored(ctx), record.account, record.script);
-  if (missing?.missing) throw new SetupError(missing.problem);
-  const gh = github(ctx);
-  const from = `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`;
-  const into = `${record.repo.owner}/${record.repo.name}`;
-  const found = record.available ?? (await newest(new Source(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher)));
-  const token = await new Source(record.repo.owner, record.repo.name, gh, ctx.fetcher).writeToken();
-  const machine = ctx.builder(`git-instance-${Date.now().toString(36)}`);
-  const log = { log: undefined } as unknown as Run;
-  try {
-    const input = { source: from, commit: found.commit, target: into, branch: record.repo.branch, token, ...(record.source ? { base: record.source.commit } : {}), author: { name: who.email, email: who.email }, message: `Update from ${from} ${found.ref}` };
-    const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, log, "Merging the platform", "/git/merge", JSON.stringify(input));
-    if (result.conflicts) throw new SetupError(`${from} ${found.ref} changes what ${into} changed too, in ${result.conflicts.join(", ")}; merge it there by hand.`);
-    const latest = (await ctx.store.get())!;
-    const { available: _done, ...rest } = latest;
-    await ctx.store.put({ ...rest, source: found });
-    done.push(result.upToDate ? `${into} already has ${from} ${found.ref}.` : `Merged ${from} ${found.ref} into ${into}; Cloudflare is deploying it, and this page shows the new version in a few minutes.`);
-  } finally {
-    await machine.destroy().catch(() => undefined);
   }
 }

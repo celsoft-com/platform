@@ -3,11 +3,12 @@
 
 import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
-import { checkUpdates, deployEnv, type AppContext } from "./app-routes.ts";
-import type { App, AppStore } from "./apps.ts";
+import { deployEnv, type AppContext } from "./app-routes.ts";
+import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import { cleanup, deploy, type Run } from "./deploy.ts";
 import { handle } from "./routes.ts";
+import { checkUpdates } from "./source-routes.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
 
 export interface Env extends Secrets {
@@ -18,8 +19,18 @@ export interface Env extends Secrets {
   ASSETS: Fetcher;
 }
 
-// The instance's record and its apps, kept where only this Worker reaches them.
-export class InstanceState extends DurableObject {
+// The instance's record, its apps and their Sources, kept where only this Worker reaches them.
+export class InstanceState extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Apps stored before Sources each become an app on a Source made from their repo, once.
+    ctx.blockConcurrencyWhile(async () => {
+      const moved = adoptLegacy([...(await ctx.storage.list<LegacyApp>({ prefix: "app:" })).values()], await this.sources());
+      for (const source of moved.sources) await ctx.storage.put(`source:${source.name}`, source);
+      for (const app of moved.apps) await ctx.storage.put(`app:${app.name}`, app);
+    });
+  }
+
   async read(): Promise<InstanceRecord | undefined> {
     return this.ctx.storage.get<InstanceRecord>("record");
   }
@@ -52,6 +63,31 @@ export class InstanceState extends DurableObject {
 
   async deleteApp(name: string): Promise<void> {
     await this.ctx.storage.delete([`app:${name}`, `secrets:${name}`]);
+  }
+
+  async sources(): Promise<Source[]> {
+    return [...(await this.ctx.storage.list<Source>({ prefix: "source:" })).values()];
+  }
+
+  async source(name: string): Promise<Source | undefined> {
+    return this.ctx.storage.get<Source>(`source:${name}`);
+  }
+
+  async putSource(source: Source): Promise<void> {
+    await this.ctx.storage.put(`source:${source.name}`, source);
+  }
+
+  async patchSource(name: string, patch: Partial<Source>): Promise<Source | undefined> {
+    const source = await this.source(name);
+    if (!source) return undefined;
+    const next = { ...source, ...patch };
+    for (const [key, value] of Object.entries(patch)) if (value === undefined) delete (next as Record<string, unknown>)[key];
+    await this.putSource(next);
+    return next;
+  }
+
+  async deleteSource(name: string): Promise<void> {
+    await this.ctx.storage.delete(`source:${name}`);
   }
 
   async appSecrets(name: string): Promise<Record<string, string>> {
@@ -125,10 +161,12 @@ export class AppRuns extends DurableObject<Env> {
       const record = await state.read();
       const app = await state.app(run.app);
       if (!record || !app) throw new Error(`${run.app} is no longer an app here.`);
+      const source = await state.source(app.source);
+      if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
       const host = (await this.ctx.storage.get<string>("host")) ?? "";
       const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
       patching = app.name;
-      const outcome = run.kind === "deploy" ? await deploy(env, app, run, write, patch) : await cleanup(env, app, run, write);
+      const outcome = run.kind === "deploy" ? await deploy(env, { ...app, repo: source.repo }, run, write, patch) : await cleanup(env, app, run, write);
       Object.assign(patch, outcome.patch);
       Object.assign(run, { state: "done" });
     } catch (error) {
@@ -136,11 +174,7 @@ export class AppRuns extends DurableObject<Env> {
       Object.assign(run, { state: "failed", error: error instanceof Error ? error.message : String(error) });
     }
     // What the run made is kept even when it failed part way, such as the app's Neon project.
-    if (patching && Object.keys(patch).length) {
-      const app = await state.patchApp(patching, patch);
-      // Apps sharing a clone share what was merged into it, and its push deploys each of them.
-      if (app && patch.source) for (const other of await state.apps()) if (other.name !== app.name && other.repo.id === app.repo.id) await state.patchApp(other.name, { source: patch.source, available: undefined });
-    }
+    if (patching && Object.keys(patch).length) await state.patchApp(patching, patch);
     run.finishedAt = new Date().toISOString();
     await write(run);
     if ((await this.list()).some((r) => r.state === "queued")) await this.ctx.storage.setAlarm(Date.now());
@@ -180,6 +214,11 @@ function apps(env: Env): AppStore {
   const stub = stateStub(env);
   const runs = (name: string) => env.RUNS.get(env.RUNS.idFromName(name));
   return {
+    sources: () => stub.sources(),
+    source: (name) => stub.source(name),
+    putSource: (source) => stub.putSource(source),
+    patchSource: (name, patch) => stub.patchSource(name, patch),
+    deleteSource: (name) => stub.deleteSource(name),
     list: () => stub.apps(),
     get: (name) => stub.app(name),
     put: (app) => stub.putApp(app),

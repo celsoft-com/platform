@@ -167,7 +167,7 @@ export function installUrl(app: { slug: string }, repo: Repo): string {
   return `https://github.com/apps/${app.slug}/installations/new/permissions?suggested_target_id=${repo.ownerId}&repository_ids[]=${repo.id}`;
 }
 
-export class Source {
+export class GitHubRepo {
   private auth?: Promise<string | undefined>;
   private read?: Promise<string | undefined>;
 
@@ -292,6 +292,8 @@ export interface AppCheck {
   // Where the owner changes the app's permissions and callback URL, and accepts them.
   settings: string;
   installationUrl?: string;
+  // Whether the owner put the app on all its repos or only selected ones.
+  selection?: "all" | "selected";
 }
 
 export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<AppCheck> {
@@ -304,9 +306,9 @@ export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, no
   const found = await fetcher(`${API}/users/${encodeURIComponent(app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
   if (found.status === 404) return { app: lacks(own.permissions), installation: [], installed: false, settings };
   if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${found.status}).`);
-  const installation = (await found.json()) as { id: number; permissions: Record<string, string> };
+  const installation = (await found.json()) as { id: number; permissions: Record<string, string>; repository_selection: "all" | "selected" };
   const installationUrl = org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/installations/${installation.id}` : `https://github.com/settings/installations/${installation.id}`;
-  return { app: lacks(own.permissions), installation: lacks(installation.permissions), installed: true, settings, installationUrl };
+  return { app: lacks(own.permissions), installation: lacks(installation.permissions), installed: true, settings, installationUrl, selection: installation.repository_selection };
 }
 
 // GitHub's page where the admin lets the instance act as them, once, to make a repo in its owner.

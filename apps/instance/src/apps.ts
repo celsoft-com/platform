@@ -5,6 +5,7 @@ import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from 
 import { z } from "zod";
 import { SetupError } from "./cloudflare.ts";
 import type { Run } from "./deploy.ts";
+import type { Repo } from "./github.ts";
 
 export const CONFIG_FILE = "platform.jsonc";
 
@@ -12,9 +13,26 @@ export const CONFIG_FILE = "platform.jsonc";
 export const APP_NAME = /^(?=.{3,50}$)[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 export const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
+// A Source: a repo the instance's GitHub App manages, cloned from its upstream into
+// <owner>/<upstream>-deployed, or a repo already in the owner, adopted as it is. Apps deploy one.
+export interface Source {
+  // Its repo's name in the GitHub App's owner, such as pages-deployed; the key, never changed.
+  name: string;
+  repo: Repo;
+  // The repo it was cloned from, and its commit last merged in; a repo adopted as it is has none.
+  upstream?: Upstream;
+  // The upstream's newer release, or newer default-branch commit if it makes no releases, not merged yet.
+  available?: { ref: string; commit: string };
+  // The clone still to be made, kept until it is, so Clone again can try it again.
+  cloning?: { ref: string; commit: string; author: string };
+  addedBy: string;
+  addedAt: string;
+}
+
 export interface App {
   name: string;
-  repo: { owner: string; ownerId: number; name: string; id: number; private: boolean; defaultBranch: string };
+  // The name of the Source it deploys.
+  source: string;
   // The folder holding platform.jsonc, "" for the repo's root.
   dir: string;
   address: string;
@@ -22,18 +40,11 @@ export interface App {
   admins: string[];
   // Each command left out is found from the repo; an empty one is skipped.
   build: { install?: string; build?: string; test?: string };
-  // The repo the app was cloned from, and its commit last merged into the app's repo; an app
-  // added from a repo already in the instance's owner has none.
-  source?: Upstream;
   // What the instance made for the app, found again by these on every deploy and on removal.
   resources: { neonProject?: string; region?: string };
   deployed?: { ref: string; commit: string; at: string };
-  // The source's newer release, or newer default-branch commit if it makes no releases, not merged yet.
-  available?: { ref: string; commit: string };
   // Addresses the app had before, whose domains and sending domains its next deploy removes.
   moved?: { address: string; zone: { id: string; name: string } }[];
-  // The clone still to be made, kept until it is, so Deploy can try it again.
-  cloning?: { source: { owner: string; name: string }; ref: string; commit: string; author: string };
   // A Worker outside the instance that serves the address now, which the next production deploy takes it from.
   takeOver?: string;
   // The sending domain its prod sent from at its last deploy; its previews send from it too.
@@ -44,6 +55,9 @@ export interface App {
   addedBy: string;
   addedAt: string;
 }
+
+// An app with its Source's repo, as a deploy needs it.
+export type Placed = App & { repo: Repo };
 
 // The app every other app sends email from, under its own name, and the domain it sends from now:
 // the default app's address once its deploy has made it, until then the domain it sent from before.
@@ -147,8 +161,13 @@ export function zoneFor<Z extends { name: string }>(address: string, zones: Z[])
   return zones.filter((z) => address === z.name || address.endsWith(`.${z.name}`)).sort((a, b) => b.name.length - a.name.length)[0];
 }
 
-// Where apps, their secrets and their runs are kept: the instance's storage, which only this Worker reaches.
+// Where apps, their Sources, secrets and runs are kept: the instance's storage, which only this Worker reaches.
 export interface AppStore {
+  sources(): Promise<Source[]>;
+  source(name: string): Promise<Source | undefined>;
+  putSource(source: Source): Promise<void>;
+  patchSource(name: string, patch: Partial<Source>): Promise<Source | undefined>;
+  deleteSource(name: string): Promise<void>;
   list(): Promise<App[]>;
   get(name: string): Promise<App | undefined>;
   put(app: App): Promise<void>;
@@ -160,7 +179,7 @@ export interface AppStore {
   runs(name: string): Promise<Run[]>;
   // Queues a run; a queued run for the same app and target is replaced, since only the newest matters.
   enqueue(run: Run, host: string): Promise<void>;
-  // Keeps an Add app between the form and GitHub's answer, taken once.
+  // Keeps an Adopt between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;
   // The Hyperdrive connections, buckets and sending domains this instance made, such as "bucket:blog--files", so it
@@ -170,3 +189,36 @@ export interface AppStore {
 }
 
 export const appAdmins = async (apps: AppStore) => [...new Set((await apps.list()).flatMap((a) => a.admins))];
+
+// Apps stored before Sources held their repo, upstream, update and clone still to make themselves.
+export interface LegacyApp extends Omit<App, "source"> {
+  repo: Repo;
+  source?: Upstream | string;
+  available?: Source["available"];
+  cloning?: Source["cloning"] & { source?: { owner: string; name: string } };
+}
+
+// Each app stored the old way becomes an app on a Source made from its repo, shared by apps on the same repo.
+export function adoptLegacy(apps: LegacyApp[], sources: Source[]): { apps: App[]; sources: Source[] } {
+  const made: Source[] = [];
+  const moved: App[] = [];
+  for (const old of apps) {
+    if (typeof old.source === "string") continue;
+    const { repo, source: upstream, available, cloning, ...app } = old;
+    const name = repo.name.toLowerCase();
+    if (![...sources, ...made].some((s) => s.name === name)) {
+      const from = upstream ?? (cloning?.source ? { ...cloning.source, ref: cloning.ref, commit: cloning.commit } : undefined);
+      made.push({
+        name,
+        repo,
+        ...(from ? { upstream: { owner: from.owner, name: from.name, ref: from.ref, commit: from.commit } } : {}),
+        ...(available ? { available } : {}),
+        ...(cloning ? { cloning: { ref: cloning.ref, commit: cloning.commit, author: cloning.author } } : {}),
+        addedBy: old.addedBy,
+        addedAt: old.addedAt,
+      });
+    }
+    moved.push({ ...app, source: name });
+  }
+  return { apps: moved, sources: made };
+}

@@ -4,7 +4,7 @@
 import { appAdmins, type AppStore } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { parse } from "jsonc-parser";
-import { appInstallUrl, convert, installationRepos, manifest, manifestAction, Source, type GitHubApp } from "./github.ts";
+import { appInstallUrl, convert, installationRepos, manifest, manifestAction, GitHubRepo, type GitHubApp } from "./github.ts";
 import { checkToken, EMAIL, policyName, TOKEN_SECRET, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
 
 export const SECRETS = { github: "GITHUB_APP", neon: "NEON_API_KEY", resend: "RESEND_API_KEY" } as const;
@@ -102,7 +102,7 @@ export async function githubInstalled(ctx: Context, installationId: string, done
   const secret = ctx.secrets.GITHUB_APP;
   if (!secret) throw new SetupError("The GitHub App's credentials are still deploying; wait a few seconds, then reload this page.");
   const app = JSON.parse(secret) as GitHubApp;
-  if (record.repo && (await new Source(record.repo.owner, record.repo.name, app, ctx.fetcher).installed())) {
+  if (record.repo && (await new GitHubRepo(record.repo.owner, record.repo.name, app, ctx.fetcher).installed())) {
     done.push(`The app is on this instance's repo, ${record.repo.owner}/${record.repo.name}.`);
     return;
   }

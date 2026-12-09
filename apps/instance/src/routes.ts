@@ -1,13 +1,14 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appRoute, githubEvent, instanceUpdate, instanceView, nominate, senders, type AppContext } from "./app-routes.ts";
+import { appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
+import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { TOKEN_URL } from "./token-links.ts";
 
@@ -97,6 +98,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
     if (record?.state === "claimed" && record.host !== self.host) await store.put({ ...(await store.get())!, host: self.host });
     const route = pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length);
     if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);
+    if (route === "sources" || route.startsWith("sources/")) return sourceRoute(request, route.slice("sources/".length), who, ctx);
     return admin(request, route, who, ctx);
   }
 
@@ -129,14 +131,14 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       configured: { token: !!ctx.secrets.CLOUDFLARE_API_TOKEN, neonKey: !!ctx.secrets.NEON_API_KEY, resendKey: !!ctx.secrets.RESEND_API_KEY },
       tokenUrl: TOKEN_URL,
       permissions: ALL_PERMISSIONS,
-      ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record) } : {}),
+      ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record), sources: await sourceRows(ctx, record) } : {}),
     });
   }
 
   if (route.startsWith("agents/")) return agentsRoute(request, route.slice("agents/".length), who, ctx);
 
   if (who.role !== "super") return json({ error: "Only the super admin can change this instance's setup." }, 403);
-  if (who.agent && !AGENT_SETUP.has(route)) return json({ error: "An agent never changes the instance's credentials or admins; the super admin does that signed in." }, 403);
+  if (who.agent) return json({ error: "An agent never changes the instance's credentials or admins; the super admin does that signed in." }, 403);
 
   if (request.method !== "POST") return json({ error: "Not found." }, 404);
   const input = await body(request);
@@ -155,8 +157,6 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       return attempt((done) => complete.githubCreated(ctx, text(input.code), text(input.state), done));
     case "github/installed":
       return attempt((done) => complete.githubInstalled(ctx, text(input.installation_id), done));
-    case "instance/update":
-      return attempt((done) => instanceUpdate(ctx, who, done));
     case "settings": {
       const changes = (input.changes ?? {}) as Record<string, unknown>;
       switch (input.category) {
@@ -189,9 +189,6 @@ async function machine(ctx: Context, record: InstanceRecord): Promise<{ machine?
     throw error;
   }
 }
-
-// The setup an agent acting for the super admin may do: update the instance.
-const AGENT_SETUP = new Set(["instance/update"]);
 
 // Approving, refusing and revoking agents: people signed in only, never an agent, and never an app admin.
 async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Context): Promise<Response> {

@@ -1,16 +1,37 @@
 // Apps kept in memory, for tests.
 
-import type { App, AppStore } from "./apps.ts";
+import type { App, AppStore, Source } from "./apps.ts";
 import type { Run } from "./deploy.ts";
 
 export class MemoryApps implements AppStore {
   apps = new Map<string, App>();
+  sourceRecords = new Map<string, Source>();
   secretValues = new Map<string, Record<string, string>>();
   queued: Run[] = [];
   history = new Map<string, Run[]>();
   held = new Map<string, unknown>();
   owned = new Set<string>();
 
+  async sources() {
+    return [...this.sourceRecords.values()];
+  }
+  async source(name: string) {
+    return this.sourceRecords.get(name);
+  }
+  async putSource(source: Source) {
+    this.sourceRecords.set(source.name, structuredClone(source));
+  }
+  async patchSource(name: string, patch: Partial<Source>) {
+    const source = this.sourceRecords.get(name);
+    if (!source) return undefined;
+    const next = { ...source, ...patch };
+    for (const [key, value] of Object.entries(patch)) if (value === undefined) delete (next as Record<string, unknown>)[key];
+    this.sourceRecords.set(name, next);
+    return next;
+  }
+  async deleteSource(name: string) {
+    this.sourceRecords.delete(name);
+  }
   async list() {
     return [...this.apps.values()];
   }

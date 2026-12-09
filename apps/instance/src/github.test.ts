@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "vitest";
 import { SetupError } from "./cloudflare.ts";
-import { checkApp, createRepo, Source, type GitHubApp } from "./github.ts";
+import { checkApp, createRepo, GitHubRepo, type GitHubApp } from "./github.ts";
 import { testApp } from "./test-keys.ts";
 
 let app: GitHubApp;
@@ -35,7 +35,7 @@ test("the app check signs every read, and names what the app and its installatio
 
 test("reading a repo when the app is not installed on its owner says so, instead of falling back to an anonymous read", async () => {
   const { fetcher, calls } = signedOnly({});
-  const read = new Source("celsoft-com", "pages", app, fetcher).repo();
+  const read = new GitHubRepo("celsoft-com", "pages", app, fetcher).repo();
   await expect(read).rejects.toThrow(SetupError);
   await expect(read).rejects.toThrow("not installed on ann");
   expect(calls).not.toContain("/repos/celsoft-com/pages");

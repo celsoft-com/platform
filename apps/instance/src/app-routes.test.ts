@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
-import type { App } from "./apps.ts";
+import type { App, Source } from "./apps.ts";
 import type { GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
@@ -110,9 +110,18 @@ const call = async (who: Viewer, route: string, body?: unknown) => {
   return { status: response.status, body: JSON.parse(text) as Record<string, any>, text };
 };
 
+// The Source apps deploy: a clone of celsoft-com/pages in the instance's owner.
+const SOURCE: Source = {
+  name: "pages-deployed",
+  repo: { owner: "acme", ownerId: 2, name: "pages-deployed", id: 7, private: true, defaultBranch: "main" },
+  upstream: { owner: "celsoft-com", name: "pages", ref: "v1", commit: SOURCE_COMMIT },
+  addedBy: "ann@example.com",
+  addedAt: "",
+};
+
 const app = (name: string, over: Partial<App> = {}): App => ({
   name,
-  repo: { owner: "celsoft-com", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" },
+  source: "pages-deployed",
   dir: "",
   address: `${name}.acme.dev`,
   zone: { id: "z1", name: "acme.dev" },
@@ -140,92 +149,45 @@ beforeEach(() => {
   appOn = new Set();
   githubSkipsApp = false;
   ownerInstalled = true;
+  repos.set("acme/pages-deployed", { id: 7, private: true });
+  appOn.add("acme/pages-deployed");
+  apps.sourceRecords.set(SOURCE.name, structuredClone(SOURCE));
 });
 
 describe("adding an app", () => {
-  const add = { repo: "https://github.com/celsoft-com/pages", name: "pages", address: "pages.acme.dev", admins: "bob@example.com" };
+  const add = { source: "pages-deployed", name: "pages", address: "pages.acme.dev", admins: "bob@example.com" };
 
-  test("from a repo outside the instance's owner: GitHub lets the admin make its clone, then its first run clones and deploys", async () => {
-    const started = await call(PLATFORM, "add", add);
-    expect(started.body.error).toBeUndefined();
-    const authorize = new URL(started.body.authorize);
-    expect(authorize.origin + authorize.pathname).toBe("https://github.com/login/oauth/authorize");
-    expect(authorize.searchParams.get("redirect_uri")).toBe("https://platform.acme.workers.dev/admin/github/authorized");
-    expect(apps.apps.size).toBe(0);
-
-    const { body } = await call(PLATFORM, "authorized", { code: "good", state: authorize.searchParams.get("state") });
-    expect(body.error).toBeUndefined();
-    expect(made).toEqual([{ path: "/orgs/acme/repos", body: expect.objectContaining({ name: "pages-deployed", private: true }) }]);
-    expect(apps.apps.get("pages")).toMatchObject({ repo: { owner: "acme", name: "pages-deployed", id: 99 }, address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
-    expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
-    expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "main", commit: SOURCE_COMMIT, clone: true, author: "pat@example.com" } })]);
-  });
-
-  test("a second app from the same source deploys the one clone, with no second repo and no GitHub sign-in", async () => {
-    const state = new URL((await call(PLATFORM, "add", add)).body.authorize).searchParams.get("state");
-    await call(PLATFORM, "authorized", { code: "good", state });
-
-    // While the clone is still being made, the second app waits for its push.
-    const second = await call(PLATFORM, "add", { ...add, name: "family", address: "family.acme.dev", admins: "" });
-    expect(second.body.error).toBeUndefined();
-    expect(second.body.authorize).toBeUndefined();
-    expect(made).toHaveLength(1);
-    expect(apps.apps.get("family")).toMatchObject({ repo: { owner: "acme", name: "pages-deployed", id: 99 } });
-    expect(apps.queued.map((r) => r.app)).toEqual(["pages"]);
-
-    // Once it is made, a third app deploys it at once.
-    const first = apps.apps.get("pages")!;
-    apps.apps.set("pages", { ...first, cloning: undefined, source: { owner: "celsoft-com", name: "pages", ref: "main", commit: SOURCE_COMMIT } });
-    const third = await call(PLATFORM, "add", { ...add, name: "third", address: "third.acme.dev", admins: "" });
-    expect(third.body.done).toContain("Deploys acme/pages-deployed, the clone of celsoft-com/pages that pages also deploys.");
-    expect(apps.apps.get("third")).toMatchObject({ repo: { name: "pages-deployed" }, source: { owner: "celsoft-com", name: "pages" } });
-    expect(apps.queued.map((r) => r.app)).toEqual(["pages", "third"]);
-    expect(made).toHaveLength(1);
-  });
-
-  test("refuses before making any repo while the instance's app is installed nowhere in its owner", async () => {
-    ownerInstalled = false;
-    // A private source the app is on, so reading it needs no installation on acme.
-    repos.set("celsoft-com/pages", { id: 7, private: true });
-    appOn.add("celsoft-com/pages");
+  test("from a Source deploys its repo, with no GitHub step", async () => {
     const { body } = await call(PLATFORM, "add", add);
-    expect(body.error).toContain("not installed on acme");
+    expect(body.error).toBeUndefined();
     expect(body.authorize).toBeUndefined();
     expect(made).toEqual([]);
+    expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
+    expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
+    expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", ref: "main" })]);
+    expect(body.done).toContain("Added pages, and queued its first deploy of acme/pages-deployed.");
   });
 
-  test("refuses, with its name, a private repo of the same name the instance's app cannot see, and makes nothing", async () => {
-    unseen.add("acme/pages-deployed");
-    const started = await call(PLATFORM, "add", add);
-    expect(started.body.error).toBeUndefined();
-    const state = new URL(started.body.authorize).searchParams.get("state");
-    const { body } = await call(PLATFORM, "authorized", { code: "good", state });
-    expect(body.error).toContain("acme/pages-deployed already exists on GitHub");
-    expect(made).toEqual([]);
+  test("refuses with no such Source, or one not cloned yet", async () => {
+    expect((await call(PLATFORM, "add", { ...add, source: "" })).body.error).toContain("Pick the Source");
+    expect((await call(PLATFORM, "add", { ...add, source: "shop-deployed" })).body.error).toContain("There is no Source named shop-deployed");
+    apps.sourceRecords.set("pages-deployed", { ...SOURCE, cloning: { ref: "v1", commit: SOURCE_COMMIT, author: "ann@example.com" } });
+    expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages-deployed is not cloned yet");
+    expect((await call(PLATFORM, "inspect", { source: "pages-deployed" })).body.error).toContain("not cloned yet");
     expect(apps.apps.size).toBe(0);
-    expect(apps.queued).toEqual([]);
   });
 
-  test("GitHub's answer works once, only for the admin who started it", async () => {
-    const state = new URL((await call(PLATFORM, "add", add)).body.authorize).searchParams.get("state");
-    expect((await call(SUPER, "authorized", { code: "good", state })).body.error).toContain("not for an Add app you started");
-    expect((await call(PLATFORM, "authorized", { code: "good", state })).body.error).toContain("not for an Add app you started");
-    expect(made).toEqual([]);
-  });
-
-  test("shows what the app needs and that it will be cloned into the instance's owner", async () => {
-    const { body } = await call(PLATFORM, "inspect", { repo: "celsoft-com/pages" });
-    expect(body).toMatchObject({ name: "pages", clone: true, owner: "acme", zones: ["acme.dev"], needs: ["A Worker", "Secret STRIPE_KEY"] });
+  test("shows what the app needs, named for its upstream", async () => {
+    const { body } = await call(PLATFORM, "inspect", { source: "pages-deployed" });
+    expect(body).toMatchObject({ name: "pages", zones: ["acme.dev"], needs: ["A Worker", "Secret STRIPE_KEY"], repo: { owner: "acme", name: "pages-deployed" } });
     expect(body.warnings).toEqual([expect.stringContaining("sets name")]);
-    // A public source the instance is not on is read as its own installation, never anonymously.
-    expect(readTokens).toContainEqual({ metadata: "read" });
   });
 
-  test("refuses an address outside the account's domains, one another app overlaps, a Worker, Hyperdrive or bucket name already taken, and a repo name already taken", async () => {
+  test("refuses an address outside the account's domains, one another app overlaps, and a Worker, Hyperdrive or bucket name already taken", async () => {
     expect((await call(PLATFORM, "add", { ...add, address: "pages.elsewhere.com" })).body.error).toContain("not in any of this account's domains");
     await apps.put(app("blog", { address: "acme.dev" }));
     expect((await call(PLATFORM, "add", add)).body.error).toContain("overlaps blog");
-    apps = new MemoryApps();
+    apps.apps.delete("blog");
     scripts.push("pages");
     expect((await call(PLATFORM, "add", add)).body.error).toContain("already has a Worker named pages");
     scripts.pop();
@@ -234,9 +196,7 @@ describe("adding an app", () => {
     expect((await call(PLATFORM, "add", add)).body.error).toContain("already has a Hyperdrive connection named pages and a file bucket named pages--previews that this instance did not make");
     await apps.own("hyperdrive:pages", true);
     await apps.own("bucket:pages--previews", true);
-    expect((await call(PLATFORM, "add", add)).body.error ?? "").not.toContain("did not make");
-    repos.set("acme/pages-deployed", { id: 50, private: true });
-    expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages-deployed already exists");
+    expect((await call(PLATFORM, "add", add)).body.error).toBeUndefined();
   });
 
   test("an app admin cannot add apps", async () => {
@@ -245,12 +205,6 @@ describe("adding an app", () => {
 });
 
 describe("updating and moving", () => {
-  test("Update queues merging the source's newer version into the app's repo, then a deploy", async () => {
-    await apps.put(app("pages", { admins: ["bob@example.com"], source: { owner: "celsoft-com", name: "pages", ref: "v1", commit: "1".repeat(40) }, available: { ref: "v2", commit: "2".repeat(40) } }));
-    expect((await call(BOB, "pages/update", {})).body.error).toBeUndefined();
-    expect(apps.queued).toEqual([expect.objectContaining({ kind: "deploy", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "v2", commit: "2".repeat(40), clone: false, author: "bob@example.com" } })]);
-  });
-
   test("a platform admin moves an app to a new address; its next deploy retires the old one; an app admin cannot", async () => {
     await apps.put(app("pages", { admins: ["bob@example.com"] }));
     expect((await call(BOB, "pages/settings", { address: "new.acme.dev" })).body.error).toContain("Only platform admins");
@@ -261,7 +215,7 @@ describe("updating and moving", () => {
 
   test("moving to an address a Worker outside the instance serves asks first, then records the takeover; adding there is refused", async () => {
     domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
-    expect((await call(PLATFORM, "add", { repo: "celsoft-com/pages", name: "sean", address: "sean.acme.dev" })).body.error).toContain("served now by the Worker pages-sean");
+    expect((await call(PLATFORM, "add", { source: "pages-deployed", name: "sean", address: "sean.acme.dev" })).body.error).toContain("served now by the Worker pages-sean");
     await apps.put(app("pages"));
     const asked = await call(PLATFORM, "pages/settings", { address: "sean.acme.dev" });
     expect(asked.body).toMatchObject({ takeOver: "pages-sean", error: expect.stringContaining("takes the address over") });
@@ -271,10 +225,20 @@ describe("updating and moving", () => {
     expect(apps.apps.get("pages")).toMatchObject({ address: "sean.acme.dev", takeOver: "pages-sean" });
   });
 
-  test("Deploy makes a clone that failed again, before deploying", async () => {
-    await apps.put(app("pages", { cloning: { source: { owner: "celsoft-com", name: "pages" }, ref: "v1", commit: "1".repeat(40), author: "ann@example.com" } }));
-    expect((await call(PLATFORM, "pages/deploy", {})).body.error).toBeUndefined();
-    expect(apps.queued).toEqual([expect.objectContaining({ merge: expect.objectContaining({ clone: true, ref: "v1", commit: "1".repeat(40) }) })]);
+  test("Deploy is refused while the app's Source is not cloned yet", async () => {
+    await apps.put(app("pages"));
+    apps.sourceRecords.set("pages-deployed", { ...SOURCE, cloning: { ref: "v1", commit: "1".repeat(40), author: "ann@example.com" } });
+    expect((await call(PLATFORM, "pages/deploy", {})).body.error).toContain("clones it again on Sources");
+    expect(apps.queued).toEqual([]);
+  });
+
+  test("an app shows its Source, its upstream and the update waiting there", async () => {
+    await apps.put(app("pages"));
+    apps.sourceRecords.set("pages-deployed", { ...SOURCE, available: { ref: "v2", commit: "2".repeat(40) } });
+    const { body } = await call(PLATFORM, "pages");
+    expect(body.app).toMatchObject({ source: "pages-deployed", repo: "acme/pages-deployed", upstream: { repo: "celsoft-com/pages", ref: "v1" }, available: { ref: "v2" } });
+    expect((await call(PLATFORM, "")).body.apps[0]).toMatchObject({ available: { ref: "v2" } });
+    expect((await call(PLATFORM, "pages/update", {})).status).toBe(404);
   });
 
   test("never offers to take an address from the instance itself or another app, nor one another app is leaving", async () => {
@@ -371,11 +335,13 @@ describe("GitHub events", () => {
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", commit: "c".repeat(40), by: "push by bob" })]);
   });
 
-  test("the push an Update or a first clone makes is not deployed twice", async () => {
+  test("a push to a Source deploys every app on it, and one already deploying that commit is not queued twice", async () => {
     await apps.put(app("pages"));
-    apps.history.set("pages", [{ id: "r0", app: "pages", kind: "deploy", target: { kind: "prod" }, ref: "main", by: "x", state: "running", done: [], warnings: [], queuedAt: "", merge: { source: { owner: "celsoft-com", name: "pages" }, ref: "v2", commit: "2".repeat(40), clone: false, author: "x" } }]);
+    await apps.put(app("blog", { address: "blog.acme.dev" }));
+    apps.history.set("blog", [{ id: "r0", app: "blog", kind: "deploy", target: { kind: "prod" }, ref: "main", commit: push.after, by: "x", state: "running", done: [], warnings: [], queuedAt: "" }]);
     await githubEvent(ctx(), "push", push);
-    expect(apps.queued).toEqual([]);
+    await githubEvent(ctx(), "push", { ...push, repository: { id: 8 } });
+    expect(apps.queued.map((r) => r.app)).toEqual(["pages"]);
   });
 
   test("a pull request from the same repo gets a preview; one from a fork does not; closing it cleans up", async () => {

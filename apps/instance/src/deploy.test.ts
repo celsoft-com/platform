@@ -1,11 +1,9 @@
-import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { readConfig, type App, type Sender } from "./apps.ts";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { deploy, cleanup, namespaceId, pendingMigrations, remove, type Builder, type DeployEnv, type Run, type Wrangler } from "./deploy.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
-import type { GitHubApp } from "./github.ts";
-import { testApp } from "./test-keys.ts";
 
 const PAGES = JSON.stringify({
   name: "pages",
@@ -234,29 +232,10 @@ class FakeBuilder implements Builder {
 
 let world: World;
 let builder: FakeBuilder;
-let gh: GitHubApp;
 
-beforeAll(async () => {
-  gh = await testApp("acme");
-});
-
-// The machine merges run on: it answers as the real one does, and records what it was handed.
-class FakeGit implements Builder {
-  received: Record<string, any> = {};
-  destroyed = false;
-  answer: Record<string, unknown> = { commit: "c".repeat(40), merged: "2".repeat(40) };
-  async fetch(request: Request): Promise<Response> {
-    if (request.method === "GET") return Response.json({ log: [] });
-    this.received[new URL(request.url).pathname] = JSON.parse(await request.text());
-    return Response.json(this.answer);
-  }
-  async destroy() {
-    this.destroyed = true;
-  }
-}
-
-const APP: App = {
+const APP: Placed = {
   name: "pages",
+  source: "pages",
   repo: { owner: "celsoft-com", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" },
   dir: "",
   address: "pages.acme.dev",
@@ -293,7 +272,7 @@ const binding = (type: string) => world.upload!.metadata.bindings.filter((b: { t
 // What the instance made, as its storage keeps it across runs.
 let owned: Set<string>;
 // The other apps, and the default sender, as the instance keeps them.
-let stored: App[];
+let stored: Placed[];
 let sender: Sender | undefined;
 
 beforeEach(() => {
@@ -571,38 +550,7 @@ test("Durable Object migrations pick up after the Worker's last tag", () => {
   expect(pendingMigrations(all, "c")).toEqual([]);
 });
 
-describe("the app's repo", () => {
-  const CLONE: App = { ...APP, repo: { owner: "acme", ownerId: 2, name: "pages", id: 99, private: true, defaultBranch: "main" } };
-  const SOURCE = { owner: "celsoft-com", name: "pages" };
-  let git: FakeGit;
-  const machines = (id: string) => (id.startsWith("git-") ? git : builder);
-
-  beforeEach(() => {
-    git = new FakeGit();
-  });
-
-  test("the first run clones the source on a machine of its own, whose write token the build machine never sees", async () => {
-    const r = run({ merge: { source: SOURCE, ref: "v1", commit: "1".repeat(40), clone: true, author: "pat@example.com" } });
-    const { patch } = await deploy(env({ github: gh, builder: machines }), CLONE, r, async () => {});
-    const write = world.tokens.find((t) => t.permissions.contents === "write")!;
-    expect(write.permissions).toEqual({ contents: "write", metadata: "read", workflows: "write" });
-    expect(git.received["/git/clone"]).toMatchObject({ source: "celsoft-com/pages", commit: "1".repeat(40), target: "acme/pages", token: write.token, author: { email: "pat@example.com" } });
-    expect(git.destroyed).toBe(true);
-    expect(JSON.stringify(builder.received)).not.toContain(write.token);
-    expect(r.commit).toBe("c".repeat(40));
-    expect(patch.source).toEqual({ ...SOURCE, ref: "v1", commit: "1".repeat(40) });
-    expect(r.done[0]).toBe("Cloned celsoft-com/pages at v1 into acme/pages.");
-  });
-
-  test("an Update merges from the source commit it last took, and stops on files both changed, before anything builds", async () => {
-    git.answer = { conflicts: ["src/worker.ts", "package.json"] };
-    const app = { ...CLONE, source: { ...SOURCE, ref: "v1", commit: "1".repeat(40) } };
-    const r = run({ merge: { source: SOURCE, ref: "v2", commit: "2".repeat(40), clone: false, author: "bob@example.com" } });
-    await expect(deploy(env({ github: gh, builder: machines }), app, r, async () => {})).rejects.toThrow("in src/worker.ts, package.json; merge it there by hand");
-    expect(git.received["/git/merge"]).toMatchObject({ commit: "2".repeat(40), base: "1".repeat(40), branch: "main", message: "Update from celsoft-com/pages v2" });
-    expect(builder.received["/source"]).toBeUndefined();
-  });
-
+describe("moving an app", () => {
   test("a moved app's next deploy retires its old address: domain, sending domain it made, records and key", async () => {
     world.domains.push({ id: "old", hostname: "old.acme.dev", service: "pages", zone_id: "z1" });
     world.records.push({ id: "rold", type: "TXT", name: "resend._domainkey.old.acme.dev", content: "p=old", comment: "managed by @celsoft/platform for pages" });
@@ -625,7 +573,7 @@ describe("the app's repo", () => {
 });
 
 describe("sending email", () => {
-  const BLOG: App = { ...APP, name: "blog", address: "blog.acme.dev" };
+  const BLOG: Placed = { ...APP, name: "blog", address: "blog.acme.dev" };
   const vars = () => Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
   // The default sender, deployed and sending from its own address.
   const pagesSends = async () => {

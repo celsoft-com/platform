@@ -2,10 +2,10 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { readConfig, names, previewAddress, zoneFor, type App, type Sender, type Target, type Features } from "./apps.ts";
+import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, SetupError, type Zone } from "./cloudflare.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
-import { Source, type GitHubApp } from "./github.ts";
+import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
 
@@ -24,20 +24,9 @@ export interface Run {
   // The build's last lines, when the build stopped it.
   log?: string[];
   url?: string;
-  // Brings the source into the app's repo first: its first clone, or an Update.
-  merge?: Merge;
   queuedAt: string;
   startedAt?: string;
   finishedAt?: string;
-}
-
-export interface Merge {
-  source: { owner: string; name: string };
-  ref: string;
-  commit: string;
-  clone: boolean;
-  // Who asked, whose name the merge commit carries.
-  author: string;
 }
 
 // One build machine, started for one run and destroyed after it.
@@ -105,20 +94,14 @@ export interface Outcome {
 }
 
 // What a run made goes into patch as it is made, so the caller keeps it even when a later step fails.
-export async function deploy(env: DeployEnv, app: App, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
+export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
   const say = new Reporter(run, save);
   const { cf, account } = env;
   const target = run.target;
   const n = names(app.name, target);
   const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
 
-  if (run.merge) {
-    const merged = await mergeSource(env, app, run, say);
-    Object.assign(patch, merged.patch);
-    run.commit = merged.commit;
-    run.ref = app.repo.defaultBranch;
-  }
-  const source = new Source(app.repo.owner, app.repo.name, env.github, env.fetcher);
+  const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;
   await say.done(`Deploying ${app.repo.owner}/${app.repo.name} at ${run.ref} (${commit.slice(0, 7)}) to ${hostname}.`);
@@ -274,27 +257,6 @@ export async function machineStep<T>(machine: Builder, run: Run, what: string, p
     throw new SetupError(`${what} stopped: ${result.error ?? response.status}.`);
   }
   return result;
-}
-
-// Brings the source into the app's repo on a machine of its own, never the build's: it holds the
-// one token that writes the repo, and no app code runs there.
-async function mergeSource(env: DeployEnv, app: App, run: Run, say: Reporter): Promise<{ commit: string; patch: Partial<App> }> {
-  const m = run.merge!;
-  const from = `${m.source.owner}/${m.source.name}`;
-  const into = `${app.repo.owner}/${app.repo.name}`;
-  const token = await new Source(app.repo.owner, app.repo.name, env.github, env.fetcher).writeToken();
-  const sourceToken = await new Source(m.source.owner, m.source.name, env.github, env.fetcher).token();
-  const git = env.builder(`git-${run.id}`);
-  try {
-    await started(env, git, say);
-    const input = { source: from, commit: m.commit, target: into, branch: app.repo.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(app.source && !m.clone ? { base: app.source.commit } : {}), author: { name: m.author, email: m.author }, message: `Update from ${from} ${m.ref}` };
-    const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(git, run, "Merging the source", m.clone ? "/git/clone" : "/git/merge", JSON.stringify(input));
-    if (result.conflicts) throw new SetupError(`${from} ${m.ref} changes what ${into} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then deploy.`);
-    await say.done(m.clone ? `Cloned ${from} at ${m.ref} into ${into}.` : result.upToDate ? `${into} already has ${from} ${m.ref}.` : `Merged ${from} ${m.ref} into ${into}.`);
-    return { commit: result.commit, patch: { source: { owner: m.source.owner, name: m.source.name, ref: m.ref, commit: m.commit }, available: undefined, cloning: undefined } };
-  } finally {
-    await git.destroy().catch(() => undefined);
-  }
 }
 
 interface Built {
