@@ -1,6 +1,6 @@
 {
   "name": "@celsoft/platform",
-  "version": "0.59.0",
+  "version": "0.60.0",
   "description": "The framework for apps a Platform Instance deploys to Cloudflare Workers: runtime, tests and local dev",
   "license": "MIT",
   "repository": {
