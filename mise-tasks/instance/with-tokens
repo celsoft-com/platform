@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+#MISE description="Run a command with short-lived API tokens a Platform Instance makes for a migration, revoked when it ends: mise run instance:with-tokens -- [--in <dir>] [--minutes <n>] NAME=<worker>[:<cap>][@<owner from>] ... -- <command> [args]"
+set -euo pipefail
+exec node "$MISE_PROJECT_ROOT/mise-tasks/instance/_with-tokens.mjs" "$@"
