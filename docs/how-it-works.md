@@ -11,7 +11,8 @@ Each org deploys this repo once, as its own Platform Instance; [design.md](desig
 3. **Complete setup:** on the admin page, the instance's own GitHub App, installed on the instance's repo, then Neon and Resend keys in Settings.
 4. **Adopt Sources:** in Sources, the super admin names an upstream repo, and the instance clones it into a new repo in the org, a Source its GitHub App manages; Update there merges the upstream's newer versions in, and every app on the Source deploys from the push.
 5. **Add apps:** in Apps, a platform admin picks a Source, the app's address and admins; the instance reads `platform.jsonc`, provisions the app's database, files and email in its own namespace, builds the repo in a throwaway Container that holds none of the instance's credentials, and deploys the Worker with only the app's own bindings. Pushes to the Source deploy it again, and its pull requests get previews.
-6. **The rest of this page:** what an app writes and what the framework, `@celsoft/platform`, gives it; the framework holds no deploy of its own.
+6. **Migrating a site in:** an agent runs a migration under `mise run instance:with-tokens`, which asks the instance for short-lived tokens it makes in each site's own database, the new site's owner brought over from the old site first, and revokes them when the command ends; nobody makes or pastes a token.
+7. **The rest of this page:** what an app writes and what the framework, `@celsoft/platform`, gives it; the framework holds no deploy of its own.
 
 ## At a glance
 
