@@ -69,6 +69,16 @@ export class Neon {
     return (await this.call<{ endpoints: { id: string; host: string; branch_id: string }[] }>("list a Neon project's endpoints", "GET", `/projects/${project}/endpoints`)).endpoints;
   }
 
+  // The project and branch a database host, such as a Hyperdrive connection's, belongs to, among those the key reaches.
+  async byHost(host: string): Promise<{ project: { id: string; name: string }; branch: string } | undefined> {
+    const endpoint = host.split(".")[0]!.replace(/-pooler$/, "");
+    for (const project of await this.projects()) {
+      const found = (await this.endpoints(project.id)).find((e) => e.id === endpoint);
+      if (found) return { project, branch: found.branch_id };
+    }
+    return undefined;
+  }
+
   deleteProject(id: string) {
     return this.call<unknown>("delete the app's Neon project", "DELETE", `/projects/${id}`);
   }

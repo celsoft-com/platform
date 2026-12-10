@@ -71,11 +71,8 @@ async function locate(env: MigrationEnv, worker: string, who: Viewer): Promise<S
   const hyperdrive = (await env.cf.hyperdriveList(env.account)).find((h) => h.id === binding.id);
   if (!hyperdrive) throw new SetupError(`${worker}'s Hyperdrive connection ${binding.id} is gone.`);
   const { host, database, user } = hyperdrive.origin;
-  const endpoint = host.split(".")[0]!.replace(/-pooler$/, "");
-  for (const project of await env.neon.projects()) {
-    const found = (await env.neon.endpoints(project.id)).find((e) => e.id === endpoint);
-    if (found) return { worker, uri: await env.neon.connectionUri(project.id, found.branch_id, { database, role: user }) };
-  }
+  const found = await env.neon.byHost(host);
+  if (found) return { worker, uri: await env.neon.connectionUri(found.project.id, found.branch, { database, role: user }) };
   throw new SetupError(`The instance's Neon key reaches no project holding ${worker}'s database (${host}); it was made with another Neon key, so the instance cannot reach it.`);
 }
 

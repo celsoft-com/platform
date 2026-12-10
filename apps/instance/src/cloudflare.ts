@@ -94,7 +94,9 @@ export interface Zone {
 
 export interface AccessApp {
   id: string;
+  name?: string;
   domain: string;
+  self_hosted_domains?: string[];
   aud: string;
 }
 
@@ -222,6 +224,10 @@ export class Cloudflare {
       : this.call<AccessApp>(PERMISSIONS.apps, "POST", `/accounts/${account}/access/apps`, body);
   }
 
+  deleteApp(account: string, id: string) {
+    return this.call<unknown>(PERMISSIONS.apps, "DELETE", `/accounts/${account}/access/apps/${id}`);
+  }
+
   hyperdrives(account: string) {
     return this.call<unknown[]>(APP_PERMISSIONS.hyperdrive, "GET", `/accounts/${account}/hyperdrive/configs`);
   }
@@ -253,7 +259,7 @@ export class Cloudflare {
   }
 
   scriptBindings(account: string, name: string) {
-    return this.call<{ bindings: { type: string; name: string; id?: string }[] }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
+    return this.call<{ bindings: { type: string; name: string; id?: string; bucket_name?: string }[] }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
   }
 
   uploadScript(account: string, name: string, form: FormData) {
@@ -278,6 +284,10 @@ export class Cloudflare {
 
   domains(account: string, hostname: string) {
     return this.call<{ id: string; hostname: string; service: string; zone_id: string }[]>(APP_PERMISSIONS.routes, "GET", `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`);
+  }
+
+  domainsOf(account: string, service: string) {
+    return this.call<{ id: string; hostname: string; service: string; zone_id: string }[]>(APP_PERMISSIONS.routes, "GET", `/accounts/${account}/workers/domains?service=${encodeURIComponent(service)}`);
   }
 
   attachDomain(account: string, hostname: string, service: string, zone: string) {

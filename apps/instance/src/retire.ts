@@ -1,0 +1,171 @@
+// Retiring an old site: once an app of the instance took its address over, the super admin deletes the
+// Worker outside the instance and what only it used, listing first what would go. docs/design.md
+// section 16, Retiring an old site, is the design.
+
+import type { App, AppStore } from "./apps.ts";
+import { CloudflareFailure, SetupError, type Cloudflare } from "./cloudflare.ts";
+import type { Neon } from "./neon.ts";
+import type { Resend } from "./resend.ts";
+import type { Viewer } from "./setup.ts";
+
+export interface RetireEnv {
+  cf: Cloudflare;
+  neon?: Neon;
+  resend?: Resend;
+  account: string;
+  // The instance's own Worker and address, never retired.
+  script: string;
+  host: string;
+  apps: AppStore;
+  now: () => Date;
+}
+
+interface Step {
+  would: string;
+  run: () => Promise<string>;
+}
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The takeover that names the Worker: kept after a move, or still pending when the move's deploy
+// served the address but stopped before it finished.
+function took(app: App, worker: string): { worker: string; address: string; retired?: string } | undefined {
+  return app.tookOver?.find((t) => t.worker === worker) ?? (app.takeOver === worker ? { worker, address: app.address } : undefined);
+}
+
+export async function retire(env: RetireEnv, who: Viewer, body: Record<string, unknown>, done: string[]) {
+  if (who.role !== "super") throw new SetupError("Only the super admin retires a Worker outside the instance.");
+  const worker = text(body.worker);
+  if (!worker) throw new SetupError("Name the Worker to retire.");
+  const dryRun = body.dryRun !== false;
+  const { cf, account } = env;
+  const apps = await env.apps.list();
+  const own = apps.find((a) => worker === a.name || worker.startsWith(`${a.name}--`));
+  if (worker === env.script || own) throw new SetupError(`${worker} is ${own ? `a Worker of the app ${own.name}` : "this instance's own Worker"}, never retired here.`);
+  const taker = apps.find((a) => took(a, worker));
+  if (!taker) throw new SetupError(`No app of this instance took an address over from ${worker}, so the instance will not retire it.`);
+  const from = took(taker, worker)!;
+
+  const scripts = await cf.scriptList(account);
+  if (!scripts.some((s) => s.id === worker)) {
+    done.push(`The account has no Worker named ${worker}; nothing is left to retire.`);
+    return { worker, app: taker.name, address: from.address, dryRun, delete: [], keep: [] };
+  }
+  const serving = await cf.domainsOf(account, worker);
+  if (serving.length) throw new SetupError(`${worker} still serves ${serving.map((d) => d.hostname).join(", ")}; the instance retires only a Worker that serves no address.`);
+  if (!(await cf.domains(account, from.address)).some((d) => d.hostname === from.address && d.service === taker.name)) {
+    throw new SetupError(`${taker.name} does not serve ${from.address} yet; deploy it, then retire ${worker}.`);
+  }
+  done.push(`${taker.name} took ${from.address} over from ${worker}, which serves no address now.`);
+
+  // What every other Worker in the account binds, the instance's and its apps' among them.
+  const others = new Map<string, string>();
+  for (const s of scripts) {
+    if (s.id === worker) continue;
+    for (const b of (await cf.scriptBindings(account, s.id)).bindings) {
+      if (b.type === "hyperdrive" && b.id) others.set(`hyperdrive:${b.id}`, s.id);
+      if (b.type === "r2_bucket" && b.bucket_name) others.set(`bucket:${b.bucket_name}`, s.id);
+    }
+  }
+  const projects = new Map(apps.flatMap((a) => (a.resources.neonProject ? [[a.resources.neonProject, a.name] as const] : [])));
+  const steps: Step[] = [];
+  const kept: string[] = [];
+  const keep = (line: string) => {
+    kept.push(line);
+    done.push(`Keeps ${line}.`);
+  };
+
+  const workersDev = new RegExp(`^${escape(worker)}\\.[a-z0-9-]+\\.workers\\.dev$`);
+  const sitesHost = (host: string) => host === from.address || new RegExp(`^pr-\\d+\\.${escape(from.address)}$`).test(host);
+  for (const a of await cf.apps(account)) {
+    const hosts = [a.domain, ...(a.self_hosted_domains ?? [])].map((d) => d.split("/")[0]!.toLowerCase());
+    if (!hosts.some((h) => workersDev.test(h) || sitesHost(h))) continue;
+    if (hosts.includes(env.host)) {
+      keep(`the Access app ${a.domain}, which guards this instance`);
+      continue;
+    }
+    steps.push({ would: `delete the Access app ${a.name ?? a.domain} (${a.domain})`, run: async () => (await cf.deleteApp(account, a.id), `Deleted the Access app ${a.domain}.`) });
+  }
+
+  // The old framework named a site's sending keys after its address alone; the instance's say which domain they send from.
+  if (env.resend) {
+    const resend = env.resend;
+    for (const k of await resend.keys()) {
+      const host = /^platform (\S+)$/.exec(k.name)?.[1];
+      if (host && sitesHost(host)) steps.push({ would: `delete the Resend sending key "${k.name}"`, run: async () => (await resend.deleteKey(k.id), `Deleted the Resend sending key "${k.name}".`) });
+    }
+  } else keep(`any Resend sending key of ${worker}: this instance has no Resend key`);
+
+  const bindings = (await cf.scriptBindings(account, worker)).bindings;
+  const hyperdrives = await cf.hyperdriveList(account);
+  const otherHosts = hyperdrives.filter((h) => others.has(`hyperdrive:${h.id}`)).map((h) => h.origin.host.split(".")[0]!.replace(/-pooler$/, ""));
+  const later: Step[] = [];
+  const seen = new Set<string>();
+  for (const b of bindings.filter((b) => b.type === "hyperdrive" && b.id)) {
+    const hyperdrive = hyperdrives.find((h) => h.id === b.id);
+    if (!hyperdrive) continue;
+    const user = others.get(`hyperdrive:${hyperdrive.id}`);
+    if (user) keep(`the Hyperdrive connection ${hyperdrive.name}, which the Worker ${user} uses`);
+    else if (await env.apps.owns(`hyperdrive:${hyperdrive.name}`)) keep(`the Hyperdrive connection ${hyperdrive.name}, which this instance made for an app`);
+    else later.push({ would: `delete the Hyperdrive connection ${hyperdrive.name}`, run: async () => (await cf.deleteHyperdrive(account, hyperdrive.id), `Deleted the Hyperdrive connection ${hyperdrive.name}.`) });
+
+    if (!env.neon) {
+      keep(`the database at ${hyperdrive.origin.host}: this instance has no Neon key`);
+      continue;
+    }
+    const neon = env.neon;
+    const found = await neon.byHost(hyperdrive.origin.host);
+    if (!found) {
+      keep(`the database at ${hyperdrive.origin.host}: the instance's Neon key reaches no project holding it; delete it in Neon yourself`);
+      continue;
+    }
+    const { project } = found;
+    if (seen.has(project.id)) continue;
+    seen.add(project.id);
+    const app = projects.get(project.id);
+    const shared = otherHosts.length ? (await neon.endpoints(project.id)).some((e) => otherHosts.includes(e.id)) : false;
+    if (app) keep(`the Neon project ${project.name} (${project.id}), which holds the app ${app}'s data`);
+    else if (shared) keep(`the Neon project ${project.name} (${project.id}), which another Worker's Hyperdrive connection reaches`);
+    else steps.push({ would: `delete the Neon project ${project.name} (${project.id}) and every branch and backup in it`, run: async () => (await neon.deleteProject(project.id), `Deleted the Neon project ${project.name} (${project.id}).`) });
+  }
+
+  for (const b of bindings.filter((b) => b.type === "r2_bucket" && b.bucket_name)) {
+    const bucket = b.bucket_name!;
+    const user = others.get(`bucket:${bucket}`);
+    if (user) keep(`the file bucket ${bucket}, which the Worker ${user} uses`);
+    else if (await env.apps.owns(`bucket:${bucket}`)) keep(`the file bucket ${bucket}, which this instance made for an app`);
+    else
+      steps.push({
+        would: `delete the file bucket ${bucket} and the files in it`,
+        run: async () => {
+          try {
+            await cf.deleteBucket(account, bucket);
+            return `Deleted the file bucket ${bucket}.`;
+          } catch (error) {
+            if (!(error instanceof CloudflareFailure)) throw error;
+            await cf.expireBucket(account, bucket, 1);
+            return `The file bucket ${bucket} still holds files; they now expire within a day, then delete the empty bucket in Cloudflare, R2.`;
+          }
+        },
+      });
+  }
+
+  // The Worker goes last, so a retire cut short finds what is left through its bindings when run again.
+  steps.push(...later, { would: `delete the Worker ${worker}, and with it its workers.dev address`, run: async () => (await cf.deleteScript(account, worker), `Deleted the Worker ${worker}.`) });
+
+  const plan = steps.map((s) => s.would);
+  if (dryRun) {
+    for (const would of plan) done.push(`Would ${would}.`);
+    done.push(`Nothing was deleted; post again with "dryRun": false to retire ${worker}.`);
+    return { worker, app: taker.name, address: from.address, dryRun, delete: plan, keep: kept };
+  }
+  for (const step of steps) done.push(await step.run());
+  const retired = env.now().toISOString();
+  await env.apps.patch(taker.name, {
+    tookOver: [...(taker.tookOver ?? []).filter((t) => t.worker !== worker), { worker, address: from.address, retired }],
+    ...(taker.takeOver === worker ? { takeOver: undefined } : {}),
+  });
+  done.push(`Retired ${worker}.`);
+  return { worker, app: taker.name, address: from.address, dryRun, delete: plan, keep: kept };
+}

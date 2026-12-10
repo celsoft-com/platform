@@ -47,6 +47,9 @@ export interface App {
   moved?: { address: string; zone: { id: string; name: string } }[];
   // A Worker outside the instance that serves the address now, which the next production deploy takes it from.
   takeOver?: string;
+  // Workers outside the instance it took an address from, kept after the move so retiring one can
+  // check it; retired once the instance deleted that Worker and what it used.
+  tookOver?: { worker: string; address: string; retired?: string }[];
   // The sending domain its prod sent from at its last deploy; its previews send from it too.
   sending?: string;
   // Sends from a sending domain at its own address instead of the default sender's.

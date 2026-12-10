@@ -10,6 +10,8 @@ import { machineProblem } from "./machine.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
+import { Resend } from "./resend.ts";
+import { retire, type RetireEnv } from "./retire.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { TOKEN_URL } from "./token-links.ts";
@@ -109,6 +111,10 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
         return route === "migration-tokens" ? vend(env, who, agent ? key : undefined, input, done) : revokeMigrationToken(env, who, input, done);
       });
     }
+    if (route === "retire" && post) {
+      const input = await body(request);
+      return attempt(async (done) => retire(retireEnv(ctx, await complete.claimed(ctx)), who, input, done));
+    }
     return admin(request, route, who, ctx);
   }
 
@@ -190,6 +196,21 @@ function migrationEnv(ctx: Context, record: InstanceRecord): MigrationEnv {
   if (!ctx.secrets.CLOUDFLARE_API_TOKEN) throw new SetupError("This instance has no Cloudflare token; the super admin adds it in Settings.");
   if (!ctx.secrets.NEON_API_KEY) throw new SetupError("This instance has no Neon key; the super admin adds one in Settings, Database.");
   return { cf: new Cloudflare(ctx.secrets.CLOUDFLARE_API_TOKEN, ctx.fetcher, true), neon: new Neon(ctx.secrets.NEON_API_KEY, ctx.fetcher), account: record.account, apps: ctx.apps, fetcher: ctx.fetcher, now: Date.now };
+}
+
+function retireEnv(ctx: Context, record: InstanceRecord): RetireEnv {
+  if (!ctx.secrets.CLOUDFLARE_API_TOKEN) throw new SetupError("This instance has no Cloudflare token; the super admin adds it in Settings.");
+  const { NEON_API_KEY, RESEND_API_KEY } = ctx.secrets;
+  return {
+    cf: new Cloudflare(ctx.secrets.CLOUDFLARE_API_TOKEN, ctx.fetcher, true),
+    ...(NEON_API_KEY ? { neon: new Neon(NEON_API_KEY, ctx.fetcher) } : {}),
+    ...(RESEND_API_KEY ? { resend: new Resend(RESEND_API_KEY, ctx.fetcher) } : {}),
+    account: record.account,
+    script: record.script,
+    host: ctx.self.host,
+    apps: ctx.apps,
+    now: () => new Date(),
+  };
 }
 
 // Checked on every visit, so the first page after a deploy names a missing build machine before any app is added.

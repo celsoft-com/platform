@@ -389,6 +389,7 @@ describe("refusals", () => {
     const { patch } = await deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {});
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
     expect("takeOver" in patch && patch.takeOver === undefined).toBe(true);
+    expect(patch.tookOver).toEqual([{ worker: "blog", address: "pages.acme.dev" }]);
     const moves = world.calls.filter((c) => c.url.pathname.includes("/workers/domains") && c.method !== "GET").map((c) => c.method);
     expect(moves).toEqual(["PUT", "DELETE"]);
   });

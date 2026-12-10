@@ -312,6 +312,7 @@ async function serve({ env, app, run, say, carry, patch, source, n, hostname }: 
   run.url = `https://${hostname}`;
   await source.status(run.commit!, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
   if (target.kind === "prod") {
+    if (app.takeOver) patch.tookOver = [...(app.tookOver ?? []).filter((t) => t.worker !== app.takeOver), { worker: app.takeOver, address: hostname }];
     patch.deployed = { ref: run.ref, commit: run.commit!, at: env.now().toISOString() };
     const sending = carry.email?.sending;
     if (sending !== app.sending) patch.sending = sending;

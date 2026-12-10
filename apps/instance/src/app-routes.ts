@@ -263,6 +263,8 @@ function summary(app: App, sources: Source[]) {
     dir: app.dir,
     ...(source?.upstream ? { upstream: { repo: `${source.upstream.owner}/${source.upstream.name}`, ref: source.upstream.ref, commit: source.upstream.commit } } : {}),
     deployed: app.deployed,
+    ...(app.takeOver ? { takeOver: app.takeOver } : {}),
+    ...(app.tookOver ? { tookOver: app.tookOver } : {}),
     available: source?.available,
     previews: app.previews,
   };
