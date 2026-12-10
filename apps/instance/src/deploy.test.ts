@@ -213,6 +213,10 @@ class FakeBuilder implements Builder {
   failAt?: string;
   // A step whose answer never comes, as when the alarm asking for it is cut off.
   hangAt?: string;
+  // Steps the machine is shut down during, as by a deploy of the instance, each once.
+  shutDownAt: string[] = [];
+  // Whether Cloudflare, not the machine, answers when it is shut down.
+  gone = false;
   upToDate = true;
   wrangler: Wrangler = WRANGLER;
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
@@ -223,6 +227,12 @@ class FakeBuilder implements Builder {
     this.received[path] = body;
     this.asked.push(path);
     if (path === this.hangAt) return new Promise<Response>(() => {});
+    const shutDown = this.shutDownAt.indexOf(path);
+    if (shutDown >= 0) {
+      this.shutDownAt.splice(shutDown, 1);
+      if (this.gone) throw new Error("Container suddenly disconnected");
+      return Response.json({ error: "the machine is shutting down: `npm ci` was stopped by SIGTERM", stopped: true, log: ["$ npm ci", "npm error signal SIGTERM"] }, { status: 503 });
+    }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
     if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
@@ -536,6 +546,47 @@ describe("steps across alarms", () => {
     await expect(runStep(env(), APP, r, async () => {}, { step: 2, tries: STEP_TRIES + 1, carry: {}, patch: {} })).rejects.toThrow(`The build was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
     expect(builder.asked).toEqual([]);
     expect(builder.destroyed).toBe(true);
+  });
+
+  test("a build whose machine is shut down, as a deploy of the instance does, starts over on a new machine and finishes", async () => {
+    builder.shutDownAt = ["/build"];
+    const r = run();
+    const { steps } = await alarms(APP, r);
+    expect(steps).toEqual([0, 1, 2, 1, 2, 3, 4, 5]);
+    expect(builder.asked.filter((p) => p === "/source")).toHaveLength(2);
+    expect(r.done).toContain("The build: the build machine was shut down (the machine is shutting down: `npm ci` was stopped by SIGTERM), as when Cloudflare replaces it with a new version; starting a new one and building again.");
+    expect(r.log).toBeUndefined();
+    expect(r.url).toBe("https://pages.acme.dev");
+    expect(world.calls.filter((c) => c.url.pathname === "/api/v2/projects" && c.method === "POST")).toHaveLength(1);
+  });
+
+  test("a machine gone after the build, its steps answered by Cloudflare, is started again and built again", async () => {
+    builder.gone = true;
+    builder.shutDownAt = ["/migrate"];
+    const r = run();
+    const { steps } = await alarms(APP, r);
+    expect(steps).toEqual([0, 1, 2, 3, 1, 2, 3, 4, 5]);
+    expect(builder.asked.filter((p) => p === "/build")).toHaveLength(2);
+    expect(r.url).toBe("https://pages.acme.dev");
+  });
+
+  test(`a machine shut down ${STEP_TRIES + 1} times stops the run, saying so`, async () => {
+    builder.shutDownAt = Array(STEP_TRIES + 1).fill("/build");
+    const r = run();
+    await expect(alarms(APP, r)).rejects.toThrow(`The build machine was shut down ${STEP_TRIES} times, the last during this step`);
+    expect(builder.asked.filter((p) => p === "/source")).toHaveLength(STEP_TRIES + 1);
+  });
+
+  test("two apps deploying at once, their machines both shut down mid-build, each build on a machine of their own and finish", async () => {
+    const machines = new Map<string, FakeBuilder>();
+    const machine = (id: string) => machines.get(id) ?? machines.set(id, Object.assign(new FakeBuilder(), { shutDownAt: ["/build"] })).get(id)!;
+    const BLOG: Placed = { ...APP, name: "blog", address: "blog.acme.dev" };
+    const one = run({ id: "r1" });
+    const two = run({ id: "r2", app: "blog" });
+    await Promise.all([deploy(env({ builder: machine }), APP, one, async () => {}), deploy(env({ builder: machine }), BLOG, two, async () => {})]);
+    expect([one.url, two.url]).toEqual(["https://pages.acme.dev", "https://blog.acme.dev"]);
+    expect([...machines.keys()]).toEqual(["r1", "r2"]);
+    for (const m of machines.values()) expect(m.asked.filter((p) => p === "/build")).toHaveLength(2);
   });
 
   test("a step before the machine fails without touching one", async () => {

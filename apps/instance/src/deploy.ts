@@ -115,6 +115,8 @@ export interface Carry {
 export interface Progress {
   step: number;
   tries: number;
+  // How many times the run started over on a new machine after its machine was shut down.
+  restarts?: number;
   carry: Carry;
   patch: Partial<App>;
 }
@@ -159,7 +161,19 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
   try {
     if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
     if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
-    await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
+    try {
+      await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
+    } catch (error) {
+      if (!(error instanceof MachineStopped)) throw error;
+      const restarts = (progress.restarts ?? 0) + 1;
+      if (restarts > STEP_TRIES) throw new SetupError(`The build machine was shut down ${STEP_TRIES} times, the last during this step (${error.message}); deploy again.`);
+      await env.builder(run.id).destroy().catch(() => undefined);
+      progress.restarts = restarts;
+      await say.done(`${step.what}: the build machine was shut down (${error.message}), as when Cloudflare replaces it with a new version; starting a new one and building again.`);
+      // The caller goes on to the step after this one: starting the machine.
+      progress.step = MACHINE_STEP - 1;
+      return true;
+    }
     return progress.step < LAST_STEP;
   } catch (error) {
     if (run.commit) await source.status(run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
@@ -336,12 +350,19 @@ async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise
   }
 }
 
+// The machine a step ran on was shut down, or is gone, so the run starts over on a new one.
+export class MachineStopped extends SetupError {}
+
 // One step on a machine; what it logged before failing goes on the run.
 export async function machineStep<T>(machine: Builder, run: Run, what: string, path: string, body?: BodyInit): Promise<T> {
   // A streamed body must say it is sent before the answer starts.
   const init = { method: "POST", ...(body === undefined ? {} : { body }), ...(body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit;
-  const response = await machine.fetch(new Request(`http://builder${path}`, init));
-  const result = (await response.json().catch(() => ({ error: `the machine answered ${response.status}` }))) as T & { error?: string; log?: string[] };
+  const response = await machine.fetch(new Request(`http://builder${path}`, init)).catch((error: unknown) => {
+    throw new MachineStopped(`the machine stopped answering: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  // Cloudflare, not the machine's server, answers for a machine that is gone, never in JSON.
+  const result = (await response.json().catch(() => ({ error: `the machine answered ${response.status}`, stopped: response.status >= 500 }))) as T & { error?: string; log?: string[]; stopped?: boolean };
+  if (result.stopped) throw new MachineStopped(result.error ?? "the machine is shutting down");
   if (!response.ok || result.error) {
     run.log = result.log;
     throw new SetupError(`${what} stopped: ${result.error ?? response.status}.`);

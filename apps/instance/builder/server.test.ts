@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +30,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  machine.kill();
+  machine.kill("SIGKILL");
   await rm(work, { recursive: true, force: true });
 });
 
@@ -56,5 +56,31 @@ test("a build step asked for again while it runs, as after its alarm was cut off
 test("another step asked for while one runs waits its turn instead of being refused", async () => {
   const [build, migrate] = await Promise.all([post("/build", BUILD), post("/migrate", { uri: "postgres://x" })]);
   expect(build.status).toBe(400);
-  expect(migrate).toEqual({ status: 400, body: expect.objectContaining({ error: "build first" }) });
+  // A machine with no build is not the one that built, as after Cloudflare replaced it.
+  expect(migrate).toEqual({ status: 503, body: expect.objectContaining({ error: "this machine holds no build", stopped: true }) });
+});
+
+test("a build runs its command to the end however long it takes, answering only then", async () => {
+  const { status, body } = await post("/build", { config: "{}", install: "sleep 2 && echo installed" });
+  expect(status).toBe(400);
+  expect(body.error).toContain("does not install @celsoft/platform");
+  expect((body as { log: string[] }).log).toContain("installed");
+});
+
+test("a machine Cloudflare shuts down, as a deploy of the instance does, answers that it stopped rather than that the build failed", async () => {
+  const pidFile = join(work, "install.pid");
+  const build = post("/build", { config: "{}", install: `echo $$ > ${pidFile} && exec sleep 30` });
+  let pid = "";
+  while (!pid) pid = await readFile(pidFile, "utf8").catch(() => "");
+  // Cloudflare signals every process in the machine; the server stays up to answer.
+  machine.kill("SIGTERM");
+  process.kill(Number(pid), "SIGTERM");
+  expect(await build).toEqual({ status: 503, body: expect.objectContaining({ stopped: true, error: expect.stringContaining("shutting down") }) });
+  expect(await post("/build", BUILD)).toMatchObject({ status: 503, body: { stopped: true } });
+});
+
+test("a command killed by its signal says so rather than failing with code null", async () => {
+  const { status, body } = await post("/build", { config: "{}", install: "kill -KILL $$" });
+  expect(status).toBe(400);
+  expect(body.error).toBe("`kill -KILL $$` was killed by SIGKILL, as when the machine runs out of memory");
 });

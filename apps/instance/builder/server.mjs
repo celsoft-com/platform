@@ -29,9 +29,21 @@ function note(line) {
 }
 
 class Failed extends Error {}
+// This machine cannot go on, so the instance starts the run over on a new one.
+class Stopped extends Failed {}
+
+// Cloudflare sends SIGTERM to a machine it is replacing, as a deploy of the instance does, killing
+// whatever the build runs; from then on every step answers that the machine is shutting down.
+let stopping = false;
+process.on("SIGTERM", () => {
+  stopping = true;
+  note("the machine is shutting down (SIGTERM)");
+});
 
 function sh(command, cwd, env = {}) {
-  return capture(command, cwd, env).then(({ code }) => {
+  return capture(command, cwd, env).then(({ code, signal }) => {
+    if (signal === "SIGTERM") throw new Stopped(`\`${command}\` was stopped by SIGTERM`);
+    if (signal) throw new Failed(`\`${command}\` was killed by ${signal}${signal === "SIGKILL" ? ", as when the machine runs out of memory" : ""}`);
     if (code !== 0) throw new Failed(`\`${command}\` failed with code ${code}`);
   });
 }
@@ -49,7 +61,7 @@ function capture(command, cwd, env = {}) {
     });
     child.stderr.on("data", note);
     child.on("error", reject);
-    child.on("exit", (code) => resolve({ code, stdout: stdout.trim() }));
+    child.on("exit", (code, signal) => resolve({ code, signal, stdout: stdout.trim() }));
   });
 }
 
@@ -343,8 +355,9 @@ async function merge(input) {
   return { commit, merged: source };
 }
 
+// A machine asked for a step after the build that holds no build is not the one that built.
 function need() {
-  if (!app) throw new Failed("build first");
+  if (!app) throw new Stopped("this machine holds no build");
   return app;
 }
 
@@ -373,11 +386,14 @@ let answers = new Map();
 let queue = Promise.resolve();
 
 function turn(work) {
+  const stopped = (message) => [503, { error: message, stopped: true, log: log.slice(-TAIL) }];
   const answer = queue.then(work).then(
-    (value) => [200, value],
+    (value) => (stopping ? stopped("the machine is shutting down") : [200, value]),
     (error) => {
       const message = error instanceof Error ? error.message : String(error);
       note(error instanceof Failed ? message : (error?.stack ?? message));
+      if (stopping) return stopped(`the machine is shutting down: ${message}`);
+      if (error instanceof Stopped) return stopped(message);
       return [400, { error: message, log: log.slice(-TAIL) }];
     },
   );
