@@ -1,23 +1,25 @@
+# Publishes @celsoft/platform from main once the platform's own tests pass; nothing deploys here.
 name: release
 
 on:
-  workflow_run:
-    workflows: [platform]
-    types: [completed]
+  push:
     branches: [main]
 
 permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
       - uses: jdx/mise-action@v3
       - run: mise run install
       - run: mise run test

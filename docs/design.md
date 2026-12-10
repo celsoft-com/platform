@@ -413,7 +413,7 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
 
 ## 15. Testing
 
-1. **Dogfood**: the platform repo is itself a project, deploying a demo app with the platform as far as it can.
+1. **Dogfood**: the platform repo holds a demo app built with the platform as far as it can be.
     1. **Demo app**: a real, usable app (proposed: shared notes) living in the repo with its own `platform.jsonc`, in an account and zone the maintainer owns.
     2. **Demo first**: no feature ships until the demo uses it, so the running app always uses everything the platform offers.
         1. **Auth and email**: sign-up, login, verification and reset emails.
@@ -421,13 +421,11 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
         3. **Live rooms**: team notes inside an organization, changing live with presence.
         4. **MCP**: team notes are tools, plus an MCP-only tool listing the user's teams; the preview smoke test signs in as an AI client and calls them.
         5. **Access**: personal notes shared by email and by link, with a list of notes shared with you.
-    3. **Platform PRs**: each gets a demo preview deployed by that PR's CLI build.
-    4. **Main**: a merge deploys the demo's prod.
-    5. **Release**: once main's demo deploy passes, `@celsoft/platform` is published to npm when its version is new; the instance is never published, since each org's copy of the repo is what it runs.
+    3. **No CI deploy**: CI never deploys the demo; apps deploy through the Platform Instance (section 16), and the framework's deploy commands are going away.
+    4. **Release**: each push to main runs the platform's tests and template test, then publishes `@celsoft/platform` to npm when its version is new; the instance is never published, since each org's copy of the repo is what it runs.
 2. **Fast tests**: resource modules run against in-memory fakes, covering every event's steps with no cloud account.
-3. **Upgrade test**: each demo deploy converges from what the previous commit deployed, since every merge to main deploys it.
-4. **Template test**: scaffolds an app from the template, builds it, and runs the test the template ships.
-5. **App tests**: `@celsoft/platform/testing` runs an app's real runtime in its own tests, never a mock of the platform.
+3. **Template test**: scaffolds an app from the template, builds it, and runs the test the template ships.
+4. **App tests**: `@celsoft/platform/testing` runs an app's real runtime in its own tests, never a mock of the platform.
     1. **Why the platform**: apps reach the database, files, email and auth only through `app`, so only the platform can build one for a test.
     2. **Real code**: routing, access checks, token caps, validation and auth are the platform's own; only the cloud behind them is local.
     3. **Database**: Postgres 18 or later, as Neon runs, on a socket, one server for every test process of an app, so parallel test workers never each start one: processes register their pids in a folder named after the app, the first to take its lock starts the server and writes its address, and the rest connect; a separate process stops it once no registered process is left, however they ended, and its data stays for the next run. One template database, named by a hash of the schema, every file it imports, `drizzle/` and the static points, is copied for each `testApp` and dropped on `close`; when none exists yet, one process under a Postgres advisory lock checks the schema has no change without a migration, which stops testing, and builds it, while the rest wait, and older templates go.

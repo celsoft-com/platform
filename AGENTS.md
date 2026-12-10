@@ -60,8 +60,10 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **Design:** design and change code following the `codebase-design` skill. If it is not
   available, install it with `npx -y skills add mattpocock/skills --skill codebase-design -g -y`.
 - **Commits:** auto-commit and push every change, so any step can be rolled back
-- **Pull requests:** after opening one, give the user the PR link and its preview link, and
-  merge only when the user says to; the user tests the preview first.
+- **Pull requests:** after opening one, give the user the PR link, and merge only when the
+  user says to.
+- **CI:** `test.yml` runs the tests on every pull request; `release.yml` runs them on every push
+  to main and then publishes `@celsoft/platform` when its version is new. CI never deploys the demo.
 - **Tools:** pin every tool version in this project's `mise.toml` and run tools through
   mise, following the `seanodell-mise-usage` skill. Install nothing globally (`brew`,
   `npm -g`, `pip --user`, `uv tool`, `go install`) unless mise cannot provide the tool, and
