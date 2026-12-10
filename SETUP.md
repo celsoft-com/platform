@@ -18,7 +18,8 @@ section 16 is the full design, including what happens in each state.
    databases and Resend sends their email; add their keys under Settings when an app needs them.
    Resend Free covers one sending domain, which is enough for every app: they all send from the
    first app's address, each under its own name. An app that sends from its own address needs a
-   Resend plan with room for another domain.
+   Resend plan with room for another domain; one that sends from a domain Resend already holds and
+   has verified, under one of your domains, needs none.
 
 ## Steps
 
@@ -69,10 +70,21 @@ adopts them.
 2. **Pick its Source,** and its folder if the app is not at the root; click **Read Source**. The page
    shows what the app needs.
 3. **Fill in:** a name, an address under one of your domains such as `notes.example.com`, and the
-   app's admins. Leave the build commands empty to use the repo's own.
+   app's admins. Leave the build commands empty to use the repo's own. An app that sends email also
+   picks where it sends from: the default sender's domain, its own address, or a domain Resend
+   already holds and has verified.
 4. **Click Add and deploy:** the app's page shows each step as it runs, and links to the app once
    it is live. A database needs a Neon key in Settings, and email a Resend key.
 5. **From then on:** pushes to its Source deploy it, and pull requests there get previews.
+
+## Moving a live site in
+
+1. **Add it at a temporary address,** such as `new-notes.example.com`, while the old Worker still
+   serves `notes.example.com`. If Resend already holds `notes.example.com` for the old site, pick it
+   under **Email from**, so the first deploy needs no new Resend domain.
+2. **Move it:** in the app's Settings, change its address to `notes.example.com` and confirm taking
+   it over from the old Worker. Its email does not change, and the instance never deletes a Resend
+   domain it did not make.
 
 ## Updating the instance
 
