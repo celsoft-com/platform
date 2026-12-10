@@ -3,7 +3,7 @@
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
 import { readConfig, names, ownMail, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
-import { Cloudflare, SetupError, type Zone } from "./cloudflare.ts";
+import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
@@ -305,12 +305,9 @@ async function serve({ env, app, run, say, carry, patch, source, n, hostname }: 
   const target = run.target;
   await cf.setWorkersDev(account, n.worker, false);
   const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
-  for (const d of attached) {
-    if (target.kind !== "prod" || d.service !== app.takeOver) continue;
-    await cf.detachDomain(account, d.id);
-    await say.done(`Took ${hostname} over from the Worker ${d.service}, which no longer serves it.`);
-  }
-  if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
+  const held = target.kind === "prod" ? attached.find((d) => d.service === app.takeOver) : undefined;
+  if (held) await takeAddress(env, hostname, held, n.worker, app.zone.id, say);
+  else if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
   await say.done(`https://${hostname} serves the app.`);
   run.url = `https://${hostname}`;
   await source.status(run.commit!, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
@@ -323,6 +320,27 @@ async function serve({ env, app, run, say, carry, patch, source, n, hostname }: 
     if (app.moved) patch.moved = undefined;
     if (app.takeOver) patch.takeOver = undefined;
   } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
+}
+
+// Moves an address from the Worker serving it to this app's without leaving it unserved: the app's
+// Worker is attached first, and only when Cloudflare will not attach a hostname another Worker holds
+// is the old one detached first, and put back if attaching the app's then fails.
+async function takeAddress(env: DeployEnv, hostname: string, held: { id: string; service: string; zone_id: string }, worker: string, zone: string, say: Reporter): Promise<void> {
+  const { cf, account } = env;
+  try {
+    await cf.attachDomain(account, hostname, worker, zone);
+  } catch (error) {
+    if (!(error instanceof CloudflareFailure)) throw error;
+    await cf.detachDomain(account, held.id);
+    try {
+      await cf.attachDomain(account, hostname, worker, zone);
+    } catch (failed) {
+      await cf.attachDomain(account, hostname, held.service, held.zone_id);
+      throw new SetupError(`Could not attach ${hostname} to this app (${(failed as Error).message}); the Worker ${held.service} serves it again.`);
+    }
+  }
+  for (const d of await cf.domains(account, hostname)) if (d.hostname === hostname && d.service === held.service) await cf.detachDomain(account, d.id);
+  await say.done(`Took ${hostname} over from the Worker ${held.service}, which no longer serves it.`);
 }
 
 // A machine can take minutes to start, more so just after the instance is deployed, when

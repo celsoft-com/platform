@@ -115,7 +115,16 @@ export class Cloudflare {
       headers: { authorization: `Bearer ${this.token}`, ...(body === undefined || form ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
     });
-    const envelope = (await response.json().catch(() => undefined)) as Envelope<T> | undefined;
+    const text = await response.text();
+    // Some calls, deleting a Worker's custom domain among them, answer 204 with no body at all.
+    if (response.ok && !text.trim()) return undefined as T;
+    const envelope = (() => {
+      try {
+        return JSON.parse(text) as Envelope<T>;
+      } catch {
+        return undefined;
+      }
+    })();
     const said = envelope?.errors?.map((e) => `${e.code} ${e.message}`).join("; ") ?? "";
     if (response.status === 401) {
       if (!this.stored) throw new SetupError("Cloudflare did not accept this token; check it was copied whole and has not expired.");

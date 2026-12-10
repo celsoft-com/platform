@@ -44,6 +44,10 @@ class World {
   calls: Call[] = [];
   scripts = new Map<string, { migration_tag?: string; secrets: string[] }>();
   domains: { id: string; hostname: string; service: string; zone_id: string }[] = [];
+  nextDomain = 100;
+  // Whether attaching a hostname another Worker holds is refused, and Workers no hostname attaches to.
+  refuseHeld = false;
+  refuseAttach: string[] = [];
   records: { id: string; type: string; name: string; content: string; comment?: string }[] = [];
   hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[] = [];
   buckets = new Set<string>();
@@ -96,10 +100,13 @@ class World {
         return ok({ id: name });
       }
       if (path.endsWith("/workers/domains") && method === "GET") return ok(this.domains.filter((d) => d.hostname === url.searchParams.get("hostname")));
-      if ((m = /\/workers\/domains\/([^/]+)$/.exec(path)) && method === "DELETE") return (this.domains = this.domains.filter((d) => d.id !== m![1])), ok({});
+      // Cloudflare answers deleting a custom domain with 204 and no body.
+      if ((m = /\/workers\/domains\/([^/]+)$/.exec(path)) && method === "DELETE") return (this.domains = this.domains.filter((d) => d.id !== m![1])), new Response(null, { status: 204 });
       if (path.endsWith("/workers/domains") && method === "PUT") {
         const b = body as { hostname: string; service: string; zone_id: string };
-        this.domains.push({ id: `d${this.domains.length}`, ...b });
+        const held = this.domains.some((d) => d.hostname === b.hostname && d.service !== b.service);
+        if (this.refuseAttach.includes(b.service) || (held && this.refuseHeld)) return Response.json({ success: false, errors: [{ code: 100117, message: "hostname already in use" }], result: null }, { status: 409 });
+        this.domains.push({ id: `d${this.nextDomain++}`, ...b });
         return ok({});
       }
       if (path.endsWith("/hyperdrive/configs") && method === "GET") return ok(this.hyperdrives);
@@ -382,6 +389,23 @@ describe("refusals", () => {
     const { patch } = await deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {});
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
     expect("takeOver" in patch && patch.takeOver === undefined).toBe(true);
+    const moves = world.calls.filter((c) => c.url.pathname.includes("/workers/domains") && c.method !== "GET").map((c) => c.method);
+    expect(moves).toEqual(["PUT", "DELETE"]);
+  });
+
+  test("a takeover Cloudflare will not attach while the old Worker holds it detaches the old one first", async () => {
+    world.refuseHeld = true;
+    world.domains.push({ id: "d0", hostname: "pages.acme.dev", service: "blog", zone_id: "z1" });
+    await deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {});
+    expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
+  });
+
+  test("a takeover that cannot attach the app's Worker leaves the old one serving the address", async () => {
+    world.refuseHeld = true;
+    world.refuseAttach = ["pages"];
+    world.domains.push({ id: "d0", hostname: "pages.acme.dev", service: "blog", zone_id: "z1" });
+    await expect(deploy(env(), { ...APP, takeOver: "blog" }, run(), async () => {})).rejects.toThrow("the Worker blog serves it again");
+    expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "blog" })]);
   });
 
   test("migration steps keep only this Worker's own classes, so none can take another Worker's Durable Objects", async () => {
