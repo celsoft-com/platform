@@ -243,6 +243,10 @@ export class Cloudflare {
     return (await this.scriptList(account)).find((s) => s.id === name);
   }
 
+  scriptBindings(account: string, name: string) {
+    return this.call<{ bindings: { type: string; name: string; id?: string }[] }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
+  }
+
   uploadScript(account: string, name: string, form: FormData) {
     return this.call<{ id: string }>(PERMISSIONS.scripts, "PUT", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}`, form);
   }

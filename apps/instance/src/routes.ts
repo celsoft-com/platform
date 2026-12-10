@@ -8,6 +8,8 @@ import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
+import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
+import { Neon } from "./neon.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { TOKEN_URL } from "./token-links.ts";
@@ -99,6 +101,14 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
     const route = pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length);
     if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);
     if (route === "sources" || route.startsWith("sources/")) return sourceRoute(request, route.slice("sources/".length), who, ctx);
+    if ((route === "migration-tokens" || route === "migration-tokens/revoke") && post) {
+      const input = await body(request);
+      const key = /^Bearer (pia_[\w-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];
+      return attempt(async (done) => {
+        const env = migrationEnv(ctx, await complete.claimed(ctx));
+        return route === "migration-tokens" ? vend(env, who, agent ? key : undefined, input, done) : revokeMigrationToken(env, who, input, done);
+      });
+    }
     return admin(request, route, who, ctx);
   }
 
@@ -174,6 +184,12 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     }
   }
   return json({ error: "Not found." }, 404);
+}
+
+function migrationEnv(ctx: Context, record: InstanceRecord): MigrationEnv {
+  if (!ctx.secrets.CLOUDFLARE_API_TOKEN) throw new SetupError("This instance has no Cloudflare token; the super admin adds it in Settings.");
+  if (!ctx.secrets.NEON_API_KEY) throw new SetupError("This instance has no Neon key; the super admin adds one in Settings, Database.");
+  return { cf: new Cloudflare(ctx.secrets.CLOUDFLARE_API_TOKEN, ctx.fetcher, true), neon: new Neon(ctx.secrets.NEON_API_KEY, ctx.fetcher), account: record.account, apps: ctx.apps, fetcher: ctx.fetcher, now: Date.now };
 }
 
 // Checked on every visit, so the first page after a deploy names a missing build machine before any app is added.

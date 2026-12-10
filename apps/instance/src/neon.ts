@@ -61,6 +61,14 @@ export class Neon {
     }
   }
 
+  async projects(): Promise<{ id: string; name: string }[]> {
+    return (await this.call<{ projects: { id: string; name: string }[] }>("list the Neon projects", "GET", "/projects?limit=400")).projects;
+  }
+
+  async endpoints(project: string): Promise<{ id: string; host: string; branch_id: string }[]> {
+    return (await this.call<{ endpoints: { id: string; host: string; branch_id: string }[] }>("list a Neon project's endpoints", "GET", `/projects/${project}/endpoints`)).endpoints;
+  }
+
   deleteProject(id: string) {
     return this.call<unknown>("delete the app's Neon project", "DELETE", `/projects/${id}`);
   }
@@ -79,11 +87,16 @@ export class Neon {
   }
 
   // The direct (unpooled) address of a branch's database: Hyperdrive pools connections itself.
-  async connectionUri(project: string, branch: string): Promise<string> {
-    const { databases } = await this.call<{ databases: { name: string; owner_name: string }[] }>("read the database's name", "GET", `/projects/${project}/branches/${branch}/databases`);
-    const db = databases[0];
-    if (!db) throw new SetupError("The app's Neon branch has no database.");
-    const query = new URLSearchParams({ branch_id: branch, database_name: db.name, role_name: db.owner_name, pooled: "false" });
+  // `names` picks the database and role, such as a Hyperdrive connection's; else the branch's first database and its owner.
+  async connectionUri(project: string, branch: string, names?: { database: string; role: string }): Promise<string> {
+    let picked = names;
+    if (!picked) {
+      const { databases } = await this.call<{ databases: { name: string; owner_name: string }[] }>("read the database's name", "GET", `/projects/${project}/branches/${branch}/databases`);
+      const db = databases[0];
+      if (!db) throw new SetupError("The app's Neon branch has no database.");
+      picked = { database: db.name, role: db.owner_name };
+    }
+    const query = new URLSearchParams({ branch_id: branch, database_name: picked.database, role_name: picked.role, pooled: "false" });
     return (await this.call<{ uri: string }>("read the database's address", "GET", `/projects/${project}/connection_uri?${query}`)).uri;
   }
 }
