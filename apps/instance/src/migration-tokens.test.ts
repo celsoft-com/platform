@@ -163,12 +163,16 @@ describe("migration tokens", () => {
     expect((await newSite.pool.query(`select expires_at < now() as past from apikey where id = $1`, [vended.id])).rows).toEqual([{ past: true }]);
   });
 
-  test("a Worker outside the instance gets a read token, from the super admin only", async () => {
-    const vended = await vend(env(), AGENT, KEY, { worker: "pages-old", cap: "read" }, []);
+  test("a Worker outside the instance gets a read token unless manage is asked for, from the super admin only", async () => {
+    const vended = await vend(env(), AGENT, KEY, { worker: "pages-old" }, []);
+    expect(vended.cap).toBe("read");
     const token = await unseal(KEY, vended.id, vended.sealed);
     expect((await send(OLD_HOST, "/api/platform/caller", { token })).body).toMatchObject({ user: { email: OWNER }, cap: "read" });
     expect((await send(OLD_HOST, "/api/set_privacy", { token, body: {} })).status).toBe(403);
-    expect(await refusal(vend(env(), AGENT, KEY, { worker: "pages-old", cap: "manage" }, []))).toBe("pages-old is outside this instance, so a token for it only reads.");
+    const managing = await vend(env(), AGENT, KEY, { worker: "pages-old", cap: "manage" }, []);
+    const manageToken = await unseal(KEY, managing.id, managing.sealed);
+    expect((await send(OLD_HOST, "/api/platform/caller", { token: manageToken })).body).toMatchObject({ user: { email: OWNER }, cap: "manage" });
+    expect(await refusal(vend(env(), PLATFORM_AGENT, KEY, { worker: "pages-old", cap: "manage" }, []))).toContain("only the super admin reaches a Worker outside it");
     expect(await refusal(vend(env(), PLATFORM_AGENT, KEY, { worker: "pages-old", cap: "read" }, []))).toContain("only the super admin reaches a Worker outside it");
     expect(await refusal(vend(env(), { email: "ann@example.com", role: "super" }, undefined, { worker: "pages-new" }, []))).toBe("Only an agent asks for a migration token, and only its own key opens it.");
     expect(await refusal(vend(env(), AGENT, KEY, { worker: "pages-new", minutes: 61 }, []))).toBe("A migration token lasts 1 to 60 minutes.");

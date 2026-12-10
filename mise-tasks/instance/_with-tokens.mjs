@@ -4,7 +4,7 @@
 //   node _with-tokens.mjs [--in <dir>] [--minutes <n>] NAME=<worker>[:<cap>][@<owner from>] ... -- <command> [args]
 //
 // Each NAME=... asks the instance (POST /agent/api/migration-tokens) for a token for that Worker: an app
-// of the instance, or a Worker outside it (read only), capped at <cap>, manage by default. @<owner from>
+// of the instance, or a Worker outside it, capped at <cap>: manage by default for an app, read for a Worker outside. @<owner from>
 // names the site whose owner the instance brings over first, when the Worker has no owner yet. The
 // instance answers each token sealed to this agent's key; it is opened here and put in the command's
 // environment as NAME, never printed. The command gets neither the instance's address nor its key.

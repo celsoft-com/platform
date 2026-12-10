@@ -136,12 +136,13 @@ async function hashed(token: string): Promise<string> {
 export async function vend(env: MigrationEnv, who: Viewer, agentKey: string | undefined, body: Record<string, unknown>, done: string[]) {
   if (!who.agent || !agentKey) throw new SetupError("Only an agent asks for a migration token, and only its own key opens it.");
   const worker = text(body.worker);
-  const cap = body.cap === undefined ? "manage" : text(body.cap);
-  if (!CAPS.includes(cap)) throw new SetupError(`A token's cap is one of ${CAPS.join(", ")}.`);
+  const asked = body.cap === undefined ? undefined : text(body.cap);
+  if (asked !== undefined && !CAPS.includes(asked)) throw new SetupError(`A token's cap is one of ${CAPS.join(", ")}.`);
   const minutes = body.minutes === undefined ? MINUTES.default : body.minutes;
   if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > MINUTES.max) throw new SetupError(`A migration token lasts 1 to ${MINUTES.max} minutes.`);
   const site = await locate(env, worker, who);
-  if (!site.app && cap !== "read") throw new SetupError(`${worker} is outside this instance, so a token for it only reads.`);
+  // A Worker outside the instance reads unless a higher cap is asked for by name.
+  const cap = asked ?? (site.app ? "manage" : "read");
 
   let owner = await ownerOf(env, site);
   const from = text(body.ownerFrom);
