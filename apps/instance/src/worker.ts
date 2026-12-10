@@ -6,7 +6,8 @@ import { DurableObject } from "cloudflare:workers";
 import { deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
-import { cleanup, deploy, type Run } from "./deploy.ts";
+import { runStep, type Run } from "./deploy.ts";
+import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { checkUpdates } from "./source-routes.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -122,62 +123,33 @@ export class InstanceState extends DurableObject<Env> {
   }
 }
 
-export const RUNS_KEPT = 30;
-
-// One app's runs, run one at a time from an alarm, which may take the minutes a build needs.
+// One app's runs, run one at a time, one step to an alarm, as runs.ts says.
 export class AppRuns extends DurableObject<Env> {
   async list(): Promise<Run[]> {
-    return (await this.ctx.storage.get<Run[]>("runs")) ?? [];
-  }
-
-  private async save(runs: Run[]): Promise<void> {
-    await this.ctx.storage.put("runs", runs.slice(-RUNS_KEPT));
+    return runs(this.ctx.storage);
   }
 
   async enqueue(run: Run, host: string): Promise<void> {
-    const same = (r: Run) => r.state === "queued" && r.kind === run.kind && JSON.stringify(r.target) === JSON.stringify(run.target);
-    await this.save([...(await this.list()).filter((r) => !same(r)), run]);
     await this.ctx.storage.put("host", host);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+    await enqueue(this.ctx.storage, run, await this.ctx.storage.getAlarm(), Date.now());
   }
 
   async alarm(): Promise<void> {
-    let runs = await this.list();
-    // A run still marked running was cut off, such as by a new version of the instance.
-    for (const r of runs) if (r.state === "running") Object.assign(r, { state: "failed", error: "The run was interrupted; deploy again.", finishedAt: new Date().toISOString() });
-    const run = runs.find((r) => r.state === "queued");
-    if (!run) return this.save(runs);
-    Object.assign(run, { state: "running", startedAt: new Date().toISOString() });
-    await this.save(runs);
-    const write = async (changed: Run) => {
-      runs = (await this.list()).map((r) => (r.id === changed.id ? changed : r));
-      await this.save(runs);
-    };
-
     const state = stateStub(this.env);
-    const patch: Partial<App> = {};
-    let patching: string | undefined;
-    try {
-      const record = await state.read();
-      const app = await state.app(run.app);
-      if (!record || !app) throw new Error(`${run.app} is no longer an app here.`);
-      const source = await state.source(app.source);
-      if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
-      const host = (await this.ctx.storage.get<string>("host")) ?? "";
-      const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
-      patching = app.name;
-      const outcome = run.kind === "deploy" ? await deploy(env, { ...app, repo: source.repo }, run, write, patch) : await cleanup(env, app, run, write);
-      Object.assign(patch, outcome.patch);
-      Object.assign(run, { state: "done" });
-    } catch (error) {
-      if (!(error instanceof Error && error.constructor.name === "SetupError")) console.error(error);
-      Object.assign(run, { state: "failed", error: error instanceof Error ? error.message : String(error) });
-    }
-    // What the run made is kept even when it failed part way, such as the app's Neon project.
-    if (patching && Object.keys(patch).length) await state.patchApp(patching, patch);
-    run.finishedAt = new Date().toISOString();
-    await write(run);
-    if ((await this.list()).some((r) => r.state === "queued")) await this.ctx.storage.setAlarm(Date.now());
+    await advance(this.ctx.storage, {
+      now: () => Date.now(),
+      keep: async (name, patch) => void (await state.patchApp(name, patch)),
+      step: async (run, progress, save) => {
+        const record = await state.read();
+        const app = await state.app(run.app);
+        if (!record || !app) throw new Error(`${run.app} is no longer an app here.`);
+        const source = await state.source(app.source);
+        if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
+        const host = (await this.ctx.storage.get<string>("host")) ?? "";
+        const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
+        return runStep(env, { ...app, repo: source.repo }, run, save, progress);
+      },
+    });
   }
 }
 

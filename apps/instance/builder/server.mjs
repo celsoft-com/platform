@@ -53,11 +53,13 @@ function capture(command, cwd, env = {}) {
   });
 }
 
-async function body(request) {
+async function text(request) {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
-  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+  return Buffer.concat(chunks).toString("utf8");
 }
+
+const json = (input) => (input ? JSON.parse(input) : {});
 
 // The source arrives as GitHub's tarball, whose one top folder is dropped.
 function receive(request) {
@@ -354,15 +356,49 @@ const routes = {
     note("source unpacked");
     return {};
   },
-  "/build": async (request) => build(await body(request)),
-  "/migrate": async (request) => migrate(await body(request)),
-  "/bundle": async () => bundle(),
-  "/upload": async (request) => upload(await body(request)),
-  "/git/clone": async (request) => clone(await body(request)),
-  "/git/merge": async (request) => merge(await body(request)),
+  "/build": (input) => build(json(input)),
+  "/migrate": (input) => migrate(json(input)),
+  "/bundle": () => bundle(),
+  "/upload": (input) => upload(json(input)),
+  "/git/clone": (input) => clone(json(input)),
+  "/git/merge": (input) => merge(json(input)),
 };
 
-let busy = false;
+// The instance runs each step of a build in a Durable Object alarm of its own, which Cloudflare
+// cuts off after 15 minutes, then asks for the step again. So a build step asked for again, with
+// the same input, gets the answer of the one already running or finished, and any other step
+// waits its turn. A new source starts the build over.
+const BUILD_STEPS = new Set(["/build", "/migrate", "/bundle", "/upload"]);
+let answers = new Map();
+let queue = Promise.resolve();
+
+function turn(work) {
+  const answer = queue.then(work).then(
+    (value) => [200, value],
+    (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      note(error instanceof Failed ? message : (error?.stack ?? message));
+      return [400, { error: message, log: log.slice(-TAIL) }];
+    },
+  );
+  queue = answer;
+  return answer;
+}
+
+async function answer(path, request) {
+  const route = routes[path];
+  if (path === "/source") {
+    answers = new Map();
+    return turn(() => route(request));
+  }
+  const input = await text(request);
+  if (!BUILD_STEPS.has(path)) return turn(() => route(input));
+  const known = answers.get(path);
+  if (known?.input === input) return known.answer;
+  const fresh = turn(() => route(input));
+  answers.set(path, { input, answer: fresh });
+  return fresh;
+}
 
 createServer(async (request, response) => {
   const reply = (status, value) => {
@@ -372,19 +408,8 @@ createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://builder");
   if (request.method === "GET" && url.pathname === "/") return reply(200, { ok: true });
   if (request.method === "GET" && url.pathname === "/log") return reply(200, { log: log.slice(-TAIL) });
-  const route = routes[url.pathname];
-  if (request.method !== "POST" || !route) return reply(404, { error: "not found" });
-  if (busy) return reply(409, { error: "busy with another step" });
-  busy = true;
-  try {
-    reply(200, await route(request));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    note(error instanceof Failed ? message : (error?.stack ?? message));
-    reply(400, { error: message, log: log.slice(-TAIL) });
-  } finally {
-    busy = false;
-  }
+  if (request.method !== "POST" || !routes[url.pathname]) return reply(404, { error: "not found" });
+  reply(...(await answer(url.pathname, request)));
 }).listen(Number(process.env.PORT ?? 8080), () => note("builder listening"));
 
 process.on("uncaughtException", (error) => note(error.stack ?? String(error)));

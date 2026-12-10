@@ -1,0 +1,60 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+
+let machine: ChildProcess;
+let work: string;
+let base: string;
+
+const freePort = () =>
+  new Promise<number>((done) => {
+    const server = createServer().listen(0, () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => done(port));
+    });
+  });
+
+beforeEach(async () => {
+  work = await mkdtemp(join(tmpdir(), "builder-"));
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  machine = spawn(process.execPath, [join(import.meta.dirname, "server.mjs")], { env: { ...process.env, PORT: String(port), BUILDER_WORK: work }, stdio: "ignore" });
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(base).then((r) => r.ok, () => false)) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error("the builder did not start");
+});
+
+afterEach(async () => {
+  machine.kill();
+  await rm(work, { recursive: true, force: true });
+});
+
+const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: (await r.json()) as { error?: string } }));
+const ran = async (command: string) => ((await (await fetch(`${base}/log`)).json()) as { log: string[] }).log.filter((line) => line === `$ ${command}`).length;
+
+// The build fails once its install is done, finding no @celsoft/platform, which is all these need.
+const BUILD = { config: "{}", install: "sleep 0.3" };
+
+test("a build step asked for again while it runs, as after its alarm was cut off, joins it rather than starting another", async () => {
+  const [first, again] = await Promise.all([post("/build", BUILD), post("/build", BUILD)]);
+  expect(first.body.error).toContain("does not install @celsoft/platform");
+  expect(again).toEqual(first);
+  expect(await ran("sleep 0.3")).toBe(1);
+
+  // Asked again once it finished, it answers as it did; with other input, it runs again.
+  expect(await post("/build", BUILD)).toEqual(first);
+  expect(await ran("sleep 0.3")).toBe(1);
+  await post("/build", { ...BUILD, install: "sleep 0.1" });
+  expect(await ran("sleep 0.1")).toBe(1);
+});
+
+test("another step asked for while one runs waits its turn instead of being refused", async () => {
+  const [build, migrate] = await Promise.all([post("/build", BUILD), post("/migrate", { uri: "postgres://x" })]);
+  expect(build.status).toBe(400);
+  expect(migrate).toEqual({ status: 400, body: expect.objectContaining({ error: "build first" }) });
+});

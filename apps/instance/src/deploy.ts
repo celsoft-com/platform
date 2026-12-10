@@ -93,132 +93,222 @@ export interface Outcome {
   patch: Partial<App>;
 }
 
-// What a run made goes into patch as it is made, so the caller keeps it even when a later step fails.
-export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
+// A deploy runs as steps, each in a Durable Object alarm of its own: an alarm may run only 15
+// minutes, which a cold machine and a slow build together can come near. A step cut off at that
+// limit is tried again, up to STEP_TRIES times, and each step is safe to run again: the machine
+// answers a step it was already asked for with the answer it has, or will have.
+export const STEP_TRIES = 3;
+
+// What a step learns for those after it. It holds the generated secrets and the database's address,
+// so it is kept beside the run, never on it.
+export interface Carry {
+  features?: Features;
+  config?: string;
+  generated?: Record<string, string>;
+  email?: { vars: Record<string, string>; sending?: string | undefined };
+  database?: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
+  built?: Built;
+}
+
+// Where a run is: the step it is on, how many times that step was tried, what earlier steps
+// carry, and what the run made so far, which the caller keeps on the app however the run ends.
+export interface Progress {
+  step: number;
+  tries: number;
+  carry: Carry;
+  patch: Partial<App>;
+}
+
+interface Step {
+  env: DeployEnv;
+  app: Placed;
+  run: Run;
+  say: Reporter;
+  carry: Carry;
+  patch: Partial<App>;
+  source: GitHubRepo;
+  n: ReturnType<typeof names>;
+  hostname: string;
+}
+
+const STEPS: { what: string; run: (s: Step) => Promise<void> }[] = [
+  { what: "Preparing the app's address, email, database and files", run: prepare },
+  { what: "Starting the build machine", run: startMachine },
+  { what: "The build", run: build },
+  { what: "Migrating the database", run: migrate },
+  { what: "Uploading the Worker", run: upload },
+  { what: "Serving the app", run: serve },
+];
+const MACHINE_STEP = 1;
+const LAST_STEP = STEPS.length - 1;
+
+// Runs a run's step, by its progress; true when steps remain.
+export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean> {
+  if (run.kind === "deploy") return deployStep(env, app, run, save, progress);
+  if (progress.tries > STEP_TRIES) throw new SetupError(`Cleaning up was cut off ${STEP_TRIES} times; clean up again.`);
+  Object.assign(progress.patch, (await cleanup(env, app, run, save)).patch);
+  return false;
+}
+
+async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean> {
   const say = new Reporter(run, save);
+  const target = run.target;
+  const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
+  const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
+  const step = STEPS[progress.step]!;
+  try {
+    if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
+    if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
+    await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
+    return progress.step < LAST_STEP;
+  } catch (error) {
+    if (run.commit) await source.status(run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
+    if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
+    throw error;
+  }
+}
+
+// A whole deploy at once, as the tests run it. What it made goes into patch as it is made, so the
+// caller keeps it even when a later step fails.
+export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
+  const progress: Progress = { step: 0, tries: 1, carry: {}, patch };
+  while (await deployStep(env, app, run, save, progress)) progress.step++;
+  return { patch };
+}
+
+async function prepare({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
-  const n = names(app.name, target);
-  const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
-
-  const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;
   await say.done(`Deploying ${app.repo.owner}/${app.repo.name} at ${run.ref} (${commit.slice(0, 7)}) to ${hostname}.`);
-  const link = `https://${env.host}/admin/apps/${app.name}`;
-  await source.status(commit, "pending", `Deploying to ${hostname}`, link).catch(() => undefined);
+  await source.status(commit, "pending", `Deploying to ${hostname}`, `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
 
-  try {
-    const path = app.dir ? `${app.dir}/platform.jsonc` : "platform.jsonc";
-    const text = await source.file(path, commit);
-    if (text === undefined) throw new SetupError(`${path} is not in the repo at ${commit.slice(0, 7)}.`);
-    const config = readConfig(text, app.name, hostname);
-    for (const w of config.warnings) await say.warn(w);
-    const f = config.features;
+  const path = app.dir ? `${app.dir}/platform.jsonc` : "platform.jsonc";
+  const text = await source.file(path, commit);
+  if (text === undefined) throw new SetupError(`${path} is not in the repo at ${commit.slice(0, 7)}.`);
+  const config = readConfig(text, app.name, hostname);
+  for (const w of config.warnings) await say.warn(w);
+  const f = config.features;
+  carry.features = f;
+  carry.config = config.text;
 
-    const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
-    if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
+  const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
+  if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
 
-    await checkAddress(env, app.zone, hostname, n.worker, target.kind === "prod" ? app.takeOver : undefined);
-    await say.done(`${hostname} is free for this app.`);
+  await checkAddress(env, app.zone, hostname, n.worker, target.kind === "prod" ? app.takeOver : undefined);
+  await say.done(`${hostname} is free for this app.`);
 
-    const existing = await cf.script(account, n.worker);
-    const workerSecrets = existing ? (await cf.secrets(account, n.worker)).map((s) => s.name) : [];
-    const generated: Record<string, string> = {};
-    if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
+  const existing = await cf.script(account, n.worker);
+  const workerSecrets = existing ? (await cf.secrets(account, n.worker)).map((s) => s.name) : [];
+  const generated: Record<string, string> = {};
+  if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
 
-    // Email first: a sending domain Resend has no room for stops the run before anything changes.
-    const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
-    Object.assign(generated, email.generated);
+  // Email first: a sending domain Resend has no room for stops the run before anything changes.
+  const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
+  Object.assign(generated, email.generated);
+  carry.email = { vars: email.vars, sending: "sending" in email ? email.sending : undefined };
+  carry.generated = generated;
 
-    let database: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string } | undefined;
-    if (f.database) {
-      const made = await prepareDatabase(env, app, target, say, patch);
-      const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
-      database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
-    }
-
-    if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview", say);
-
-    // The build: nothing in the machine can reach anything but this app.
-    const builder = env.builder(run.id);
-    try {
-      await started(env, builder, say);
-      const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
-      await step("/source", await source.tarball(commit));
-      await say.done("The build machine has the source.");
-      const built = await step<Built>("/build", JSON.stringify({ config: config.text, dir: app.dir, ...app.build }));
-      await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
-      if (!built.upToDate) throw new SetupError(UNGENERATED);
-      if (database) {
-        await step("/migrate", JSON.stringify({ uri: database.uri, forgetKeys: database.forgetKeys }));
-        await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
-      }
-      const bundle = await step<Bundle>("/bundle");
-      await say.done(`Bundled the Worker (${Math.round(bundle.modules.reduce((sum, m) => sum + (m.content.length * 3) / 4, 0) / 1024)} KB).`);
-
-      let assetsJwt: string | undefined;
-      const files = Object.keys(bundle.assets.manifest).length;
-      if (built.wrangler.assets) {
-        const session = await cf.assetsSession(account, n.worker, bundle.assets.manifest);
-        assetsJwt = session.jwt;
-        if (session.buckets?.length) assetsJwt = (await step<{ jwt: string }>("/upload", JSON.stringify({ account, jwt: session.jwt, buckets: session.buckets }))).jwt;
-        await say.done(`Uploaded ${session.buckets?.flat().length ?? 0} of ${files} static files; the rest were unchanged.`);
-      }
-
-      const vars: Record<string, string> = {
-        APP_URL: `https://${hostname}`,
-        TRACE: target.kind === "preview" ? "on" : "sample",
-        DEPLOY_TARGET: target.kind === "prod" ? "production" : "preview",
-        DEPLOY_AT: env.now().toISOString(),
-        DEPLOY_COMMIT: commit,
-        DEPLOY_BRANCH: run.ref,
-        ...email.vars,
-        ...(f.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
-      };
-      const form = await scriptForm({
-        worker: n.worker,
-        wrangler: built.wrangler,
-        bundle,
-        vars,
-        hyperdrive: database?.hyperdrive,
-        bucket: f.files ? n.bucket : undefined,
-        secrets: { ...env.appSecrets, ...generated },
-        assetsJwt,
-        migrationTag: existing?.migration_tag,
-        placement: database?.placement,
-      });
-      await cf.uploadScript(account, n.worker, form);
-      await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
-    } finally {
-      await builder.destroy().catch(() => undefined);
-    }
-
-    await cf.setWorkersDev(account, n.worker, false);
-    const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
-    for (const d of attached) {
-      if (target.kind !== "prod" || d.service !== app.takeOver) continue;
-      await cf.detachDomain(account, d.id);
-      await say.done(`Took ${hostname} over from the Worker ${d.service}, which no longer serves it.`);
-    }
-    if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
-    await say.done(`https://${hostname} serves the app.`);
-    run.url = `https://${hostname}`;
-    await source.status(commit, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
-    if (target.kind === "prod") {
-      patch.deployed = { ref: run.ref, commit, at: env.now().toISOString() };
-      const sending = "sending" in email ? email.sending : undefined;
-      if (sending !== app.sending) patch.sending = sending;
-      for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, sending, say);
-      if (app.sending) await releaseDomain(env, app.sending, app.name, sending, say);
-      if (app.moved) patch.moved = undefined;
-      if (app.takeOver) patch.takeOver = undefined;
-    } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
-    return { patch };
-  } catch (error) {
-    await source.status(commit, "failure", error instanceof Error ? error.message : "The deploy failed", link).catch(() => undefined);
-    throw error;
+  if (f.database) {
+    const made = await prepareDatabase(env, app, target, say, patch);
+    const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
+    carry.database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
   }
+
+  if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview", say);
+}
+
+// The build: nothing in the machine can reach anything but this app.
+async function startMachine({ env, run, say, source }: Step): Promise<void> {
+  const builder = env.builder(run.id);
+  await started(env, builder, say);
+  await machineStep(builder, run, "The build", "/source", await source.tarball(run.commit!));
+  await say.done("The build machine has the source.");
+}
+
+async function build({ env, app, run, say, carry }: Step): Promise<void> {
+  const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, ...app.build }));
+  await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
+  if (!built.upToDate) throw new SetupError(UNGENERATED);
+  carry.built = built;
+}
+
+async function migrate({ env, run, say, carry }: Step): Promise<void> {
+  const database = carry.database;
+  if (!database) return;
+  await machineStep(env.builder(run.id), run, "The build", "/migrate", JSON.stringify({ uri: database.uri, forgetKeys: database.forgetKeys }));
+  await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
+}
+
+async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void> {
+  const { cf, account } = env;
+  const builder = env.builder(run.id);
+  const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
+  const f = carry.features!;
+  const built = carry.built!;
+  const bundle = await step<Bundle>("/bundle");
+  await say.done(`Bundled the Worker (${Math.round(bundle.modules.reduce((sum, m) => sum + (m.content.length * 3) / 4, 0) / 1024)} KB).`);
+
+  let assetsJwt: string | undefined;
+  const files = Object.keys(bundle.assets.manifest).length;
+  if (built.wrangler.assets) {
+    const session = await cf.assetsSession(account, n.worker, bundle.assets.manifest);
+    assetsJwt = session.jwt;
+    if (session.buckets?.length) assetsJwt = (await step<{ jwt: string }>("/upload", JSON.stringify({ account, jwt: session.jwt, buckets: session.buckets }))).jwt;
+    await say.done(`Uploaded ${session.buckets?.flat().length ?? 0} of ${files} static files; the rest were unchanged.`);
+  }
+
+  const vars: Record<string, string> = {
+    APP_URL: `https://${hostname}`,
+    TRACE: run.target.kind === "preview" ? "on" : "sample",
+    DEPLOY_TARGET: run.target.kind === "prod" ? "production" : "preview",
+    DEPLOY_AT: env.now().toISOString(),
+    DEPLOY_COMMIT: run.commit!,
+    DEPLOY_BRANCH: run.ref,
+    ...carry.email?.vars,
+    ...(f.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
+  };
+  const form = await scriptForm({
+    worker: n.worker,
+    wrangler: built.wrangler,
+    bundle,
+    vars,
+    hyperdrive: carry.database?.hyperdrive,
+    bucket: f.files ? n.bucket : undefined,
+    secrets: { ...env.appSecrets, ...carry.generated },
+    assetsJwt,
+    migrationTag: (await cf.script(account, n.worker))?.migration_tag,
+    placement: carry.database?.placement,
+  });
+  await cf.uploadScript(account, n.worker, form);
+  await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
+  await builder.destroy().catch(() => undefined);
+}
+
+async function serve({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
+  const { cf, account } = env;
+  const target = run.target;
+  await cf.setWorkersDev(account, n.worker, false);
+  const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
+  for (const d of attached) {
+    if (target.kind !== "prod" || d.service !== app.takeOver) continue;
+    await cf.detachDomain(account, d.id);
+    await say.done(`Took ${hostname} over from the Worker ${d.service}, which no longer serves it.`);
+  }
+  if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
+  await say.done(`https://${hostname} serves the app.`);
+  run.url = `https://${hostname}`;
+  await source.status(run.commit!, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
+  if (target.kind === "prod") {
+    patch.deployed = { ref: run.ref, commit: run.commit!, at: env.now().toISOString() };
+    const sending = carry.email?.sending;
+    if (sending !== app.sending) patch.sending = sending;
+    for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, sending, say);
+    if (app.sending) await releaseDomain(env, app.sending, app.name, sending, say);
+    if (app.moved) patch.moved = undefined;
+    if (app.takeOver) patch.takeOver = undefined;
+  } else if (!app.previews.includes(target.pr)) patch.previews = [...app.previews, target.pr];
 }
 
 // A machine can take minutes to start, more so just after the instance is deployed, when
@@ -392,7 +482,9 @@ async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: stri
 async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
-  let project = app.resources.neonProject ? await neon.project(app.resources.neonProject) : undefined;
+  // A project an earlier try of this run made is in patch, not yet on the app.
+  const known = patch.resources?.neonProject ?? app.resources.neonProject;
+  let project = known ? await neon.project(known) : undefined;
   const made = !project;
   if (!project) {
     project = await neon.createProject(app.name);

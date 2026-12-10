@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
-import { deploy, cleanup, namespaceId, pendingMigrations, remove, type Builder, type DeployEnv, type Run, type Wrangler } from "./deploy.ts";
+import { deploy, cleanup, namespaceId, pendingMigrations, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run, type Wrangler } from "./deploy.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
 
@@ -208,8 +208,11 @@ class World {
 // The build machine, answering as the real one does, and recording what it was handed.
 class FakeBuilder implements Builder {
   received: Record<string, unknown> = {};
+  asked: string[] = [];
   destroyed = false;
   failAt?: string;
+  // A step whose answer never comes, as when the alarm asking for it is cut off.
+  hangAt?: string;
   upToDate = true;
   wrangler: Wrangler = WRANGLER;
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
@@ -218,6 +221,8 @@ class FakeBuilder implements Builder {
     const path = new URL(request.url).pathname;
     const body = path === "/source" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
     this.received[path] = body;
+    this.asked.push(path);
+    if (path === this.hangAt) return new Promise<Response>(() => {});
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
     if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
@@ -453,6 +458,90 @@ describe("refusals", () => {
   test("schema changes with no migration", async () => {
     builder.upToDate = false;
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("db generate");
+  });
+});
+
+// A run's steps, one to an alarm: each starts from a copy of what the last kept, as from storage.
+async function alarms(app: Placed, r: Run, from: Progress = { step: 0, tries: 1, carry: {}, patch: {} }) {
+  let progress = structuredClone(from);
+  const steps: number[] = [];
+  for (;;) {
+    steps.push(progress.step);
+    const more = await runStep(env(), app, r, async () => {}, progress);
+    if (!more) return { progress, steps };
+    progress = { ...structuredClone(progress), step: progress.step + 1, tries: 1 };
+  }
+}
+
+// Starts a step that never finishes, as one cut off at the alarm's 15 minutes, and hands back what
+// storage held of its progress when it stopped answering.
+async function cutOff(app: Placed, r: Run, from: Progress): Promise<Progress> {
+  const progress = structuredClone(from);
+  let kept = structuredClone(from);
+  void runStep(env(), app, r, async () => void (kept = structuredClone(progress)), progress);
+  await new Promise((done) => setTimeout(done, 10));
+  return kept;
+}
+
+describe("steps across alarms", () => {
+  test("a deploy runs as steps, each from what the last kept, ending as a deploy at once does", async () => {
+    const r = run();
+    const { progress, steps } = await alarms(APP, r);
+    expect(steps).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(progress.patch).toMatchObject({ resources: { neonProject: "proj-1" }, deployed: { commit: COMMIT } });
+    expect(binding("secret_text").map((b: { name: string }) => b.name).sort()).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+    expect(binding("hyperdrive")).toEqual([{ type: "hyperdrive", name: "DB", id: "h-pages" }]);
+    expect(builder.received["/migrate"]).toEqual({ uri: DB_URI, forgetKeys: true });
+    expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
+    expect(builder.destroyed).toBe(true);
+    // The run shows no secret the steps carried between them.
+    expect(JSON.stringify(r)).not.toContain(DB_URI);
+  });
+
+  test("a build cut off is tried again: the machine is asked for the build again, and nothing before it is done again", async () => {
+    const r = run();
+    let progress: Progress = { step: 0, tries: 1, carry: {}, patch: {} };
+    for (const step of [0, 1]) {
+      progress.step = step;
+      await runStep(env(), APP, r, async () => {}, progress);
+    }
+    builder.hangAt = "/build";
+    progress = await cutOff(APP, r, { ...structuredClone(progress), step: 2, tries: 1 });
+
+    builder.hangAt = undefined;
+    const { steps } = await alarms(APP, r, { ...progress, tries: 2 });
+    expect(steps).toEqual([2, 3, 4, 5]);
+    expect(builder.asked.filter((p) => p === "/source")).toHaveLength(1);
+    expect(builder.asked.filter((p) => p === "/build")).toHaveLength(2);
+    expect(world.calls.filter((c) => c.url.pathname === "/api/v2/projects" && c.method === "POST")).toHaveLength(1);
+    expect(r.done).toContain("The build was cut off; trying it again.");
+    expect(r.url).toBe("https://pages.acme.dev");
+  });
+
+  test("a first step cut off after making the app's Neon project finds it again rather than making another", async () => {
+    const r = run();
+    const hang = world.fetch;
+    world.fetch = async (input, init) => (new URL(String(input)).pathname.endsWith("/hyperdrive/configs") && init?.method === "POST" ? new Promise<Response>(() => {}) : hang(input, init));
+    const kept = await cutOff(APP, r, { step: 0, tries: 1, carry: {}, patch: {} });
+    expect(kept.patch.resources).toEqual({ neonProject: "proj-1", region: "aws-us-east-2" });
+
+    world.fetch = hang;
+    await alarms(APP, r, { ...kept, tries: 2 });
+    expect(world.calls.filter((c) => c.url.pathname === "/api/v2/projects" && c.method === "POST")).toHaveLength(1);
+    expect(r.url).toBe("https://pages.acme.dev");
+  });
+
+  test(`a step cut off ${STEP_TRIES} times stops the run, saying so, and destroys the machine`, async () => {
+    const r = run({ commit: COMMIT });
+    await expect(runStep(env(), APP, r, async () => {}, { step: 2, tries: STEP_TRIES + 1, carry: {}, patch: {} })).rejects.toThrow(`The build was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
+    expect(builder.asked).toEqual([]);
+    expect(builder.destroyed).toBe(true);
+  });
+
+  test("a step before the machine fails without touching one", async () => {
+    world.domains.push({ id: "d0", hostname: "pages.acme.dev", service: "blog", zone_id: "z1" });
+    await expect(runStep(env(), APP, run(), async () => {}, { step: 0, tries: 1, carry: {}, patch: {} })).rejects.toThrow("already serves the Worker blog");
+    expect(builder.destroyed).toBe(false);
   });
 });
 
