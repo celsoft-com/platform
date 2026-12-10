@@ -1,6 +1,6 @@
 # @celsoft/platform
 
-Deploy apps to Cloudflare Workers with a Neon Postgres database, prod on every push to main and a full preview for every pull request.
+The framework for apps on Cloudflare Workers with a Neon Postgres database: the runtime, tests and local dev. The org's Platform Instance deploys each app from its repo, prod on every push to main and a full preview for every pull request.
 
 ## Start here
 
@@ -17,10 +17,10 @@ write them.
 
 Already have an app? Its `AGENTS.md` and `.claude/skills/` point at the skills for the installed version.
 
-## On a Platform Instance
+## Deploying
 
-An org that runs a [Platform Instance](https://github.com/celsoft-com/platform#readme) deploys the
-app from its repo instead: a platform admin adds the repo in the instance's Apps, and the instance
+A [Platform Instance](https://github.com/celsoft-com/platform#readme), which an org runs once,
+deploys the app from its repo: a platform admin adds the repo in the instance's Apps, and the instance
 builds it with the framework version the app installed, then provisions and deploys it. Nothing in
 the repo is specific to an instance; `name` and `hostname` in `platform.jsonc` are ignored there,
 and `${NAME}` variables are refused.

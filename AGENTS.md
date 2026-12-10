@@ -18,7 +18,8 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
   only the framework, `packages/platform`, is published to npm, for apps.
 - **Builds use the app's framework:** the instance's build machine (`apps/instance/builder/`) loads
   `dist/config.js`, `dist/generate.js`, `dist/adapters/drizzle.js` and `dist/wrangler-config.js` from
-  the framework version an app installed; keep them, and their exports, working across versions.
+  the framework version an app installed, and resolves `wrangler` from the framework's dependencies;
+  keep them, and their exports, working across versions.
 - **Guide:** [SETUP.md](SETUP.md) is an org's initial setup of its instance; keep it current
   with section 16.
 - **Instance pages:** `apps/instance/src/client/` is Svelte 5 built with Service Dark's kit, copied
@@ -42,8 +43,10 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **No mise for apps:** this repo runs on mise, but apps never have to; never require mise, or
   write `mise.toml` or any tool manager's files, in what the platform does to an app; what an app
   needs comes through its `package.json`.
-- **Secrets:** `platform init` (here `mise run platform -- init`) writes a blank entry in
-  `.env.secrets` for each token and reports which are empty. Never read `.env.secrets`.
+- **Secrets:** `mise run instance:access` keeps an instance agent key in this repo's
+  `.env.secrets`, and an app's own secrets for `dev` live in its `.dev.vars`; never read either.
+- **Framework scope:** `@celsoft/platform` holds the runtime, testing and local tools (`dev`, the
+  Vite plugin, `db generate`) and nothing that deploys; deploying is the instance's alone.
 
 ## Agent skills
 

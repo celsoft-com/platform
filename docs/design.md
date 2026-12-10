@@ -2,7 +2,7 @@
 
 This document is the source of truth for the platform's design. The original [Workers App Platform design page](https://claude.ai/artifact/VLaqjzoBjJ8DFivh2G9QUu) is superseded background: where they differ (Terraform, 1Password, two orgs, a GitHub Action), this document wins.
 
-**Direction**: the platform is becoming a Platform Instance each org deploys once, which then deploys the org's apps; [section 16](#16-platform-instance) defines it. Sections 1 to 15 describe the per-app deploy that runs the demo today, which the instance is taking over. The framework, `@celsoft/platform`, is still published to npm for apps; the instance itself is only ever deployed from its repo.
+**Direction**: the platform is a Platform Instance each org deploys once, which then deploys the org's apps; [section 16](#16-platform-instance) defines it. The per-app deploy that came before it is gone: sections 7, 8, 10 and 11, which described it, now point to section 16, and the framework, `@celsoft/platform`, published to npm for apps, holds only the runtime, testing and local tools. The instance itself is only ever deployed from its repo.
 
 ## 1. Context
 
@@ -10,12 +10,12 @@ Goal: an open-source platform each org deploys once, as its own Platform Instanc
 
 ## 2. Approach
 
-A repo each org copies and deploys as its Platform Instance (section 16). Inside it, a CLI, runtime library and app template create and reuse each app's cloud resources directly with no Terraform; until the instance takes them over, they deploy the demo using GitHub secrets as the secrets source.
+A repo each org copies and deploys as its Platform Instance (section 16), which creates and reuses each app's cloud resources directly with no Terraform. Apps are written with the framework, `@celsoft/platform`: a runtime library, test and local tools, and an app template.
 
 ## 3. Assumptions
 
 1. **Apex on Cloudflare**: the project's apex domain is a zone in the same Cloudflare account as its Workers.
-2. **GitHub hosted**: the project's repo is on GitHub, on a plan that allows Actions.
+2. **GitHub hosted**: the project's repo is on GitHub, where the instance's GitHub App reaches it.
 
 ## 4. Tech Stack
 
@@ -27,204 +27,75 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
     5. **Drizzle**: the data layer; apps define tables in TypeScript, and the platform generates and applies the migrations.
     6. **Better Auth**: accounts and sessions as rows in the app's own Postgres, run inside the runtime library.
 2. **Delivery**: what deploys it.
-    1. **GitHub Actions**: runs the platform on pushes and PR events.
-    2. **GitHub Environments**: hold the `production` and `preview` secrets.
-    3. **Wrangler**: Cloudflare's CLI, used to deploy Workers and load their secrets.
+    1. **Platform Instance**: deploys each app on pushes and pull requests, through its GitHub App (section 16).
+    2. **Wrangler**: Cloudflare's CLI, which bundles each app's Worker in the instance's build and runs it locally in `dev`.
 3. **Platform**: what this repo is built with.
-    1. **TypeScript on Node**: the language of the CLI and runtime library.
-    2. **pnpm workspace**: builds the CLI, runtime library, template and instance in place; only `@celsoft/platform` is published.
-    3. **Cloudflare and Neon SDKs**: official TypeScript clients the CLI uses to find, create and delete resources.
+    1. **TypeScript on Node**: the language of the framework and the instance.
+    2. **pnpm workspace**: builds the framework, template and instance in place; only `@celsoft/platform` is published.
 
 ## 5. Responsibilities
 
-1. **Project**: owns its accounts, zone, Neon project and secrets.
-    1. **Accounts**: Cloudflare (Workers Paid), Neon and GitHub, and their billing.
-    2. **Zone**: the apex domain's Cloudflare zone and every record the platform did not create.
-    3. **Neon project**: one per app, on Postgres 18, in a region of its choosing; the platform manages only branches inside it.
-    4. **Tokens**: creates the scoped Cloudflare token and a Neon key scoped to the app's project.
-    5. **Secret values**: sets each app's secrets in its GitHub Environments.
-    6. **Tool managers**: its own choice; the platform never requires mise or any other tool manager, and never writes their files, such as `mise.toml`, into an app; what it needs comes through `package.json`.
-2. **Platform**: owns only what it creates.
-    1. **Own resources only**: it changes or deletes only resources named the way Resource Identity says it names the app's.
-    2. **Hostnames**: attaches app and preview hostnames in the zone, and never touches a record it did not create; a deploy refuses a hostname that has a DNS record it did not make or is another Worker's custom domain, since attaching a custom domain would silently replace it.
-    3. **Lifecycle**: creates, updates and deletes its own resources, previews included.
-    4. **Helper code**: for everything it sets up, the runtime library ships the code that uses it, so apps never hand-write the plumbing.
-3. **Line in app code**: see App Code.
+1. **Org**: owns its Cloudflare, GitHub, Neon and Resend accounts, their billing, and its domains; it gives its Platform Instance the keys section 16 lists.
+2. **Instance**: owns only what it creates for the apps it deploys, as section 16 says.
+3. **App**: owns its code, `platform.jsonc`, its migrations and its secrets' values, which its admins set on the instance.
+    1. **Tool managers**: its own choice; the platform never requires mise or any other tool manager, and never writes their files, such as `mise.toml`, into an app; what it needs comes through `package.json`.
+    2. **Helper code**: for everything the instance sets up, the runtime library ships the code that uses it, so apps never hand-write the plumbing.
+4. **Line in app code**: see App Code.
 
 ## 6. Domains
 
-1. **Split**: resources are named after the app, and hostnames after the prod hostname; a preview hostname is the prod hostname with `pr-<n>.` in front.
-2. **One zone, many apps**: the project adds its apex domain, such as `example.com`, to Cloudflare once; every app in that account can live in it.
-3. **Prod hostname**: each app picks its own as `hostname` in `platform.jsonc`, either the apex itself or any name below it.
-4. **Zone**: the platform tries the hostname, then each parent name, until one is a zone in the account; that zone is the one it works in.
-5. **Previews**: `pr-<n>.<hostname>`, directly under the app's prod hostname, so changing the prod hostname moves its previews too.
-6. **Email**: prod sends from `noreply@<hostname>`, with Resend's records below that hostname, so the zone's own mail records are never touched; previews never send.
-7. **Attached**: each hostname is a custom domain on its Worker, so Cloudflare makes its DNS record and certificate.
-8. **Hidden values**: `hostname` may be written as `${NAME}`, filled from a gitignored `.env` locally and a GitHub secret in CI, to keep it out of a public repo.
-9. **Examples**:
-
-| Setup | `name` | `hostname` | Zone | Preview for PR 3 | Email from |
-| --- | --- | --- | --- | --- | --- |
-| **App on the apex** | `shop` | `shop.dev` | `shop.dev` | `pr-3.shop.dev` | `noreply@shop.dev` |
-| **App on a subdomain** | `notes` | `notes.example.com` | `example.com` | `pr-3.notes.example.com` | `noreply@notes.example.com` |
-| **Second app, same zone** | `blog` | `blog.example.com` | `example.com` | `pr-3.blog.example.com` | `noreply@blog.example.com` |
-| **Deeper subdomain** | `api` | `api.tools.example.com` | `example.com` | `pr-3.api.tools.example.com` | `noreply@api.tools.example.com` |
+Removed with the per-app deploy: a platform admin gives each app its address on the Platform Instance, and its previews are `pr-<n>.<address>` (section 16, Apps).
 
 ## 7. Resource Identity
 
-1. **Names are identity**: a resource belongs to an app when its name is one the app's names produce, matched in full, never by prefix.
-2. **Namespace**: every name the platform makes is the app name, alone or followed by a suffix that starts with `--`.
-3. **App names**: 3 to 50 characters of `a-z`, `0-9` and single hyphens, starting with a letter; never `--`, so each name splits into app and suffix one way only.
-4. **Length**: 50 leaves room for the longest suffix within the 63-character limit Cloudflare puts on Worker names, bucket names and hostname labels.
-5. **Three or more**: a hostname label with `--` in positions 3 and 4 is reserved for internationalized names, such as `xn--`, so `ab--pr-1` is never made.
-6. **Reserved**: anything in the account named `<app>` or `<app>--…`, and the bucket `celsoft-platform`, belongs to the platform; never create one by hand.
-7. **App claims**: an app name belongs to one repo per Cloudflare account, enforced by a registry.
-    1. **Registry**: the account-wide bucket `celsoft-platform` holds one object per app, `apps/<app>.json`, recording the deploying repo's numeric GitHub ID and its `owner/repo` name.
-    2. **Claim**: the first deploy writes the object through R2's S3 API with `If-None-Match: *`, so of two first deploys only one lands; R2's REST API ignores that condition.
-    3. **Check**: every deploy, cleanup and destroy stops before any change when the claim names a different repo ID; renames and transfers keep the ID, so they pass.
-    4. **Move**: the error names the exact `apps move` command that re-points the claim, for when a different repo is meant to take over.
-    5. **Release**: `destroy` deletes the claim last.
-    6. **Lost registry**: deleting the bucket by hand erases every claim, and each app's next deploy claims its name again.
-8. **Placeholders**: `<app>` is `name` in `platform.jsonc`, `<n>` is the PR number, and `<hostname>` is described under Domains.
-9. **Nothing written on resources**: identity is never stored on a resource, so Workers carry no platform tags and buckets no marker object; email DNS records are the one exception, since Resend chooses their names.
-10. **Destroy**: removes every resource the app's names produce that exists, whatever `platform.jsonc` turns on now; a provider whose key is missing is skipped with a warning.
-11. **Earlier names**: versions before the `--` namespace used `-pr-<n>`, `-files` and `-previews`, with tags and a bucket marker as proof.
-    1. **Prod bucket**: the first deploy on the new version copies `<app>-files` into `<app>--files`, binds the Worker to it, then deletes the old bucket.
-    2. **Old previews**: cleanup and sweep also remove `<app>-pr-<n>` Workers and Hyperdrive configs and the `<app>-previews` bucket, only when they carry the old `app:<app>` tag or marker.
-    3. **Dropped**: that old-name code is removed in the next major.
-12. **Resources**:
-
-<table>
-<thead>
-<tr><th>Resource</th><th>Preview name</th><th>Prod name</th><th>Matched by</th><th>Removed by</th></tr>
-</thead>
-<tbody>
-<tr><td colspan="5"><strong>Cloudflare</strong>. Scope is an account ID, the one account <code>CLOUDFLARE_API_TOKEN</code> reaches, shared by every app in it.</td></tr>
-<tr><td><strong>Worker</strong></td><td><code>&lt;app&gt;--pr-&lt;n&gt;</code></td><td><code>&lt;app&gt;</code></td><td>Exact name</td><td>Cleanup, sweep, destroy</td></tr>
-<tr><td><strong>Hostname</strong></td><td><code>pr-&lt;n&gt;.&lt;hostname&gt;</code></td><td><code>&lt;hostname&gt;</code></td><td>A custom domain of the app's Worker for that PR</td><td>Deleted with its Worker</td></tr>
-<tr><td><strong>Hyperdrive config</strong></td><td><code>&lt;app&gt;--pr-&lt;n&gt;</code></td><td><code>&lt;app&gt;</code></td><td>Exact name</td><td>Cleanup, sweep, destroy</td></tr>
-<tr><td><strong>R2 bucket</strong></td><td><code>&lt;app&gt;--previews</code></td><td><code>&lt;app&gt;--files</code></td><td>Exact name; one preview bucket is shared by every PR</td><td>Destroy; the prod bucket only with <code>--data</code></td></tr>
-<tr><td><strong>App claim</strong></td><td>(none)</td><td><code>apps/&lt;app&gt;.json</code> in <code>celsoft-platform</code></td><td>Exact name</td><td>Destroy, last</td></tr>
-<tr><td><strong>Preview files folder</strong></td><td><code>pr-&lt;n&gt;/</code></td><td>(none)</td><td>Exact name, inside the preview bucket</td><td>Cleanup, sweep, and 14-day expiry</td></tr>
-<tr><td><strong>Email DNS records</strong></td><td>(none)</td><td><code>resend._domainkey.&lt;hostname&gt;</code>, <code>send.&lt;hostname&gt;</code></td><td>Resend chooses the names, so each record's comment field reads <code>managed by @celsoft/platform for &lt;app&gt;</code></td><td>Destroy</td></tr>
-<tr><td colspan="5"><strong>Neon</strong>. Scope is a project ID, <code>NEON_PROJECT_ID</code> in <code>.env.secrets</code> beside the key, kept with the secrets so a public repo never shows it, which every Neon call names and the only project its project-scoped <code>NEON_API_KEY</code> reaches, checked on every run because only a broader key can list projects; each app has its own project, and prod uses the project's default branch, which the project owns.</td></tr>
-<tr><td><strong>Preview branch</strong></td><td><code>pr-&lt;n&gt;</code></td><td>(none)</td><td>Exact name</td><td>Cleanup, sweep, destroy</td></tr>
-<tr><td><strong>Backup branch</strong></td><td>(none)</td><td><code>backup-&lt;time&gt;</code></td><td>Name starting <code>backup-</code></td><td>Deploy keeps the newest 3; <code>destroy --data</code></td></tr>
-<tr><td><strong>Dev branch</strong></td><td>(none)</td><td><code>dev</code></td><td>Exact name</td><td><code>destroy --data</code></td></tr>
-<tr><td colspan="5"><strong>Resend</strong>. Scope is an API key, <code>RESEND_API_KEY</code>, whose account may be shared by several apps; there is no account ID.</td></tr>
-<tr><td><strong>Sending domain</strong></td><td>(none)</td><td><code>&lt;hostname&gt;</code></td><td>Exact name</td><td>Destroy</td></tr>
-<tr><td><strong>Sending key</strong></td><td>(none)</td><td><code>platform &lt;hostname&gt;</code></td><td>Exact name</td><td>Replaced when a Worker lacks it; destroy</td></tr>
-<tr><td colspan="5"><strong>GitHub</strong>. Scope is a repo name, the <code>owner/repo</code> the workflow runs in, from <code>GITHUB_REPOSITORY</code>.</td></tr>
-<tr><td><strong>Preview link comment</strong></td><td>(none)</td><td>(none)</td><td>One per PR; its text starts with the hidden HTML comment <code>&lt;!-- platform-preview --&gt;</code></td><td>Never; edited in place on each push</td></tr>
-</tbody>
-</table>
+Removed with the per-app deploy: the Platform Instance names and places every resource it makes for an app, and remembers what it made (section 16, Apps).
 
 ## 8. Bootstrap
 
-0. **Starting point**: an app's folder after `npm install @celsoft/platform`; an app deployed by a Platform Instance (section 16) needs only the files and local tools, never this deploy.
+0. **Starting point**: an app's folder after `npm install @celsoft/platform`.
     1. **Run**: the demo runs the workspace's CLI with `mise run platform -- <command>`.
-    2. **Follow**: the `celsoft-platform-setup` skill walks every remaining step; each file is written by a command, so the agent never reasons out a config or workflow by hand.
+    2. **Follow**: the `celsoft-platform-setup` skill walks every remaining step; each file is written by a command, so the agent never reasons out a config by hand.
     3. **App files**: `platform new` writes the app's files in place, keeps any already there, fills in `package.json` and `.gitignore`, and installs dependencies; it refuses a folder with a `platform.jsonc`.
-1. **Project steps**: one time, by hand, before the platform can act.
-    1. **Accounts**: create the Cloudflare (Workers Paid) and Neon accounts.
-    2. **Neon project**: create the app's Neon project, on Postgres 18.
-    3. **Tokens**: create the scoped Cloudflare and Neon tokens and paste them into `.env.secrets`.
-2. **Platform steps**: `init`, run from the project's machine; safe to rerun until it completes.
-    1. **Prepare**: ensures a gitignored `.env.secrets` exists with a blank entry for every token, each documented with where to create it, and stops until all are filled.
-    2. **Verify**: confirms each token reaches the zone, Workers and Neon.
-    3. **Store**: saves the tokens as GitHub secrets and creates the `production` and `preview` Environments.
-    4. **Wire**: writes the deploy workflow to the repo.
-3. **Handoff**: after `init`, the next push to the main branch deploys prod, and every PR gets a preview.
+1. **Deploying**: a platform admin adds the app on its Platform Instance (section 16, Apps); the app holds no tokens and runs no deploy of its own.
 
 ## 9. Project Configuration
 
 1. **One file**: `platform.jsonc` at the repo root, validated by a published JSON schema, is everything a project tells the platform.
-    1. **App name**: unique within the Cloudflare account; every resource name derives from it, as Resource Identity describes.
-    2. **Hostname**: the prod hostname in the zone, apex allowed.
-    3. **Worker**: the path to the Worker's entry module.
-    4. **Frontend**: `"frontend": { "dir": "public" }` names the directory holding the built static files, if any; an unknown path reaches the Worker, which answers it with the one 404 page, so a broken link shows as one, unless `"spa": true` answers it with the folder's `index.html` for browser routing (`upgrade` turns a bare folder name into `{ dir, spa: true }`, keeping what it served). When `package.json` has a `build` script, every deploy runs it first, and a failed build stops the deploy with the running version left in place. Output is static: pages search engines must read without JavaScript are rendered at build time by the app's own tool, such as SvelteKit's static adapter or Astro; anything rendered per request is a server page in the platform's Worker (section 13, item 14).
-    5. **Database**: on or off; the Neon project is `NEON_PROJECT_ID`, kept in `.env.secrets` and GitHub secrets beside `NEON_API_KEY` rather than in the file, and `upgrade` moves an older file's `database.neonProject` there; its tables are found in `src/schema.ts` by convention.
-    6. **Auth**: on or off, and whether organizations are on; either can change at any time.
-    7. **Secrets**: the names of the secrets the app needs; values live in GitHub Environments.
-    8. **Compatibility date**: the Workers runtime date the app runs against.
-2. **Variables**: any value may be `${NAME}`, filled from a gitignored `.env` locally and from GitHub secrets in CI, so values the project would rather not publish stay out of the repo and its logs; `init` copies them to GitHub as secrets, because GitHub prints Actions variables in public logs.
-3. **Derived**: everything else comes from that file and the environment, never written by the project.
-    1. **Resource names**: Worker, Neon branch and Hyperdrive config, for prod and each PR.
-    2. **Preview hostnames**: one per PR, under the zone.
-    3. **Wrangler config**: generated at deploy with the real ids and bindings.
+    1. **App name and hostname**: used by `dev`; a Platform Instance ignores both and gives the app its own (section 16).
+    2. **Worker**: the path to the Worker's entry module.
+    3. **Frontend**: `"frontend": { "dir": "public" }` names the directory holding the built static files, if any; an unknown path reaches the Worker, which answers it with the one 404 page, so a broken link shows as one, unless `"spa": true` answers it with the folder's `index.html` for browser routing (`upgrade` turns a bare folder name into `{ dir, spa: true }`, keeping what it served). When `package.json` has a `build` script, every deploy runs it first, and a failed build stops the deploy with the running version left in place. Output is static: pages search engines must read without JavaScript are rendered at build time by the app's own tool, such as SvelteKit's static adapter or Astro; anything rendered per request is a server page in the platform's Worker (section 13, item 14).
+    4. **Database**: on or off; the instance gives the app a Neon project of its own, and `dev` a local Postgres; `upgrade` turns an older file's `database.neonProject` into `true`; its tables are found in `src/schema.ts` by convention.
+    5. **Auth**: on or off, and whether organizations are on; either can change at any time.
+    6. **Secrets**: the names of the secrets the app needs; values are set by its admins on the instance, and for `dev` in a gitignored `.dev.vars`.
+    7. **Compatibility date**: the Workers runtime date the app runs against.
+2. **Variables**: locally, any value may be `${NAME}`, filled from a gitignored `.env`; a Platform Instance refuses them (section 16).
+3. **Derived**: everything else comes from that file and the instance, never written by the project; the Wrangler config is generated at each build with the app's bindings.
 
 ## 10. Deployment Methods
 
-1. **GitHub Actions**: the default; deploys happen without anyone running anything.
-    1. **Triggers**: a push to main deploys prod; PR events create, update or delete previews.
-    2. **Secrets**: app secrets come from the repo's GitHub Environments.
-    3. **Tokens**: the Cloudflare and Neon tokens `init` stored as GitHub secrets.
-2. **Local CLI**: a developer runs a command by hand.
-    1. **Uses**: trying a deploy before CI is wired, debugging, or recovering from a failed run.
-    2. **Secrets and tokens**: both come from a local `.env.secrets` file.
-3. **Same result**: both methods run the same CLI commands, so a deploy behaves identically either way.
+Removed with the per-app deploy: the Platform Instance deploys every app, on pushes and pull requests to its repo (section 16, Apps); locally, `dev` runs it.
 
 ## 11. Lifecycle
 
-1. **Push to main**: deploys prod.
-    1. **Backup**: takes a Neon backup branch of prod, with no compute, keeping only the newest 3.
-    2. **Migrate**: runs migrations against prod, then installs the platform's access triggers and functions, fills any missing stored chains, and writes the app's static points.
-    3. **Connect**: ensures the prod Hyperdrive config.
-    4. **Secrets**: loads `production` Environment secrets onto the Worker.
-    5. **Deploy**: deploys the Worker and attaches the prod hostname, with Cloudflare's placement hint set to the Neon project's region, so the Worker runs next to its database.
-2. **PR opened or pushed**: creates or updates that PR's preview.
-    1. **Branch**: ensures a Neon branch for the PR, copied from prod; a new copy drops prod's auth signing keys, which only prod's secret can decrypt, and Better Auth makes the preview its own. A newly generated auth secret does the same anywhere, and so does a new `dev` branch.
-    2. **Migrate**: runs migrations against that branch, then the same access setup as prod.
-    3. **Connect**: ensures a Hyperdrive config for that branch.
-    4. **Secrets**: loads `preview` Environment secrets onto the preview Worker.
-    5. **Deploy**: deploys the preview Worker and attaches its preview hostname.
-    6. **HTTPS**: waits up to 10 minutes for the new hostname's certificate, retrying an HTTPS request, and fails the run naming the certificate if it never comes; prod waits the same way.
-    7. **Link**: says `live at` and posts or updates the preview link on the PR, only once HTTPS answers.
-3. **PR closed**: deletes that PR's preview.
-    1. **Trigger**: `pull_request_target`, because GitHub can skip a `pull_request` run for a close when the PR's test merge commit is missing; it still runs only for the repo's own PRs.
-    2. **Code**: the job checks out the PR's last commit, so the version that made the preview, and its `platform.jsonc`, clean it up.
-    3. **By what exists**: cleanup removes whatever it finds for that PR, not only what the config says it made; see Resource Identity.
-    4. **Worker**: deletes the preview Worker, its hostname with it.
-    5. **Connect**: deletes its Hyperdrive config.
-    6. **Branch**: deletes its Neon branch.
-    7. **Files**: deletes the PR's folder in the preview bucket.
-4. **Daily sweep**: a scheduled run lists every preview, asks GitHub which PRs are still open, and cleans up the rest, for any close whose cleanup never ran.
-5. **Rules**: hold for every event.
-    1. **Create or reuse**: every step finds by name first, so reruns are safe.
-    2. **One run per PR**: a new push cancels the PR's run in progress.
-    3. **Fail early**: a failed migration stops the run before deploy, leaving the running version in place.
-    4. **Fork PRs**: get no secrets, so no preview.
+Removed with the per-app deploy: the instance's runs back up, migrate, connect and deploy prod, make and remove previews, and clean up (section 16, Apps, Deploying).
 
 ## 12. Platform Components
 
-1. **CLI**: holds all platform logic.
-    1. **`init`**: the bootstrap's platform steps; rerunning it rewrites the workflow.
-    2. **`deploy`**: deploys prod.
-    3. **`dev`**: runs the app locally against its own `dev` Neon branch, with email captured to the terminal; regenerates migrations on start; when `package.json` has a `dev` script it also starts the frontend's dev server, which forwards the Worker's paths to the local Worker, so edits reload instantly; the package's Vite plugin sets that forwarding up.
-    4. **`preview`**: creates or updates a PR's preview.
-    5. **`cleanup`**: deletes a PR's preview.
-    6. **`ci`**: run by the workflow; reads the GitHub event and runs `deploy`, `preview` or `cleanup`.
-    7. **`db generate`**: writes new migrations from the platform's tables and the app's schema; `--custom <name>` writes an empty one the app fills with its own SQL, such as moving data; `--rename <old>=<new>` and `--create <new>` answer drizzle-kit's rename questions.
-    8. **`destroy`**: deletes everything the platform created for an app, prod and previews; `--data` also drops the prod database's tables. It lists what will go, makes the user type the app's name, then asks a final Y/N.
-    9. **`upgrade`**: the one command that rewrites an older `platform.jsonc` to the current shape, and adds what `new` now writes that the app lacks, never changing what the app has: a test script and vitest when it has no test script, and `embedded-postgres` when it has none.
-    10. **`previews`**: lists every preview that exists, with its pull request's state and the pieces found; changes nothing.
-    11. **`apps move`**: gives the app's name to the repo it runs in; only ever suggested by the error that needs it.
-    12. **`db run <file> --pr <n>`**: runs a file of SQL on a preview's database in one transaction, such as load test data; it refuses prod.
-    13. **`db stats [--pr <n>] [--reset]`**: lists the database's costliest queries from `pg_stat_statements`, turning it on the first time; `--reset` clears the counts before a measured run.
-    14. **`--dry-run`**: prints what would be created, changed or deleted, and changes nothing; `new` lists the files it would write and keep and the install it would run; commands with no dry run (`skills`, `generate`, `upgrade`, `db generate`, `db stats --reset`) refuse the flag rather than ignore it.
-    15. **Alignment checks**: every run stops with a fix if `platform.jsonc` has an older shape, the workflow differs from what `init` writes, or the schema has changes with no generated migration.
-    16. **Resource modules**: one per resource (Worker, hostname, Neon branch, Hyperdrive config, secrets), each able to find, ensure and destroy it.
+1. **CLI**: the framework's local tools; nothing in it deploys. The commands earlier versions had that deployed (`init`, `deploy`, `preview`, `cleanup`, `previews`, `sweep`, `ci`, `destroy`, `apps move`, `owner reset`, `db run`, `db stats`) say they are gone.
+    1. **`dev`**: runs the app locally on a Postgres of its own, from the app's `embedded-postgres` on a localhost port and kept between runs, with email captured to the terminal and the app's secrets from a gitignored `.dev.vars`; generates and applies migrations, the access triggers, static points and page tables on start; when `package.json` has a `dev` script it also starts the frontend's dev server, which forwards the Worker's paths to the local Worker, so edits reload instantly; the package's Vite plugin sets that forwarding up.
+    2. **`db generate`**: writes new migrations from the platform's tables and the app's schema; `--custom <name>` writes an empty one the app fills with its own SQL, such as moving data; `--rename <old>=<new>` and `--create <new>` answer drizzle-kit's rename questions.
+    3. **`upgrade`**: the one command that rewrites an older `platform.jsonc` to the current shape, and adds what `new` now writes that the app lacks, never changing what the app has: a test script and vitest when it has no test script, and `embedded-postgres` when it has none.
+    4. **`--dry-run`**: `new` lists the files it would write and keep and the install it would run, changing nothing; every other command refuses the flag rather than ignore it.
+    5. **Alignment checks**: every run stops with a fix if `platform.jsonc` has an older shape, or, in `dev`, the schema has changes `db generate` cannot answer.
+    6. **For the instance's build**: `dist/config.js`, `dist/generate.js`, `dist/adapters/drizzle.js` and `dist/wrangler-config.js`, with `wrangler` a dependency, are what the instance's build machine loads from the version an app installed; they keep working across versions.
 2. **Runtime library**: imported by the app's Worker; `defineApp` and its helpers, listed in App Code.
 3. **App template**: the package ships `template/`, which `platform new` writes into a new app, already wired to the platform.
 4. **Agent skills**: the package ships `skills/`, each a `SKILL.md`, describing how to work on an app at that version.
     1. **Version-matched**: they live in `node_modules/@celsoft/platform/skills/`, so upgrading the package upgrades them.
     2. **Copied for Claude Code**: `skills` copies them into the app's `.claude/skills/`, gitignored; `generate`, which runs on install, copies them again, so the copies always match the installed version.
     3. **Found through AGENTS.md**: the same commands write a marked block into the app's `AGENTS.md` pointing other agents at them, and rewrite only that block.
-    4. **Two skills**: `celsoft-platform-setup` for creating an app and its first deploy, `celsoft-platform` for changing one.
+    4. **Two skills**: `celsoft-platform-setup` for creating an app and getting it deployed, `celsoft-platform` for changing one.
     5. **Kept current**: every change to what apps write or run updates the skills in the same pull request.
-5. **Deploy workflow**: written into the project by `init`; installs dependencies and runs `platform ci`.
-    1. **Environment**: picks `production` for main and `preview` for PRs, which decides the secrets the job receives.
-    2. **Concurrency**: cancels a PR's run in progress when a new one starts.
 
 ## 13. App Code
 
@@ -234,7 +105,7 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
 4. **Schema and migrations**: one flow for the platform's tables and the app's.
     1. **Tables**: the app defines its tables with Drizzle in `src/schema.ts` and references users through `user` from `@celsoft/platform/schema`.
     2. **Generate**: `platform db generate` (and `platform dev` on start) runs `drizzle-kit` over the platform's tables, auth when on, and the app's file, writing timestamped SQL files to `drizzle/` for the app to review and commit.
-    3. **Apply**: every deploy applies new files with Drizzle's migrator, against prod after its backup, each PR's own branch, or the `dev` branch locally; the app has no migration script or setting.
+    3. **Apply**: every deploy applies new files with Drizzle's migrator, against prod after its backup or each PR's own branch, and `dev` against its local database; the app has no migration script or setting.
     4. **Check**: `platform ci` stops a run whose schema has changes with no generated migration; CI never generates, because whether a name was renamed is the app's call.
     5. **Renames**: when a name disappears as another appears, drizzle-kit asks whether it was renamed; the platform never shows its terminal prompt, and answers from `--rename <old>=<new>` and `--create <new>` instead.
         1. **Unanswered**: `db generate`, and `dev` on start, stop with each question and the flags that answer it, and write nothing to `drizzle/`.
@@ -272,7 +143,7 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
     3. **Cookie cache**: the session cookie carries a signed copy for 1 minute, so a request with a fresh cookie finds its caller without a query, and an active browser pays one session query a minute; a revoked session or a ban reaches every browser within that minute. Better Auth is built once per Worker instance, reaching each request's own connection, and the JWT plugin signs no `set-auth-jwt` header, so finding the session runs no plugin queries either.
     4. **Rate limits**: the Workers rate limiting binding guards sign-in and reset by email address and sign-up by client IP, with no database involved; counts are approximate per Cloudflare location. Every app also limits each caller on `/api/*`, server pages and `/mcp` to `rateLimit` requests a minute from `platform.jsonc`, 1,200 by default, counted per signed-in person, per API token, or per address when signed out, and answers 429 over it, so one caller cannot spend everyone's capacity. A token's allowance is spent before the token is looked up, so a refused token costs no query; a token that fails its check also spends from its sender's address, and an address with none left is refused for a minute before any lookup, so a stream of fake tokens cannot each claim a fresh allowance.
     5. **First owner**: the first account an app creates is saved with the owner role, chosen before the account is written so the sign-up reply and session say so; two sign-ups at the same instant on a new app may both become owner, which is accepted.
-    6. **Owner recovery**: `npx @celsoft/platform owner reset <email>` makes that account the owner and sets a password typed into the terminal; only people holding the project's tokens can run it, and they already control the app, so no recovery secret ever exists or appears on a screen.
+    6. **Owner recovery**: the per-app `owner reset` went with the deploy commands; recovering an owner moves to the app's admins on the Platform Instance, not built yet.
     7. **Signup**: invite-only once the app has its owner.
         1. **Rule**: sign-up is open until the first account exists, which becomes the owner; after that, every sign-up route on the server needs an invitation for that address.
         2. **Setting**: `"auth": { "signup": "invite" }` in `platform.jsonc`, shown in every new app's file by the template, as a comment beside the auth line it belongs to, since the template starts without auth; `"open"` reopens sign-up, and a file without it counts as `"invite"`. The deploy hands it to the Worker as `AUTH_SIGNUP`.
@@ -281,7 +152,7 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
         5. **Invitations**: one email address each, 14 days, used up when that address signs up; the address is confirmed by email as today, so a forwarded link helps no one else.
         6. **Screen and calls**: `/invites`, like `/tokens`, where the owner and admins invite by email, see open invitations and revoke them; the same calls are `app.invites` in code and `/api/platform/invites` for browsers; the email links to `/signup?email=...`.
         7. **Refusal**: the Worker checks `/api/auth/sign-up/email` before Better Auth sees it, and refuses an uninvited address with a 403 and "This app is invite-only; ask an admin for an invitation", the same whether or not it has an account. The table is `signup_invite`, in the platform's schema, so `db generate` adds it to each app's migrations.
-        8. **Rollout**: upgrading closes sign-up for every app with an owner, the demo included, said in the release notes; previews follow prod's rule. The smoke test puts its test owner's invitation into the preview's database with `db run`, makes it the owner with `owner reset`, and invites everyone else through `/api/platform/invites`; the load test invites its user with `db run`.
+        8. **Rollout**: upgrading closes sign-up for every app with an owner, the demo included, said in the release notes; previews follow prod's rule.
     8. **Organizations**: the platform's own organizations, teams, members and invitations, behind `auth.organizations` in `platform.jsonc`, replacing Better Auth's organization plugin so no role checks run beside control points; turning it off hides its routes and keeps its tables and data.
         1. **Names**: an organization is the top-level group people join, and a team is a group inside an organization; teams hold no teams. Docs, the skill and the demo use both words only that way.
         2. **No roles**: members carry no roles; who may invite, remove, create teams or change settings is decided by control points, and the built-in Admins team does what an admin role would.
@@ -393,23 +264,19 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
 
 1. **Versioning**: the CLI and runtime library release together under one version.
     1. **One build**: the demo depends on the workspace's own build (`workspace:*`), so it always runs the CLI and runtime beside it in the repo.
-    2. **Stable workflow**: the workflow holds no logic, so it rarely changes, and rerunning `init` updates it when it does.
     3. **Template**: used only to create an app, never rewritten; `upgrade` adds only the template's files and entries an app lacks.
     4. **One Drizzle**: `drizzle-orm` is a peer dependency, so the app and the platform share one installed copy.
-2. **Tested**: any PR that changes the platform version gets a preview with the new version and a prod `--dry-run` of the prod-only steps.
-3. **Detection**: the platform acts on what exists, not on version numbers.
-    1. **Converge**: every run compares the cloud to what the version wants and fixes the difference.
-    2. **Structural changes**: a resource module also finds a resource's old form and converts it.
-    3. **Config shape**: the CLI recognizes an older `platform.jsonc` by its fields, with no version number for anyone to write; other commands stop and point to `upgrade`, which rewrites it for the project to review and commit.
-4. **Release rules**: what each kind of release may do.
+2. **Detection**: the platform acts on what exists, not on version numbers.
+    1. **Builds**: the instance builds each app with the framework version it installed, so apps upgrade one at a time.
+    2. **Config shape**: the CLI recognizes an older `platform.jsonc` by its fields, with no version number for anyone to write; other commands stop and point to `upgrade`, which rewrites it for the project to review and commit.
+3. **Release rules**: what each kind of release may do.
     1. **Minor and patch**: never require project changes beyond committing the migration `db generate` writes when the platform's tables change.
     2. **Compatible within a major**: resource changes only add, so mixed versions and rollbacks keep working.
-    3. **Majors only**: breaking runtime changes, new token permissions and new secrets.
-    4. **Preflight**: every run checks tokens and secrets first and stops with exact fix instructions.
-    5. **One major at a time**: projects never skip a major.
-    6. **Latest major**: the only version that gets fixes.
-    7. **Additive**: a new feature ships in a minor release, off until a project turns it on in `platform.jsonc`.
-5. **Compatibility date**: set by the project in `platform.jsonc`, never changed by the platform.
+    3. **Majors only**: breaking runtime changes and new secrets.
+    4. **One major at a time**: projects never skip a major.
+    5. **Latest major**: the only version that gets fixes.
+    6. **Additive**: a new feature ships in a minor release, off until a project turns it on in `platform.jsonc`.
+4. **Compatibility date**: set by the project in `platform.jsonc`, never changed by the platform.
 
 ## 15. Testing
 
@@ -419,11 +286,11 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
         1. **Auth and email**: sign-up, login, verification and reset emails.
         2. **Files**: attachments on notes.
         3. **Live rooms**: team notes inside an organization, changing live with presence.
-        4. **MCP**: team notes are tools, plus an MCP-only tool listing the user's teams; the preview smoke test signs in as an AI client and calls them.
+        4. **MCP**: team notes are tools, plus an MCP-only tool listing the user's teams; the demo's tests sign in as an AI client and call them.
         5. **Access**: personal notes shared by email and by link, with a list of notes shared with you.
-    3. **No CI deploy**: CI never deploys the demo; apps deploy through the Platform Instance (section 16), and the framework's deploy commands are going away.
+    3. **No CI deploy**: CI never deploys the demo; apps deploy through the Platform Instance (section 16), and the framework has no deploy commands.
     4. **Release**: each push to main runs the platform's tests and template test, then publishes `@celsoft/platform` to npm when its version is new; the instance is never published, since each org's copy of the repo is what it runs.
-2. **Fast tests**: resource modules run against in-memory fakes, covering every event's steps with no cloud account.
+2. **Fast tests**: the instance's deploy steps run against in-memory fakes of Cloudflare, Neon, Resend and GitHub, with no cloud account.
 3. **Template test**: scaffolds an app from the template, builds it, and runs the test the template ships.
 4. **App tests**: `@celsoft/platform/testing` runs an app's real runtime in its own tests, never a mock of the platform.
     1. **Why the platform**: apps reach the database, files, email and auth only through `app`, so only the platform can build one for a test.
@@ -433,7 +300,7 @@ A repo each org copies and deploys as its Platform Instance (section 16). Inside
     5. **Calls**: through the same client browsers use, as a signed-up person, an API token, or no one; sign-up goes through the app's own, inviting the address when sign-up needs it.
     6. **Tool versions**: through `package.json`, never a tool manager's files: Postgres from the app's `embedded-postgres` dev dependency, prebuilt for each machine, or else one on the `PATH`; Node 24 or later in the platform's `engines`, checked by every command.
     7. **Demo**: tests itself this way, as any app would.
-6. **Fork PRs**: get no secrets, so a maintainer runs the end-to-end tests before merging.
+5. **Fork PRs**: get no previews; a maintainer runs the tests before merging.
 
 ## 16. Platform Instance
 
@@ -542,4 +409,4 @@ The direction the platform is taking: instead of each app deploying the platform
         7. **Previews** capture email; those that email `previews.sendEmailTo` send from the domain prod uses.
 17. **Removing an app**: a platform admin types its name to confirm; the instance deletes its Workers, previews, connections, keys and DNS records, and its sending domain once no app sends from it, and with **Also delete its database and files**, its Neon project and buckets too; without it they stay, and adding the app back by the same name finds them. The instance remembers each Hyperdrive connection, bucket and sending domain it made, and never uses, changes or deletes one of the account's others that shares an app's name: adding the app is refused, naming it. The default sender cannot be removed while other apps send email, until another is chosen in Settings, Email.
 18. **Updating the instance**: the instance learns its repo, the one Deploy to Cloudflare made, from setup step 2, and Sources shows it as its own Source; the instance checks `celsoft-com/platform` the same way and shows a newer version, and the super admin's **Update** merges it into that repo, which Workers Builds deploys. A repo made by the button holds a copy of the source's files without its history, so the first merge takes the source's changes since the last source commit older than the repo's first commit, and links the histories from then on.
-19. **Later**: how today's per-app CLI and skills give way to the instance.
+19. **The framework's part**: `@celsoft/platform` keeps the runtime, testing and local tools (`dev`, the Vite plugin, `db generate`) and nothing that deploys; framework-only deploy steps (access triggers, static points, page tables, forgetting signing keys) still run from the framework the app installed during the instance's build, and may later become migrations the framework ships.

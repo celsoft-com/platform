@@ -5,10 +5,11 @@ description: "MUST READ before changing an app built on @celsoft/platform: its e
 
 # Working on a @celsoft/platform app
 
-The app runs on Cloudflare Workers with a Neon Postgres database. The platform owns the Worker,
-the cloud resources and the deploys; the app writes its endpoints, tables and pages. Run every
-command as `npx @celsoft/platform <command>` from the app's folder. To create an app or deploy it
-for the first time, follow the `celsoft-platform-setup` skill instead.
+The app runs on Cloudflare Workers with a Neon Postgres database. The org's Platform Instance
+owns the Worker, the cloud resources and the deploys, from the app's repo; the app writes its
+endpoints, tables and pages. Run every command as `npx @celsoft/platform <command>` from the app's
+folder; none of them deploys. To create an app or run it for the first time, follow the
+`celsoft-platform-setup` skill instead.
 
 ## Files
 
@@ -19,8 +20,8 @@ for the first time, follow the `celsoft-platform-setup` skill instead.
 | `src/schema.ts` | The app | Drizzle tables; `id()` and `timestamps()` from `@celsoft/platform/schema` |
 | Frontend (`frontend` in `platform.jsonc`) | The app | Static files, or a `build` script's output; anything rendered per request is a server page |
 | `drizzle/` | `db generate` | Commit; never edit |
-| `.github/workflows/platform.yml` | `init` | Commit; never edit |
 | `.platform/` | The platform | Gitignored; regenerated on install, `dev` and deploy; never edit |
+| `.dev.vars` | The person | The app's own secrets for `dev`; gitignored; never read |
 | `src/*.test.ts` | The app | Tests through `@celsoft/platform/testing`; see Testing |
 
 ## Endpoints
@@ -159,11 +160,11 @@ export async function getSettings(app: App<typeof schema>, id: string) {
 }
 ```
 
-**App secrets:** list each in `platform.jsonc` as `"secrets": ["STRIPE_KEY"]`, put its value in `.env.secrets` beside the deploy tokens, and run `npx @celsoft/platform init`, which stores it as a GitHub secret the workflow passes on; `deploy`, `preview` and `dev` hand it to the Worker as `app.env.STRIPE_KEY` and stop, naming it, when it has no value. `App<typeof schema, { STRIPE_KEY: string }>` types it, and a test passes its own value with `testApp(app, { env: { STRIPE_KEY: "test" } })`.
+**App secrets:** list each in `platform.jsonc` as `"secrets": ["STRIPE_KEY"]`; the app's admins set its value on the app's page in the Platform Instance, and for `dev` it goes in `.dev.vars` beside `platform.jsonc` as `STRIPE_KEY=...`. The Worker gets it as `app.env.STRIPE_KEY`, and `dev` stops, naming it, when it has no value. `App<typeof schema, { STRIPE_KEY: string }>` types it, and a test passes its own value with `testApp(app, { env: { STRIPE_KEY: "test" } })`.
 
 `app.env.APP_URL` is the app's own address with no trailing slash: the prod hostname, `https://pr-4.<preview zone>` on preview 4, and the local address in `dev`. Build absolute links from it, such as share links and the MCP address, since an endpoint never sees the request.
 
-`app.env.DEPLOY_TARGET` is `"production"`, `"preview"`, `"dev"` or `"test"`; `DEPLOY_AT` is when that deploy or `dev` run started, as an ISO time; `DEPLOY_COMMIT` and `DEPLOY_BRANCH` name the commit and branch it was made from (in CI, a pull request's own head, not its merge commit), and are absent under `testApp`. Show which deploy served a page from them rather than writing a stamp at build time.
+`app.env.DEPLOY_TARGET` is `"production"`, `"preview"`, `"dev"` or `"test"`; `DEPLOY_AT` is when that deploy or `dev` run started, as an ISO time; `DEPLOY_COMMIT` and `DEPLOY_BRANCH` name the commit and branch it was made from, and are absent under `testApp`. Show which deploy served a page from them rather than writing a stamp at build time.
 
 ## Redirects
 
@@ -210,7 +211,7 @@ With `"access": true`, the platform keeps who may do what to the app's resources
 1. **A point per resource:** `await app.db.transaction(async (tx) => { ...insert...; await app.access.in(tx).create(row.id, { parent, inherit }); })`.
    The id is the resource's own id, any globally unique string; ids starting `organization:` or `team:` are the platform's. Whoever creates it gets `manage`; creating needs a signed-in user and, with a `parent`, `create` on it.
 2. **Levels:** `read` < `create` < `write` < `delete` < `manage`; each includes those below.
-3. **Principals:** a person (`{ user }` or a confirmed `{ email }`), `{ team }`, `{ organization }`, `{ everyone: true }` (read only, signed in or not) and `{ owner: true }`, whoever has the owner role when the check runs, so `owner reset` moves it.
+3. **Principals:** a person (`{ user }` or a confirmed `{ email }`), `{ team }`, `{ organization }`, `{ everyone: true }` (read only, signed in or not) and `{ owner: true }`, whoever has the owner role when the check runs, so moving the owner role moves it.
 4. **Inheritance:** with `inherit: true` a point also uses its parent's grants, up to the first point that does not inherit. Each principal stops at its nearest grant and the highest wins, so a grant to a person on a note can lower that person there, while a grant to a whole organization never lowers its teams.
 5. **Grants:** `app.access.grant(point, to, level, { email: { path: "/notes/7" } })`, `revoke`, `grants`, `inherit(point, true)`; all need `manage`. A new grant to a person emails them a link to `path` (`email: false` sends none). Points under an organization take only its own teams and organization, plus people and Everyone.
 6. **Links:** `app.access.link(point, level, { expires, label })` returns `{ id, token }`, at most `write`, good on that one point only; `links(point)` lists each link's `id`, `level`, `label`, `expiresAt` and `createdAt`, and `revokeLink(point, id)` ends one, all needing `manage`; build addresses such as `/#note=7&link=<token>`, and `call()` sends the `#link=` token as the `x-access-link` header and keeps it as a cookie, so plain `<a href>` downloads count it too. Endpoints a signed-out link holder uses go under `/api/public/`.
@@ -232,7 +233,7 @@ The platform keeps its own work per request near zero; keep the app's the same:
 3. **Lists:** filter and page in the query, `.where(and(eq(notes.userId, me.id), await app.access.readable(notes.id))).limit(50)`, by an indexed column first; never check rows one by one in code.
 4. **Lookups:** load related names for many rows with one `inArray` query, never one query per row.
 5. **Checks:** asking the same point's level twice in a request costs nothing the second time.
-6. **Seeing it:** previews and `dev` answer every request with a `Server-Timing` header listing each query and its time; the browser's network panel shows it under Timing. Prod logs it for one request in 100, in the Worker's logs, and `db stats` lists the costliest queries.
+6. **Seeing it:** previews and `dev` answer every request with a `Server-Timing` header listing each query and its time; the browser's network panel shows it under Timing. Prod logs it for one request in 100, in the Worker's logs.
 7. **Pages:** the browser should make one request per action, and redraw only what changed.
 8. **Repeat reads:** a JSON read gets an `ETag`, and an unchanged repeat answers `304` by itself; send `cache-control: no-store` on a response that must never be kept, even privately.
 
@@ -263,13 +264,13 @@ With `"auth": { "apiTokens": true }`, people make personal tokens for scripts:
    For data changes, `db generate --custom <name>` writes an empty migration to fill with SQL; it is the one `drizzle/` file you edit, before it is deployed.
    When a table, column or other name disappears as another appears, drizzle-kit asks whether it was renamed; `db generate` stops, writes nothing, and lists each question with the flags that answer it.
    Answer with `--rename <old>=<new>` or `--create <new>`, such as `--rename users=accounts` or `--rename accounts.full_name=accounts.name`, and run it again; a renamed table can raise new questions about its columns.
-2. **Deploy** applies new migrations; it stops before any change when the schema has changes with no generated migration.
+2. **Deploy** applies new migrations, and `dev` applies them on start; a deploy stops before any change when the schema has changes with no generated migration.
 3. **Auth tables** come from the platform; reference users with `user.id` from `@celsoft/platform/schema`.
 4. **Ids** are `uuid` filled by Postgres's `uuidv7()`; never supply them.
 
 ## Features in `platform.jsonc`
 
-1. **`database`:** `true` turns on a Neon database, in the project `NEON_PROJECT_ID` names in `.env.secrets` beside `NEON_API_KEY`; prod, each preview and `dev` get their own branch. An older `"database": { "neonProject": ... }` stops every command until `npx @celsoft/platform upgrade` moves the id to `.env.secrets`; then run `init` to store it in GitHub.
+1. **`database`:** `true` turns on a Postgres database: a Neon project of the app's own from the Platform Instance, with a branch per preview, and in `dev` a local Postgres kept between runs. An older `"database": { "neonProject": ... }` stops every command until `npx @celsoft/platform upgrade` makes it `true`.
 2. **`email`:** sending from `noreply@<hostname>` through Resend (under a Platform Instance, from the default sender app's domain under the app's own name, unless the app is set to send from its own); previews and `dev` capture email instead of sending, except that previews really email the addresses in `"previews": { "sendEmailTo": ["*@yourcompany.com"] }`, so testers can confirm accounts and receive sharing emails.
 3. **`auth`:** sign-up and sign-in at `/login`, `/signup`, `/forgot`, `/reset`; `{ "organizations": true }` adds organizations and teams, and `{ "apiTokens": true }` personal API tokens; see those sections above. Needs `database` and `email`.
    `"signup"` is `"invite"` unless set to `"open"`: the first account is saved as the owner, and its sign-up reply and session say `role: "owner"`; after it, only invited addresses may sign up. The owner and admins invite at `/invites`, or in code with `app.invites.create(email)`, `list()` and `revoke(id)`; an open organization invitation or a share to an address also lets that address sign up. Never build a sign-up path around it; to open sign-up, set `"open"`.
@@ -315,20 +316,17 @@ it("lists items to the signed-in person", async () => {
 | --- | --- |
 | `skills` | Copies these skills into `.claude/skills/`; also runs on install |
 | `new` | Writes a new app's files; see `celsoft-platform-setup` |
-| `dev` | Runs the app locally on its own `dev` database branch; starts the `dev` script beside it, with `plugins: [platform()]` from `@celsoft/platform/vite` |
+| `dev` | Runs the app locally on a Postgres of its own, migrated on start, with its secrets from `.dev.vars`; starts the `dev` script beside it, with `plugins: [platform()]` from `@celsoft/platform/vite` |
 | `db generate` | Writes migrations for schema changes; `--rename <old>=<new>` and `--create <new>` answer its rename questions |
-| `generate` | Rewrites `.platform/`; also runs on install, and before `dev`, `deploy` and `preview`. It first runs the app's own `generate` script, if `package.json` has one, which writes modules the Worker imports, such as content built from `docs/*.md`; gitignore them, and never call `platform generate` from it |
-| `deploy` / `preview <pr>` | Deploy prod or a PR's preview; CI runs these on push and on pull requests; each runs `generate` (and with it the app's own `generate` script), then the app's `build` script and then its `test` script, each if `package.json` has one, so the frontend it bundles ships in the deploy and a failed build or test deploys nothing; each says `live at` once the hostname answers over HTTPS, waiting up to 10 minutes for a new certificate |
-| `previews` | Lists the previews that exist |
-| `owner reset <email>` | Makes that account the owner and sets its password |
-| `db stats [--pr <n>] [--reset]` | Lists the costliest queries, or clears the counts |
-| `db run <file> --pr <n>` | Runs a SQL file on a preview's database, such as load test data |
+| `generate` | Rewrites `.platform/`; also runs on install, before `dev`, and in every deploy. It first runs the app's own `generate` script, if `package.json` has one, which writes modules the Worker imports, such as content built from `docs/*.md`; gitignore them, and never call `platform generate` from it |
 | `upgrade` | After installing a newer version: rewrites an older `platform.jsonc`, and adds what `new` now writes and the app lacks, such as a test script and `embedded-postgres`, keeping what the app has; review and commit |
-| `--dry-run` | Shows what would change, writing nothing; `new` lists the files it would write and keep; `skills`, `generate`, `upgrade`, `db generate` and `db stats --reset` refuse it |
+| `--dry-run` | `new` lists the files it would write and keep, writing nothing; every other command refuses it |
+
+**Deploys:** the Platform Instance deploys every push to the default branch as prod and every pull request as a preview: it installs by the lockfile, runs the app's `build` and `test` scripts if `package.json` has them, then generates, migrates and bundles with the framework version the app installed, so a failed build or test deploys nothing. Each run's steps show on the app's page there.
 
 ## Rules
 
-1. **Never edit generated files:** `drizzle/` (except a new `--custom` migration), the workflow and `.platform/`; regenerate them instead.
-2. **Never read or print** `.env.secrets`; it holds the deploy tokens.
+1. **Never edit generated files:** `drizzle/` (except a new `--custom` migration) and `.platform/`; regenerate them instead.
+2. **Never read or print** `.dev.vars`; it holds the app's secrets.
 3. **Resource names are reserved:** anything in the Cloudflare account named after the app, or the app followed by `--`, belongs to the platform.
 4. **Failures stop the run:** a failed build, migration or check leaves the running version in place; fix the cause rather than working around it.

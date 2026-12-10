@@ -93,7 +93,7 @@ export function parseConfig(text: string, source = CONFIG_FILE, vars: Record<str
 
   const missing = configVariables(text).filter((name) => !vars[name]);
   if (missing.length > 0) {
-    throw new ConfigError(`${source} uses ${missing.join(", ")}; set them in .env, then run \`npx @celsoft/platform init\` to copy them to GitHub`);
+    throw new ConfigError(`${source} uses ${missing.join(", ")}; set them in .env`);
   }
   const raw = substitute(parsed, vars);
 

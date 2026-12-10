@@ -428,7 +428,7 @@ export const accessGrant = pgTable(
     teamId: uuid("team_id").references(() => team.id, { onDelete: "cascade" }),
     organizationId: uuid("organization_id").references(() => organization.id, { onDelete: "cascade" }),
     everyone: boolean("everyone"),
-    // Whoever has the owner role when a check runs, so `owner reset` moves the grant with it.
+    // Whoever has the owner role when a check runs, so a new owner takes the grant with it.
     owner: boolean("owner"),
     email: text("email"),
     level: smallint("level").notNull(),
