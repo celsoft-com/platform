@@ -800,6 +800,45 @@ describe("sending email", () => {
     expect(world.records.map((r) => r.name)).not.toContain("resend._domainkey.pages.acme.dev");
   });
 
+  test("an app set to send from a domain Resend already holds sends from it at Resend's limit, and keeps it when it moves there", async () => {
+    world.mailDomains.push({ id: "mds", name: "sean.acme.dev", status: "verified", records: [] });
+    world.domainLimit = 1;
+    const SEAN: Placed = { ...APP, name: "sean", address: "new-sean.acme.dev", mailDomain: "sean.acme.dev" };
+    const r = run({ app: "sean" });
+    const { patch } = await deploy(env(), SEAN, r, async () => {});
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.acme.dev"]);
+    expect(world.records.map((rec) => rec.name).filter((n) => n.includes("sean"))).toEqual([]);
+    expect(vars()).toMatchObject({ EMAIL_MODE: "send", EMAIL_FROM: "noreply@sean.acme.dev" });
+    expect(world.keys.map((k) => k.name)).toEqual(["platform new-sean.acme.dev from sean.acme.dev"]);
+    expect(patch.sending).toBe("sean.acme.dev");
+    // It counts as the app's own domain: the first to send, it is the default sender, sharing sean.acme.dev.
+    expect(sender).toEqual({ app: "sean", domain: "sean.acme.dev" });
+    expect(owned.has("maildomain:sean.acme.dev")).toBe(false);
+    expect(r.done.join("\n")).toContain("Email sends from noreply@sean.acme.dev, a sending domain Resend already holds.");
+
+    // Moving to that address changes nothing about email, and never deletes the domain.
+    world.scripts.set("sean", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    world.upload = undefined;
+    const moved = { ...SEAN, address: "sean.acme.dev", sending: "sean.acme.dev", moved: [{ address: "new-sean.acme.dev", zone: APP.zone }] };
+    const after = await deploy(env(), moved, run({ app: "sean" }), async () => {});
+    expect("sending" in after.patch).toBe(false);
+    expect(vars().EMAIL_FROM).toBe("noreply@sean.acme.dev");
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.acme.dev"]);
+    expect(sender).toEqual({ app: "sean", domain: "sean.acme.dev" });
+    await remove(env(), { ...moved, moved: undefined }, false, []);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.acme.dev"]);
+  });
+
+  test("an app set to send from a domain Resend no longer holds, or has not verified, is refused before anything changes", async () => {
+    const SEAN: Placed = { ...APP, name: "sean", address: "new-sean.acme.dev", mailDomain: "sean.acme.dev" };
+    await expect(deploy(env(), SEAN, run({ app: "sean" }), async () => {})).rejects.toThrow("The app is set to send from sean.acme.dev, and Resend no longer holds it");
+    world.mailDomains.push({ id: "mds", name: "sean.acme.dev", status: "pending", records: [] });
+    await expect(deploy(env(), SEAN, run({ app: "sean" }), async () => {})).rejects.toThrow("The app is set to send from sean.acme.dev, and Resend has not verified it");
+    untouched();
+    expect(sender).toBeUndefined();
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.acme.dev"]);
+  });
+
   test("removing or moving an app never deletes a sending domain the instance did not make", async () => {
     world.mailDomains.push({ id: "mds", name: "pages.acme.dev", status: "verified", records: [] });
     world.records.push({ id: "rs", type: "TXT", name: "resend._domainkey.pages.acme.dev", content: "p=key", comment: "managed by @celsoft/platform for pages" });

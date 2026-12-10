@@ -35,6 +35,9 @@ let githubSkipsApp: boolean;
 // Whether the instance's app is installed on its owner, acme, at all.
 let ownerInstalled: boolean;
 let readTokens: Record<string, string>[];
+// Resend's sending domains, and the platform.jsonc the Source holds.
+let mailDomains: { id: string; name: string; status: string }[];
+let configText: string;
 const SOURCE_COMMIT = "e".repeat(40);
 
 beforeAll(async () => {
@@ -57,6 +60,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return ok({ id: "p1", name: "platform super admin", include: policy.map((email) => ({ email: { email } })) });
     }
   }
+  if (url.host === "api.resend.com" && url.pathname === "/domains") return Response.json({ data: mailDomains });
   if (url.host === "github.com" && url.pathname === "/login/oauth/access_token") {
     const b = JSON.parse(String(init?.body)) as { code: string; client_secret: string };
     return Response.json(b.code === "good" && b.client_secret === "client-secret" ? { access_token: "gho_user" } : { error: "bad_verification_code", error_description: "The code passed is incorrect or expired." });
@@ -85,7 +89,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const found = repos.get(`${m[1]}/${m[2]}`);
       return found ? Response.json({ id: found.id, name: m[2], private: found.private, default_branch: "main", owner: { login: m[1], id: m[1] === "acme" ? 2 : 1 } }) : Response.json({ message: "Not Found" }, { status: 404 });
     }
-    if (url.pathname.endsWith("/contents/platform.jsonc")) return new Response(CONFIG);
+    if (url.pathname.endsWith("/contents/platform.jsonc")) return new Response(configText);
     if (url.pathname.endsWith("/releases/latest") || url.pathname.endsWith("/installation")) return new Response(null, { status: 404 });
     if (url.pathname.endsWith("/commits/main")) return new Response(SOURCE_COMMIT);
   }
@@ -99,7 +103,7 @@ const ctx = (): AppContext => ({
   store,
   apps,
   self: { version: "v", host: "platform.acme.workers.dev" },
-  secrets: { CLOUDFLARE_API_TOKEN: "cf", GITHUB_APP: JSON.stringify(gh) },
+  secrets: { CLOUDFLARE_API_TOKEN: "cf", RESEND_API_KEY: "re", GITHUB_APP: JSON.stringify(gh) },
   fetcher,
 });
 
@@ -143,6 +147,8 @@ beforeEach(() => {
   buckets = [];
   domains = [];
   readTokens = [];
+  mailDomains = [];
+  configText = CONFIG;
   repos = new Map([["celsoft-com/pages", { id: 7, private: false }]]);
   made = [];
   unseen = new Set();
@@ -175,6 +181,19 @@ describe("adding an app", () => {
     expect((await call(PLATFORM, "add", add)).body.error).toContain("acme/pages-deployed is not cloned yet");
     expect((await call(PLATFORM, "inspect", { source: "pages-deployed" })).body.error).toContain("not cloned yet");
     expect(apps.apps.size).toBe(0);
+  });
+
+  test("adds an app sending from a domain Resend holds and has verified, and offers only those", async () => {
+    configText = JSON.stringify({ ...JSON.parse(CONFIG), database: true, email: true });
+    mailDomains = [{ id: "a", name: "sean.acme.dev", status: "verified" }, { id: "b", name: "wip.acme.dev", status: "not_started" }];
+    expect((await call(PLATFORM, "inspect", { source: "pages-deployed" })).body.email).toEqual({ domains: ["sean.acme.dev"] });
+    expect((await call(PLATFORM, "add", { ...add, sendFrom: "wip.acme.dev" })).body.error).toContain("Resend has not verified wip.acme.dev");
+    expect((await call(PLATFORM, "add", { ...add, sendFrom: "other.acme.dev" })).body.error).toContain("Resend does not hold other.acme.dev");
+    expect(apps.apps.size).toBe(0);
+    const { body } = await call(PLATFORM, "add", { ...add, address: "new-sean.acme.dev", sendFrom: "sean.acme.dev" });
+    expect(body.error).toBeUndefined();
+    expect(body.done).toContain("pages sends email from sean.acme.dev, which Resend holds and has verified.");
+    expect(apps.apps.get("pages")).toMatchObject({ address: "new-sean.acme.dev", mailDomain: "sean.acme.dev" });
   });
 
   test("shows what the app needs, named for its upstream", async () => {
@@ -288,10 +307,39 @@ describe("the default sender", () => {
 
   test("a platform admin sets an app to send from its own address, which queues a deploy; an app admin cannot", async () => {
     await apps.put(app("blog", { admins: ["bob@example.com"], deployed: { ref: "main", commit: "c", at: "" } }));
-    expect((await call(BOB, "blog/settings", { ownDomain: true })).body.error).toContain("Only platform admins");
-    expect((await call(PLATFORM, "blog/settings", { ownDomain: true })).body.done).toContain("Queued a deploy that sends blog's email from its own address.");
+    expect((await call(BOB, "blog/settings", { sendFrom: "own" })).body.error).toContain("Only platform admins");
+    expect((await call(PLATFORM, "blog/settings", { sendFrom: "own" })).body.done).toContain("Queued a deploy that sends blog's email from its own address.");
     expect(apps.apps.get("blog")).toMatchObject({ ownDomain: true });
-    expect((await call(PLATFORM, "blog")).body.email).toEqual({ own: true, sender: false });
+    expect((await call(PLATFORM, "blog")).body.email).toEqual({ own: true, sender: false, domains: [] });
+  });
+
+  test("a platform admin sets an app to send from a domain Resend holds and has verified, in the account's domains", async () => {
+    mailDomains = [
+      { id: "a", name: "sean.acme.dev", status: "verified" },
+      { id: "b", name: "wip.acme.dev", status: "pending" },
+      { id: "c", name: "mail.elsewhere.com", status: "verified" },
+    ];
+    await apps.put(app("blog", { address: "new-sean.acme.dev", ownDomain: true, deployed: { ref: "main", commit: "c", at: "" } }));
+    expect((await call(PLATFORM, "blog")).body.email).toMatchObject({ domains: ["sean.acme.dev"] });
+    expect((await call(PLATFORM, "blog/settings", { sendFrom: "gone.acme.dev" })).body.error).toContain("Resend does not hold gone.acme.dev");
+    expect((await call(PLATFORM, "blog/settings", { sendFrom: "wip.acme.dev" })).body.error).toContain("Resend has not verified wip.acme.dev");
+    expect((await call(PLATFORM, "blog/settings", { sendFrom: "mail.elsewhere.com" })).body.error).toContain("not in any of this account's domains");
+    expect(apps.queued).toEqual([]);
+    expect((await call(PLATFORM, "blog/settings", { sendFrom: "sean.acme.dev" })).body.done).toContain("Queued a deploy that sends blog's email from sean.acme.dev.");
+    expect(apps.apps.get("blog")).toMatchObject({ mailDomain: "sean.acme.dev" });
+    expect(apps.apps.get("blog")?.ownDomain).toBeUndefined();
+    expect((await call(PLATFORM, "blog")).body.email).toMatchObject({ held: "sean.acme.dev", own: false });
+  });
+
+  test("an app sending from a domain Resend holds shares that domain as the default sender", async () => {
+    await apps.put(app("pages", { sending: "pages.acme.dev" }));
+    await apps.put(app("blog", { address: "new-sean.acme.dev", mailDomain: "sean.acme.dev", sending: "sean.acme.dev" }));
+    record.sender = { app: "pages", domain: "pages.acme.dev" };
+    const done: string[] = [];
+    await nominate(ctx(), SUPER, "blog", done);
+    expect(record.sender).toEqual({ app: "blog", domain: "sean.acme.dev" });
+    expect(apps.queued).toEqual([]);
+    expect(done).toEqual(["blog is the default sender; other apps send from sean.acme.dev, each from its next deploy."]);
   });
 });
 
