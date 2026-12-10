@@ -3,36 +3,16 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { generatedPath } from "../generate.js";
-import type { Wrangler } from "../ports.js";
 import { listStaticFiles } from "../static-files.js";
 import { ENTRY_FILE, entryModule, NO_KYSELY_FILE, NO_KYSELY_MODULE } from "../wrangler-config.js";
 
-export class WranglerCli implements Wrangler {
+export class WranglerCli {
   constructor(
     private readonly appDir: string,
-    private readonly env: { CLOUDFLARE_API_TOKEN: string },
     private readonly worker: string,
   ) {}
 
-  async deploy(config: object, secrets: Record<string, string>): Promise<void> {
-    const configFile = generatedPath(this.appDir, "wrangler.json");
-    const secretsFile = generatedPath(this.appDir, "secrets.json");
-    const entryFiles = await this.writeEntry(config);
-    await writeFile(configFile, JSON.stringify(config, null, 2));
-    await writeFile(secretsFile, JSON.stringify(secrets), { mode: 0o600 });
-    try {
-      await run("wrangler deploy", process.execPath, [wranglerBin(), "deploy", "--config", configFile, "--secrets-file", secretsFile], {
-        cwd: this.appDir,
-        env: { ...process.env, ...this.env },
-      });
-    } finally {
-      await rm(secretsFile, { force: true });
-      await rm(configFile, { force: true });
-      for (const file of entryFiles) await rm(file, { force: true });
-    }
-  }
-
-  // Written after the frontend is built, so the entry module lists the files the deploy uploads.
+  // Written after the frontend is built, so the entry module lists the files wrangler serves.
   private async writeEntry(config: object): Promise<string[]> {
     const generated = generatedPath(this.appDir, "");
     await mkdir(generated, { recursive: true });
@@ -55,7 +35,7 @@ export class WranglerCli implements Wrangler {
     try {
       await run("wrangler dev", process.execPath, [wranglerBin(), "dev", "--config", configFile], {
         cwd: this.appDir,
-        env: { ...process.env, ...this.env, ...(databaseUrl && { CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB: databaseUrl }) },
+        env: { ...process.env, ...(databaseUrl && { CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_DB: databaseUrl }) },
       });
     } finally {
       await rm(devVars, { force: true });

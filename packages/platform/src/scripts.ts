@@ -20,7 +20,7 @@ export async function packageManagerAbove(appDir: string): Promise<PackageManage
 }
 
 // The app's own package.json scripts, which the platform runs by convention: `generate` before it
-// reads the Worker, `build` before a deploy, `dev` beside the local Worker.
+// reads the Worker, `dev` beside the local Worker.
 export async function packageScripts(appDir: string): Promise<Record<string, string>> {
   const text = await readFile(join(appDir, "package.json"), "utf8").catch(() => "{}");
   return ((JSON.parse(text) as { scripts?: Record<string, string> }).scripts ?? {}) as Record<string, string>;
@@ -30,7 +30,7 @@ export function startScript(appDir: string, manager: PackageManager, script: str
   return spawn(manager, ["run", script], { cwd: appDir, stdio: "inherit", env: { ...process.env, ...env } });
 }
 
-export function runScript(appDir: string, manager: PackageManager, script: string, stopped = "nothing was deployed"): Promise<void> {
+export function runScript(appDir: string, manager: PackageManager, script: string, stopped: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = startScript(appDir, manager, script);
     child.on("error", reject);

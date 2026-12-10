@@ -38,7 +38,7 @@ describe("scaffold", () => {
     const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
     expect(pkg).toMatchObject({ name: "shop", type: "module", scripts: { postinstall: "platform generate" } });
     expect(pkg.dependencies["@celsoft/platform"]).toBe("^1.2.3");
-    expect((await readFile(join(dir, ".gitignore"), "utf8")).split("\n")).toContain(".env.secrets");
+    expect((await readFile(join(dir, ".gitignore"), "utf8")).split("\n")).toContain(".dev.vars");
     expect(await readFile(join(dir, "README.md"), "utf8")).not.toMatch(/\{\{/);
   });
 
@@ -54,7 +54,7 @@ describe("scaffold", () => {
     expect(pkg).toMatchObject({ name: "shop", dependencies: { "@celsoft/platform": "^9.0.0", zod: expect.any(String) } });
     expect(kept).toEqual(["README.md"]);
     expect(await readFile(join(dir, "README.md"), "utf8")).toBe("# Mine\n");
-    expect((await readFile(join(dir, ".gitignore"), "utf8")).split("\n")).toEqual(expect.arrayContaining([".claude/skills/celsoft-platform*/", "node_modules", ".env.secrets"]));
+    expect((await readFile(join(dir, ".gitignore"), "utf8")).split("\n")).toEqual(expect.arrayContaining([".claude/skills/celsoft-platform*/", "node_modules", ".dev.vars"]));
   });
 
   it("changes nothing on a dry run, naming what it would write and keep", async () => {

@@ -1,7 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export const SECRETS_FILE = ".env.secrets";
+export const DEV_VARS_FILE = ".dev.vars";
 export const VARS_FILE = ".env";
 
 export function parseDotenv(text: string): Record<string, string> {
@@ -16,28 +16,15 @@ export function parseDotenv(text: string): Record<string, string> {
   return values;
 }
 
-// Locally secrets come from the nearest .env.secrets; in CI the workflow passes each named
-// secret as an environment variable. The environment wins.
-export async function loadSecrets(startDir: string, names: string[], env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
-  return { ...(await findEnvFile(startDir, SECRETS_FILE)), ...pick(env, names) };
+// The app's own secrets for `platform dev`, from wrangler's local secrets file beside platform.jsonc.
+export async function loadDevVars(appDir: string): Promise<Record<string, string>> {
+  return parseDotenv(await readFile(join(appDir, DEV_VARS_FILE), "utf8").catch(() => ""));
 }
 
-// Non-secret values platform.jsonc references as ${NAME}: the nearest .env locally,
-// GitHub secrets passed by name in CI.
+// Non-secret values platform.jsonc references as ${NAME}: the nearest .env, where the
+// environment wins.
 export async function loadVars(startDir: string, names: string[], env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
   return { ...(await findEnvFile(startDir, VARS_FILE)), ...pick(env, names) };
-}
-
-// Sets name in dir's .env.secrets unless it already has a value, filling a blank entry in place.
-// True when it wrote.
-export async function addSecret(dir: string, name: string, value: string): Promise<boolean> {
-  const path = join(dir, SECRETS_FILE);
-  const text = await readFile(path, "utf8").catch(() => "");
-  if (parseDotenv(text)[name]) return false;
-  const blank = new RegExp(`^(\\s*(?:export\\s+)?${name}\\s*=).*$`, "m");
-  const next = blank.test(text) ? text.replace(blank, `$1${value}`) : `${text}${text && !text.endsWith("\n") ? "\n" : ""}${name}=${value}\n`;
-  await writeFile(path, next, { mode: 0o600 });
-  return true;
 }
 
 function pick(env: NodeJS.ProcessEnv, names: string[]): Record<string, string> {

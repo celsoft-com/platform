@@ -2,12 +2,15 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { withClient } from "./adapters/database.js";
 
-// The test Postgres server: Postgres 18 or later, on a socket, one for every test process of an
-// app, keeping its data between runs. testApp uses it, and so does this repo's own test setup.
+// The app's local Postgres server: Postgres 18 or later, one for every test process of an app,
+// keeping its data between runs. testApp uses it on a socket, and so does this repo's own test
+// setup; `platform dev` uses one of its own on a localhost port, which wrangler's local Hyperdrive
+// needs.
 
 // Postgres's programs: from the app's embedded-postgres, which npm installs for this machine, or
 // else from the PATH, for a project that installs Postgres its own way.
@@ -27,8 +30,8 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 // process registers its pid there, the first to take the lock starts the server and writes its
 // address, and the rest wait for that. The folder doubles as the socket directory, so its path
 // stays short enough for a Unix socket.
-export async function sharedPostgres(appDir: string): Promise<string> {
-  const home = join(tmpdir(), `platform-pg-${createHash("sha256").update(resolve(appDir)).digest("hex").slice(0, 12)}`);
+export async function sharedPostgres(appDir: string, { tcp = false }: { tcp?: boolean } = {}): Promise<string> {
+  const home = join(tmpdir(), `platform-pg${tcp ? "-dev" : ""}-${createHash("sha256").update(resolve(appDir)).digest("hex").slice(0, 12)}`);
   await mkdir(join(home, "pids"), { recursive: true });
   await writeFile(join(home, "pids", String(process.pid)), "");
   const lock = join(home, "lock");
@@ -47,7 +50,7 @@ export async function sharedPostgres(appDir: string): Promise<string> {
           await rename(join(home, "url.stopping"), join(home, "url"));
           return stopping;
         }
-        return await startPostgres(appDir, home);
+        return await startPostgres(appDir, home, tcp);
       } finally {
         await rm(lock, { recursive: true, force: true });
       }
@@ -57,22 +60,24 @@ export async function sharedPostgres(appDir: string): Promise<string> {
     if (held && Date.now() - held.mtimeMs > 60_000) await rm(lock, { recursive: true, force: true });
     await sleep(100);
   }
-  throw new Error(`testApp waited two minutes for another test process to start Postgres in ${home}; remove that folder and test again`);
+  throw new Error(`waited two minutes for another process to start Postgres in ${home}; remove that folder and try again`);
 }
 
 async function answers(url: string): Promise<boolean> {
   return withClient(url, async () => true).catch(() => false);
 }
 
-async function startPostgres(appDir: string, home: string): Promise<string> {
+async function startPostgres(appDir: string, home: string, tcp: boolean): Promise<string> {
   const bin = postgresBin(appDir);
-  const version = tool(bin("postgres"), ["--version"], `testApp needs Postgres 18 or later: add embedded-postgres to the app's devDependencies, as \`new\` and \`upgrade\` do, or put Postgres 18 on the PATH`);
+  const version = tool(bin("postgres"), ["--version"], `the app needs Postgres 18 or later locally: add embedded-postgres to the app's devDependencies, as \`new\` and \`upgrade\` do, or put Postgres 18 on the PATH`);
   const major = Number(/(\d+)\./.exec(version)?.[1]);
-  if (!(major >= 18)) throw new Error(`testApp needs Postgres 18 or later, as Neon runs; found ${version.trim()}`);
+  if (!(major >= 18)) throw new Error(`the app needs Postgres 18 or later locally, as Neon runs; found ${version.trim()}`);
   // Kept between runs, so its templates are too and a run starts with no initdb; one that will not
   // start, such as one an older Postgres made, is made again.
   const data = join(home, "data");
-  const start = () => tool(bin("pg_ctl"), ["-D", data, "-l", join(home, "log"), "-w", "-o", `-k ${home} -c listen_addresses='' -c fsync=off -c max_connections=500`, "start"]);
+  const port = tcp ? await freePort() : undefined;
+  const listen = port ? `-c listen_addresses=127.0.0.1 -p ${port}` : "-c listen_addresses=''";
+  const start = () => tool(bin("pg_ctl"), ["-D", data, "-l", join(home, "log"), "-w", "-o", `-k ${home} ${listen} -c fsync=off -c max_connections=500`, "start"]);
   const make = async () => {
     await rm(data, { recursive: true, force: true });
     tool(bin("initdb"), ["-D", data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--locale=C", "--no-instructions"]);
@@ -95,7 +100,8 @@ async function startPostgres(appDir: string, home: string): Promise<string> {
       await make();
     }
   } else await make();
-  const url = `postgresql://postgres@localhost/postgres?host=${encodeURIComponent(home)}`;
+  // Trust auth takes any password, and wrangler's local Hyperdrive refuses an address without one.
+  const url = port ? `postgresql://postgres:local@127.0.0.1:${port}/postgres` : `postgresql://postgres@localhost/postgres?host=${encodeURIComponent(home)}`;
   // Nobody uses it yet, so what an earlier run left, such as a test's database it never closed or a
   // template it was building when it ended, goes now; finished templates stay.
   await withClient(url, async (c) => {
@@ -109,6 +115,17 @@ async function startPostgres(appDir: string, home: string): Promise<string> {
   // stops the server once no registered process is left, however they ended; its data stays.
   spawn(process.execPath, ["-e", STOP_WHEN_GONE, bin("pg_ctl"), data, home], { detached: true, stdio: "ignore" }).unref();
   return url;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.on("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      server.close(() => done(port));
+    });
+  });
 }
 
 const STOP_WHEN_GONE = `

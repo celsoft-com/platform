@@ -49,9 +49,8 @@ describe("parseConfig", () => {
 
   it("upgrades an older file, keeping its comments", () => {
     const old = valid.replace(`"name": "demo",`, `"name": "demo", "version": 1,`).replace(`"database": true`, `"database": { "neonProject": "quiet-meadow-12345678", "migrate": "x" }`);
-    const { text, changes, neonProject } = upgradeConfigText(old);
-    expect(changes).toEqual(["removed version", "removed database.migrate", "database is now true, its project id moving to NEON_PROJECT_ID"]);
-    expect(neonProject).toBe("quiet-meadow-12345678");
+    const { text, changes } = upgradeConfigText(old);
+    expect(changes).toEqual(["removed version", "removed database.migrate", "database is now true; the Platform Instance gives the app its database"]);
     expect(text).toContain("// comments and trailing commas are allowed");
     expect(parseConfig(text)).toMatchObject({ name: "demo", database: true });
     expect(upgradeConfigText(text).changes).toEqual([]);

@@ -29,7 +29,7 @@ export const configSchema = z
       .strict()
       .optional()
       .describe("Static files the app serves, free, before the Worker"),
-    database: z.boolean().default(false).describe("A Neon Postgres 18 database, in the project NEON_PROJECT_ID names in .env.secrets; the app's tables live in src/schema.ts"),
+    database: z.boolean().default(false).describe("A Postgres 18 database: Neon, from the Platform Instance, when deployed, and a local one in dev and tests; the app's tables live in src/schema.ts"),
     email: z.boolean().default(false).describe("Send email through Resend from noreply@ the app's own hostname; the app only sends"),
     auth: z
       .union([
@@ -120,11 +120,10 @@ function olderShape(raw: unknown): string[][] {
   return isObject(raw) && typeof raw.frontend === "string" ? [["frontend"], ...retired] : retired;
 }
 
-// Rewrites an older file to the current shape, keeping its comments and layout. A Neon project id
-// moves to .env.secrets, so it comes back as written, possibly a ${NAME}, for the caller to store.
-export function upgradeConfigText(text: string): { text: string; changes: string[]; neonProject?: string } {
+// Rewrites an older file to the current shape, keeping its comments and layout.
+export function upgradeConfigText(text: string): { text: string; changes: string[] } {
   const changes: string[] = [];
-  const raw = parse(text, [], { allowTrailingComma: true }) as { database?: { neonProject?: string } };
+  const raw = parse(text, [], { allowTrailingComma: true }) as unknown;
   const formattingOptions = { insertSpaces: true, tabSize: 2 };
   for (const path of olderShape(raw)) {
     if (path.join(".") === "frontend") {
@@ -132,13 +131,13 @@ export function upgradeConfigText(text: string): { text: string; changes: string
       changes.push("frontend is now { dir, spa }; spa: true keeps index.html for unknown paths, and removing it makes them 404s");
     } else if (path.join(".") === "database.neonProject") {
       text = applyEdits(text, modify(text, ["database"], true, { formattingOptions }));
-      changes.push("database is now true, its project id moving to NEON_PROJECT_ID");
+      changes.push("database is now true; the Platform Instance gives the app its database");
     } else {
       text = applyEdits(text, modify(text, path, undefined, { formattingOptions }));
       changes.push(`removed ${path.join(".")}`);
     }
   }
-  return { text, changes, ...(raw.database?.neonProject ? { neonProject: raw.database.neonProject } : {}) };
+  return { text, changes };
 }
 
 export async function readConfigText(dir: string): Promise<string> {

@@ -1,7 +1,7 @@
 {
   "name": "@celsoft/platform",
   "version": "0.59.0",
-  "description": "Deploy apps to Cloudflare Workers with Neon Postgres, prod on push and a preview per pull request",
+  "description": "The framework for apps a Platform Instance deploys to Cloudflare Workers: runtime, tests and local dev",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -42,7 +42,6 @@
     "@better-auth/mcp": "1.7.12",
     "@better-auth/oauth-provider": "1.7.12",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@neondatabase/api-client": "^2.7.3",
     "@orpc/client": "1.16.1",
     "@orpc/contract": "1.16.1",
     "@orpc/openapi": "1.16.1",
@@ -50,7 +49,6 @@
     "@orpc/server": "1.16.1",
     "@orpc/zod": "1.16.1",
     "better-auth": "^1.7.12",
-    "cloudflare": "^7.3.0",
     "drizzle-kit": "0.31.11",
     "esbuild": "^0.28.2",
     "json-p3": "3.0.1",

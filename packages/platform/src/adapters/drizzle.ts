@@ -8,13 +8,16 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { build } from "esbuild";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import type { Config } from "../config.js";
-import type { Answers, GenerateOptions, Migrator } from "../ports.js";
 import { withClient } from "./database.js";
 import { applyStaticPoints as writeStaticPoints, type StaticPoint } from "../runtime/access.js";
 import { prepareAccess } from "../runtime/access-sql.js";
 import { prepareCache } from "../runtime/cache.js";
 import { REDIRECT_STATEMENTS } from "../runtime/redirects.js";
-import type { Question, Report } from "./drizzle-answers.js";
+import type { Answers, Question, Report } from "./drizzle-answers.js";
+
+// `custom` names an empty migration for the app's own SQL; `answers` says, for each name
+// drizzle-kit asks about, that it was created or which name it was renamed from.
+export type GenerateOptions = { custom?: string; answers?: Answers };
 
 export const APP_SCHEMA = "src/schema.ts";
 export const MIGRATIONS_DIR = "drizzle";
@@ -39,7 +42,7 @@ export class MigrationQuestions extends Error {
 
 // One flow for the platform's tables and the app's: drizzle-kit reads both and writes one
 // migration history into the app's drizzle/ folder, which every deploy applies.
-export class DrizzleMigrator implements Migrator {
+export class DrizzleMigrator {
   constructor(
     private readonly appDir: string,
     private readonly config: Config,
@@ -114,12 +117,6 @@ export class DrizzleMigrator implements Migrator {
       // Two runs against one database wait their turn instead of applying the same file twice.
       await client.query("select pg_advisory_lock(hashtext('@celsoft/platform migrate'))");
       await migrate(drizzle(client), { migrationsFolder: folder });
-    });
-  }
-
-  async dropAll(databaseUrl: string): Promise<void> {
-    await withClient(databaseUrl, async (client) => {
-      await client.query("drop schema if exists drizzle cascade; drop schema public cascade; create schema public;");
     });
   }
 

@@ -1,11 +1,12 @@
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import type { Answers } from "../ports.js";
 
 // Loaded into drizzle-kit's process with --import. drizzle-kit asks "created or renamed?" in a
 // terminal prompt with no flag to answer it, so its prompt is pointed here: each question is
 // answered from ANSWERS, or recorded unanswered for the platform to list.
 
+// Keyed by the name asked about: `renames` maps it to the old name, `creates` lists new ones.
+export type Answers = { renames: Record<string, string>; creates: string[] };
 export type Question = { kind: string; name: string; from: string[] };
 export type Report = { questions: Question[]; used: string[] };
 
