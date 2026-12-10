@@ -2,7 +2,7 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
+import { readConfig, names, ownMail, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, SetupError, type Zone } from "./cloudflare.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
@@ -544,8 +544,8 @@ async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, sa
   }
 }
 
-// Prod sends from the default sender's domain under the app's own name, or from its own address when
-// it is the default sender or set to send from its own; a preview emails only the addresses
+// Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
+// a domain Resend holds it chose) when it is the default sender or set to send from its own; a preview emails only the addresses
 // platform.jsonc lists, from prod's domain, and captures the rest.
 async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Reporter): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
   if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
@@ -553,15 +553,15 @@ async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Targe
   const generated: Record<string, string> = {};
   if (target.kind === "prod") {
     const sender = (await env.sender.get()) ?? (await firstSender(env, app));
-    const next = sender.app === app.name ? { app: app.name, domain: app.address } : sender;
-    const own = next.domain === app.address || app.ownDomain === true;
-    const name = own ? app.address : next.domain;
-    const domain = own ? await ensureMailDomain(env, app, sender, say) : await sharedDomain(env, app, next, say);
+    const next = sender.app === app.name ? { app: app.name, domain: ownMail(app) } : sender;
+    const own = next.domain === ownMail(app) || app.ownDomain === true || app.mailDomain !== undefined;
+    const name = own ? ownMail(app) : next.domain;
+    const domain = !own ? await sharedDomain(env, app, next, say) : app.mailDomain ? await heldDomain(resend, app.mailDomain, say) : await ensureMailDomain(env, app, sender, say);
     if (JSON.stringify(next) !== JSON.stringify(await env.sender.get())) await env.sender.set(next);
     await sendingKey(resend, hostname, domain, workerSecrets, generated);
     return { vars: { EMAIL_MODE: "send", EMAIL_FROM: fromAddress(app, name) }, generated, sending: name };
   }
-  const name = app.sending ?? app.address;
+  const name = app.sending ?? ownMail(app);
   const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: fromAddress(app, name) };
   const allowed = f.previews.sendEmailTo;
   if (allowed.length) {
@@ -576,16 +576,24 @@ async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Targe
 }
 
 // An app sending from another app's domain sends under its own name.
-const fromAddress = (app: App, domain: string) => (domain === app.address ? `noreply@${domain}` : `${app.name} <noreply@${domain}>`);
+const fromAddress = (app: App, domain: string) => (domain === ownMail(app) ? `noreply@${domain}` : `${app.name} <noreply@${domain}>`);
 
 // The first app to deploy with email becomes the default sender; an app that already sends from a
 // sending domain at its address deployed with email first, so it takes the part over this one.
 async function firstSender(env: DeployEnv, app: App): Promise<Sender> {
   const held = new Set((await env.resend!.domains()).map((d) => d.name));
   const earlier = (await env.apps())
-    .filter((a) => a.name !== app.name && a.deployed && held.has(a.sending ?? a.address))
+    .filter((a) => a.name !== app.name && a.deployed && held.has(a.sending ?? ownMail(a)))
     .sort((a, b) => a.addedAt.localeCompare(b.addedAt))[0];
-  return earlier ? { app: earlier.name, domain: earlier.sending ?? earlier.address } : { app: app.name, domain: app.address };
+  return earlier ? { app: earlier.name, domain: earlier.sending ?? ownMail(earlier) } : { app: app.name, domain: ownMail(app) };
+}
+
+// A sending domain Resend already holds, used as it is: the instance neither makes its records nor deletes it.
+async function heldDomain(resend: Resend, name: string, say: Reporter): Promise<MailDomain> {
+  const domain = await resend.findDomain(name);
+  if (domain?.status !== "verified") throw new SetupError(`The app is set to send from ${name}, and Resend ${domain ? "has not verified it" : "no longer holds it"}; ${domain ? "finish its verification in Resend, Domains (https://resend.com/domains)" : "add it back in Resend"}, or choose another sending domain in the app's settings, then deploy again; nothing was changed.`);
+  await say.done(`Email sends from noreply@${name}, a sending domain Resend already holds.`);
+  return domain;
 }
 
 // A key of the Worker's own for the domain it sends from, made again only when that domain changes.

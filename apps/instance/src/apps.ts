@@ -51,10 +51,16 @@ export interface App {
   sending?: string;
   // Sends from a sending domain at its own address instead of the default sender's.
   ownDomain?: boolean;
+  // Sends from this sending domain Resend already holds and has verified, in one of the account's
+  // domains, such as the address the app moves to; the instance never makes or deletes it.
+  mailDomain?: string;
   previews: number[];
   addedBy: string;
   addedAt: string;
 }
+
+// The domain an app sends from when it sends from its own: a domain Resend holds it chose, or its address.
+export const ownMail = (app: App) => app.mailDomain ?? app.address;
 
 // An app with its Source's repo, as a deploy needs it.
 export type Placed = App & { repo: Repo };

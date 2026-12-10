@@ -14,8 +14,9 @@
     build: { install?: string; build?: string; test?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
-    // The domain its prod sends from, whether that is its own by choice, and whether it is the default sender.
-    email: { from?: string; own: boolean; sender: boolean };
+    // The domain its prod sends from, whether that is its own address by choice, the domain Resend holds it
+    // chose, whether it is the default sender, and, for platform admins, the held domains it may choose.
+    email: { from?: string; own: boolean; held?: string; sender: boolean; domains?: string[] };
     installed: boolean;
     installUrl?: string;
     canManage: boolean;
@@ -29,7 +30,9 @@
   let test = $state('');
   let address = $state('');
   let admins = $state('');
-  let ownDomain = $state(false);
+  // Where it sends from: "default", "own", or a domain Resend holds; sent only when changed.
+  let sendFrom = $state('default');
+  let sentFrom = 'default';
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function load(first = false) {
@@ -42,7 +45,7 @@
       test = answer.build.test ?? '';
       address = answer.app.address;
       admins = answer.admins.join(', ');
-      ownDomain = answer.email.own;
+      sentFrom = sendFrom = answer.email.held ?? (answer.email.own || answer.email.sender ? 'own' : 'default');
     }
     // While a run is queued or running, its steps appear as they happen.
     clearTimeout(timer);
@@ -61,7 +64,7 @@
   let takeOver = $state<{ worker: string; why: string }>();
   async function saveSettings(confirmed?: string): Promise<string | void> {
     const commands = { install: install.trim() || undefined, build: build.trim() || undefined, test: test.trim() || undefined };
-    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ownDomain } : {}) });
+    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ...(sendFrom !== sentFrom ? { sendFrom } : {}) } : {}) });
     if (answer.takeOver && !confirmed) return void (takeOver = { worker: answer.takeOver, why: answer.error ?? '' });
     report = answer;
     takeOver = undefined;
@@ -99,7 +102,7 @@
     return [
       { key: 'Address', value: `https://${a.address}`, mono: true },
       { key: 'Source', value: `${a.repo}${a.dir ? `/${a.dir}` : ''}${a.upstream ? `, from ${a.upstream.repo} ${a.upstream.ref}` : ''}`, mono: true },
-      ...(page.email.from ? [{ key: 'Email from', value: `${page.email.from === a.address ? '' : `${a.name} `}noreply@${page.email.from}${page.email.sender ? ', the default sender' : ''}`, mono: true }] : []),
+      ...(page.email.from ? [{ key: 'Email from', value: `${page.email.from === (page.email.held ?? a.address) ? '' : `${a.name} `}noreply@${page.email.from}${page.email.sender ? ', the default sender' : ''}`, mono: true }] : []),
       { key: 'Deployed', value: a.deployed ? `${a.deployed.commit.slice(0, 7)}, ${when(a.deployed.at)}` : 'Not yet' },
       ...(a.available ? [{ key: 'Update waiting', value: `${a.upstream?.repo} ${a.available.ref}, which ${page.canManage ? 'Update on Sources' : 'a platform admin'} brings to every app on ${a.source}` }] : []),
       ...(a.previews.length ? [{ key: 'Previews', value: a.previews.map((p) => `https://pr-${p}.${a.address}`).join('\n'), mono: true }] : []),
@@ -177,7 +180,20 @@
     <div class="sd-panel-head"><h2 class="sd-panel-title">Settings</h2></div>
     <div class="sd-stack">
       {#if page.canManage}<Field label="Address" bind:value={address} mono autocomplete="off" hint="A new address moves the app: its next deploy serves it there, with email from there, and retires the old one." />{/if}
-      {#if page.canManage && !page.email.sender}<Switch bind:checked={ownDomain} label="Send email from its own address, not the default sender's; Resend's plan needs room for another domain" />{/if}
+      {#if page.canManage}
+        <div class="sd-field">
+          <label class="sd-field-label" for="app-send-from">Email from</label>
+          <div class="sd-select-wrap">
+            <select id="app-send-from" class="sd-input sd-select sd-input-mono" bind:value={sendFrom}>
+              {#if !page.email.sender}<option value="default">The default sender's domain</option>{/if}
+              <option value="own">Its own address</option>
+              {#each new Set([...(page.email.domains ?? []), ...(page.email.held ? [page.email.held] : [])]) as d (d)}<option value={d}>{d}, already in Resend</option>{/each}
+            </select>
+            <Icon name="chevron-down" />
+          </div>
+          <div class="sd-field-hint">Its own address needs room for another domain in Resend's plan; a domain already in Resend, such as the address the app will move to, needs none.</div>
+        </div>
+      {/if}
       {#if page.canManage}<Field label="App admins" bind:value={admins} autocomplete="off" hint="They sign in with an emailed code and manage only this app." />{/if}
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="Found from the lockfile" />
       <Field label="Build" bind:value={build} mono autocomplete="off" placeholder="The build script, if any" />

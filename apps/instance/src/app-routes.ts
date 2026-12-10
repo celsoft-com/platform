@@ -1,7 +1,7 @@
 // The admin API for apps: adding one from a Source, its page, deploying it, its secrets and its
 // removal, each scoped to who is asking; and the GitHub events that deploy apps by themselves.
 
-import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, readConfig, zoneFor, type App, type Source } from "./apps.ts";
+import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
@@ -128,7 +128,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     const gh = github(ctx);
     return json({
       app: summary(app, [source]),
-      email: { from: app.sending, own: app.ownDomain === true, sender: record.sender?.app === app.name },
+      email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
       build: app.build,
       runs: (await ctx.apps.runs(app.name)).slice().reverse(),
@@ -156,10 +156,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           if (!manages(who)) throw new SetupError("Only platform admins change who administers an app.");
           patch.admins = emails(body.admins);
         }
-        const ownDomain = body.ownDomain === undefined ? app.ownDomain === true : body.ownDomain === true;
-        if (ownDomain !== (app.ownDomain === true)) {
+        const from = body.sendFrom === undefined ? undefined : text(body.sendFrom);
+        if (from !== undefined && from !== sendingChoice(app)) {
           if (!manages(who)) throw new SetupError("Only platform admins choose where an app sends email from.");
-          patch.ownDomain = ownDomain || undefined;
+          Object.assign(patch, { ownDomain: undefined, mailDomain: undefined }, await sendFrom(ctx, record, from));
         }
         const address = body.address === undefined ? app.address : text(body.address).toLowerCase();
         if (address !== app.address) {
@@ -181,9 +181,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (patch.address) {
           await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
           done.push(`Queued a deploy that moves ${app.name} from ${app.address} to ${address}.`);
-        } else if ("ownDomain" in patch && app.deployed) {
+        } else if ("mailDomain" in patch && app.deployed) {
           await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
-          done.push(`Queued a deploy that sends ${app.name}'s email from ${ownDomain ? "its own address" : "the default sender's domain"}.`);
+          done.push(`Queued a deploy that sends ${app.name}'s email from ${patch.mailDomain ?? (patch.ownDomain ? "its own address" : "the default sender's domain")}.`);
         }
         done.push("Saved.");
       });
@@ -216,17 +216,42 @@ export async function nominate(ctx: AppContext, who: Viewer, name: string, done:
   const app = await ctx.apps.get(name);
   if (!app?.sending) throw new SetupError(`${name} has not deployed with email, so it cannot be the default sender yet.`);
   if (record.sender?.app === name) return void done.push(`${name} is already the default sender.`);
-  const ready = app.sending === app.address;
-  const sender = { app: name, domain: ready ? app.address : (record.sender?.domain ?? app.sending) };
+  const own = ownMail(app);
+  const ready = app.sending === own;
+  const sender = { app: name, domain: ready ? own : (record.sender?.domain ?? app.sending) };
   await ctx.store.put({ ...record, sender });
-  if (ready) return void done.push(`${name} is the default sender; other apps send from ${app.address}, each from its next deploy.`);
+  if (ready) return void done.push(`${name} is the default sender; other apps send from ${own}, each from its next deploy.`);
   const source = await ctx.apps.source(app.source);
   await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", who.email), ctx.self.host);
-  done.push(`${name} is the default sender. Queued a deploy that makes its sending domain ${app.address}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
+  done.push(`${name} is the default sender. Queued a deploy that ${app.mailDomain ? `sends from ${own}` : `makes its sending domain ${own}`}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
 }
 
-// The apps that could be the default sender: those that send email.
-export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending).map((a) => ({ name: a.name, address: a.address }));
+// The apps that could be the default sender: those that send email, with the domain each would share.
+export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending).map((a) => ({ name: a.name, address: ownMail(a) }));
+
+// The sending domains an app may choose: those Resend already holds and has verified, in one of the account's domains.
+async function heldDomains(ctx: AppContext, record: InstanceRecord): Promise<string[]> {
+  if (!ctx.secrets.RESEND_API_KEY) return [];
+  const zones = await stored(ctx).zones(record.account);
+  const domains = await new Resend(ctx.secrets.RESEND_API_KEY, ctx.fetcher).domains();
+  return domains.filter((d) => d.status === "verified" && zoneFor(d.name, zones)).map((d) => d.name).sort();
+}
+
+// Where an app sends email from, as Add app and its settings name it: "default", the default sender's
+// domain; "own", a sending domain at its address; or a domain Resend already holds.
+const sendingChoice = (app: App) => app.mailDomain ?? (app.ownDomain ? "own" : "default");
+
+async function sendFrom(ctx: AppContext, record: InstanceRecord, choice: string): Promise<Pick<App, "ownDomain" | "mailDomain">> {
+  if (choice === "" || choice === "default") return {};
+  if (choice === "own") return { ownDomain: true };
+  const name = choice.toLowerCase();
+  if (!ctx.secrets.RESEND_API_KEY) throw new SetupError("This instance has no Resend key; the super admin adds one in Settings, Email.");
+  const held = (await new Resend(ctx.secrets.RESEND_API_KEY, ctx.fetcher).domains()).find((d) => d.name === name);
+  if (!held) throw new SetupError(`Resend does not hold ${name}; an app sends only from a sending domain Resend already holds and has verified, or from the default sender's domain or its own address.`);
+  if (held.status !== "verified") throw new SetupError(`Resend has not verified ${name} (it is ${held.status}); finish its verification in Resend, Domains (https://resend.com/domains), then choose it.`);
+  if (!zoneFor(name, await stored(ctx).zones(record.account))) throw new SetupError(`${name} is not in any of this account's domains, so the instance does not manage it.`);
+  return { mailDomain: name };
+}
 
 function summary(app: App, sources: Source[]) {
   const source = sources.find((s) => s.name === app.source);
@@ -307,6 +332,7 @@ async function inspect(ctx: AppContext, record: InstanceRecord, name: string, di
     warnings: config.warnings,
     zones,
     name: suggested,
+    ...(config.features.email ? { email: { sender: record.sender?.domain, domains: await heldDomains(ctx, record) } } : {}),
   };
 }
 
@@ -339,8 +365,10 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (config === undefined) throw new SetupError(`${full} has no ${path}.`);
   readConfig(config, name, address);
   done.push(`Read ${path} from ${full}.`);
+  const email = await sendFrom(ctx, record, text(body.sendFrom));
+  if (email.mailDomain) done.push(`${name} sends email from ${email.mailDomain}, which Resend holds and has verified.`);
 
-  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
+  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
   if (admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);

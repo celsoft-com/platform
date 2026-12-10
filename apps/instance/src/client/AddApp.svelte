@@ -12,6 +12,8 @@
     warnings: string[];
     zones: string[];
     name: string;
+    // For an app that sends email: the default sender's domain, and the domains Resend already holds it may send from.
+    email?: { sender?: string; domains: string[] };
   }
 
   // The Sources an app can deploy: every one but the instance's own, once cloned.
@@ -31,6 +33,7 @@
   let name = $state('');
   let address = $state('');
   let admins = $state('');
+  let sendFrom = $state('default');
   let install = $state('');
   let build = $state('');
   let test = $state('');
@@ -50,7 +53,7 @@
 
   async function add() {
     const commands = Object.fromEntries(Object.entries({ install, build, test }).filter(([, v]) => v.trim()));
-    const answer = await post<StepResult & { name?: string }>('/admin/api/apps/add', { source, dir, name, address, admins, build: commands });
+    const answer = await post<StepResult & { name?: string }>('/admin/api/apps/add', { source, dir, name, address, admins, sendFrom, build: commands });
     report = answer;
     if (answer.error) return answer.error;
     go(`/admin/apps/${name}`);
@@ -102,6 +105,20 @@
       <Field label="Name" bind:value={name} mono autocomplete="off" hint="Names its Worker, database and files; it cannot change later." />
       <Field label="Address" bind:value={address} mono autocomplete="off" placeholder={`${name || 'app'}.${found.zones[0] ?? 'example.com'}`} hint={found.zones.length ? `A domain or subdomain of ${found.zones.join(', ')}.` : 'The account has no domains yet; add one to Cloudflare first.'} />
       <Field label="App admins" bind:value={admins} autocomplete="off" placeholder="sam@example.com, kim@example.com" hint="They sign in here with an emailed code, and manage only this app." />
+      {#if found.email}
+        <div class="sd-field">
+          <label class="sd-field-label" for="add-send-from">Email from</label>
+          <div class="sd-select-wrap">
+            <select id="add-send-from" class="sd-input sd-select sd-input-mono" bind:value={sendFrom}>
+              <option value="default">The default sender's domain{found.email.sender ? `, ${found.email.sender}` : ', or its own address while there is none'}</option>
+              <option value="own">Its own address</option>
+              {#each found.email.domains as d (d)}<option value={d}>{d}, already in Resend</option>{/each}
+            </select>
+            <Icon name="chevron-down" />
+          </div>
+          <div class="sd-field-hint">Its own address needs room for another domain in Resend's plan; a domain already in Resend, such as the address the app will move to, needs none.</div>
+        </div>
+      {/if}
     </div>
   </section>
 
