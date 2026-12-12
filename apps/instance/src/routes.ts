@@ -14,7 +14,7 @@ import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
 import { retire, type RetireEnv } from "./retire.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
-import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
+import { ADMIN_PATH, reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { skillRoute } from "./skill.ts";
 import { TOKEN_URL } from "./token-links.ts";
 
@@ -99,6 +99,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   if (connector) return connector;
 
   const agent = pathname.startsWith(AGENT_PATH);
+  if (!agent && pathname.startsWith("/admin/api/") && forged(request, self.host)) return json({ error: "The admin API takes changes only as JSON from this instance's own pages." }, 403);
   if (pathname.startsWith("/admin/api/") || agent) {
     const who = agent
       ? await agentViewer(store, request.headers.get("authorization"), (email, r) => roleOf(email, r, () => appAdmins(ctx.apps)))
@@ -112,7 +113,24 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   if (pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
   const skill = ctx.assets && request.method === "GET" ? await skillRoute(pathname, self.host, ctx.assets) : undefined;
   if (skill) return skill;
-  return ctx.assets ? ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
+  const page = ctx.assets ? await ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
+  return pathname === ADMIN_PATH || pathname.startsWith(`${ADMIN_PATH}/`) ? unframed(page) : page;
+}
+
+// A signed-in admin's browser sends the Access session with any request a page elsewhere makes, so
+// a change counts only as JSON (no form sends it) from this instance's own origin.
+function forged(request: Request, host: string): boolean {
+  if (request.method === "GET" || request.method === "HEAD") return false;
+  const sameOrigin = request.headers.get("origin") === `https://${host}` || request.headers.get("sec-fetch-site") === "same-origin";
+  const type = request.headers.get("content-type")?.split(";")[0]!.trim().toLowerCase();
+  return !sameOrigin || type !== "application/json";
+}
+
+// No page elsewhere frames the admin pages to trick a click.
+function unframed(page: Response): Response {
+  const headers = new Headers(page.headers);
+  headers.set("content-security-policy", "frame-ancestors 'none'");
+  return new Response(page.body, { status: page.status, statusText: page.statusText, headers });
 }
 
 // Scheduled checks have no request to learn the instance's address from.

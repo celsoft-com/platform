@@ -5,7 +5,8 @@ import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
 import { deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
-import type { Secrets } from "./complete.ts";
+import { Cloudflare } from "./cloudflare.ts";
+import { secureAccessApp, type Secrets } from "./complete.ts";
 import { runStep, type Run } from "./deploy.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
@@ -230,5 +231,6 @@ export default {
     const record = await store(env).get();
     if (record?.state !== "claimed" || !record.host) return;
     ctx.waitUntil(checkUpdates(context(env, record.host)));
+    if (env.CLOUDFLARE_API_TOKEN) ctx.waitUntil(secureAccessApp(new Cloudflare(env.CLOUDFLARE_API_TOKEN, fetch, true), record).catch((error) => console.error("securing the Access app's cookie", error)));
   },
 } satisfies ExportedHandler<Env>;

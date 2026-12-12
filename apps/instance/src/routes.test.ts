@@ -149,7 +149,8 @@ const request = (path: string, init?: { json?: unknown; jwt?: string; method?: s
     new Request(`https://${HOST}${path}`, {
       method: init?.method ?? (init?.json !== undefined ? "POST" : "GET"),
       ...(init?.json !== undefined ? { body: JSON.stringify(init.json) } : init?.body ? { body: init.body } : {}),
-      headers: { ...(init?.jwt ? { "cf-access-jwt-assertion": init.jwt } : {}), ...init?.headers },
+      // As the admin pages' own fetch sends it.
+      headers: { ...(init?.jwt ? { "cf-access-jwt-assertion": init.jwt } : {}), ...(init?.json !== undefined ? { "content-type": "application/json", origin: `https://${HOST}` } : {}), ...init?.headers },
     }),
     context(),
   );
@@ -184,7 +185,7 @@ describe("unclaimed", () => {
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(cf.idps).toEqual([{ id: expect.any(String), type: "onetimepin" }]);
     expect(cf.policies).toEqual([expect.objectContaining({ include: [{ email: { email: "ann@example.com" } }], decision: "allow" })]);
-    expect(cf.apps).toEqual([expect.objectContaining({ domain: `${HOST}${ADMIN_PATH}`, policies: [{ id: cf.policies[0]!.id, precedence: 1 }] })]);
+    expect(cf.apps).toEqual([expect.objectContaining({ domain: `${HOST}${ADMIN_PATH}`, same_site_cookie_attribute: "lax", http_only_cookie_attribute: true, policies: [{ id: cf.policies[0]!.id, precedence: 1 }] })]);
     expect(await answer(request("/api/state"))).toMatchObject({ stage: "reserved", reserved: "ann@example.com" });
   });
 
@@ -203,7 +204,9 @@ describe("unclaimed", () => {
 
   test("every other path is the built pages", async () => {
     const pages = { fetch: async (r: Request) => new Response(`page ${new URL(r.url).pathname}`) };
-    expect(await (await handle(new Request(`https://${HOST}/admin/settings`), context({ assets: pages }))).text()).toBe("page /admin/settings");
+    const settings = await handle(new Request(`https://${HOST}/admin/settings`), context({ assets: pages }));
+    expect(await settings.text()).toBe("page /admin/settings");
+    expect(settings.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
     expect((await request("/api/nothing")).status).toBe(404);
   });
 });
@@ -593,6 +596,21 @@ describe("setup and settings", () => {
     expect(store.record?.admins).toEqual(["bob@example.com"]);
     expect(cf.policies[0]!.include).toEqual([{ email: { email: "ann@new.example" } }, { email: { email: "bob@example.com" } }]);
   });
+
+  test("an Access app saved before its cookie was Lax and HttpOnly is corrected when the admins are saved", async () => {
+    const app = cf.apps[0] as Record<string, unknown>;
+    delete app.same_site_cookie_attribute;
+    delete app.http_only_cookie_attribute;
+    await answer(admin("settings", { category: "admins", changes: { emails: ["bob@example.com"] } }));
+    expect(cf.apps).toEqual([expect.objectContaining({ id: app.id, aud: "aud-1", domain: `${HOST}${ADMIN_PATH}`, same_site_cookie_attribute: "lax", http_only_cookie_attribute: true, policies: [{ id: cf.policies[0]!.id, precedence: 1 }] })]);
+  });
+
+  test("a form a page elsewhere submits never adds an admin", async () => {
+    const forged = request("/admin/api/settings", { jwt: ann, method: "POST", body: JSON.stringify({ category: "admins", changes: { emails: ["eve@evil.example"] } }), headers: { "content-type": "text/plain", origin: "https://evil.example" } });
+    expect((await forged).status).toBe(403);
+    expect(store.record?.admins).toBeUndefined();
+    expect(JSON.stringify(cf.policies)).not.toContain("eve@evil.example");
+  });
 });
 
 describe("agents", () => {
@@ -697,6 +715,25 @@ describe("agents", () => {
     expect((await ask("one too many")).error).toContain("Too many agents");
     expect((await answer<Asked>(request("/agent/api/request", { json: { name: "<script>" } }))).error).toContain("Name the agent");
   });
+
+  test("a page elsewhere cannot approve its own agent: changes are taken only as JSON from this instance's origin", async () => {
+    const asked = await ask("attacker");
+    const send = (headers: Record<string, string>) => request("/admin/api/agents/approve", { jwt: ann, method: "POST", body: JSON.stringify({ id: idOf(asked) }), headers });
+    for (const headers of [
+      { "content-type": "text/plain", origin: "https://evil.example" },
+      { "content-type": "text/plain", origin: `https://${HOST}` },
+      { "content-type": "application/json", origin: "https://evil.example" },
+      { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+      { "content-type": "application/json" },
+    ] as Record<string, string>[]) expect((await send(headers)).status).toBe(403);
+    expect(store.record?.agents ?? []).toEqual([]);
+    expect((await as(asked.key, "state")).status).toBe(401);
+
+    expect((await send({ "content-type": "application/json", origin: `https://${HOST}` })).status).toBe(200);
+    expect((await as(asked.key, "state")).status).toBe(200);
+    const other = await ask("refused");
+    expect((await request("/admin/api/agents/refuse", { jwt: ann, method: "POST", body: JSON.stringify({ id: idOf(other) }), headers: { "content-type": "application/json; charset=utf-8", "sec-fetch-site": "same-origin" } })).status).toBe(200);
+  });
 });
 
 describe("connector", () => {
@@ -709,7 +746,7 @@ describe("connector", () => {
       new Request(`https://${HOST}${path}`, {
         method: init.method ?? (init.json !== undefined || init.form ? "POST" : "GET"),
         ...(init.json !== undefined ? { body: JSON.stringify(init.json) } : init.form ? { body: new URLSearchParams(init.form).toString() } : {}),
-        headers: { ...(init.jwt ? { "cf-access-jwt-assertion": init.jwt } : {}), ...(init.json !== undefined ? { "content-type": "application/json" } : init.form ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...init.headers },
+        headers: { ...(init.jwt ? { "cf-access-jwt-assertion": init.jwt } : {}), ...(init.json !== undefined ? { "content-type": "application/json", origin: `https://${HOST}` } : init.form ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...init.headers },
       }),
       context({ apps }),
     );

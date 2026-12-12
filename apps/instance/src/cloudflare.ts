@@ -98,7 +98,15 @@ export interface AccessApp {
   domain: string;
   self_hosted_domains?: string[];
   aud: string;
+  allowed_idps?: string[];
+  same_site_cookie_attribute?: string;
+  http_only_cookie_attribute?: boolean;
 }
+
+// The Access session cookie: no page elsewhere makes a signed-in admin's browser send it with a
+// POST, and no script reads it. Lax, not Strict, so an approve link opened from another app signs in
+// without a loop; the admin API's own same-origin JSON check is what stops forged requests.
+export const ACCESS_COOKIE = { same_site_cookie_attribute: "lax", http_only_cookie_attribute: true } as const;
 
 export class Cloudflare {
   // `stored` marks the instance's own token, kept as its secret, so a refusal says it stopped working rather than blaming what was pasted.
@@ -217,6 +225,7 @@ export class Cloudflare {
       allowed_idps: [app.idp],
       auto_redirect_to_identity: true,
       session_duration: "24h",
+      ...ACCESS_COOKIE,
       policies: [{ id: app.policy, precedence: 1 }],
     };
     return id
