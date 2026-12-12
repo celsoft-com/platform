@@ -72,7 +72,8 @@ adopts them.
 3. **Fill in:** a name, an address under one of your domains such as `notes.example.com`, and the
    app's admins. Leave the build commands empty to use the repo's own. An app that sends email also
    picks where it sends from: the default sender's domain, its own address, or a domain Resend
-   already holds and has verified.
+   already holds and has verified. On a Resend plan at its domain limit, a new app shares the
+   default sender's domain.
 4. **Click Add and deploy:** the app's page shows each step as it runs, and links to the app once
    it is live. A database needs a Neon key in Settings, and email a Resend key.
 5. **From then on:** pushes to its Source deploy it, and pull requests there get previews.
@@ -82,9 +83,21 @@ adopts them.
 1. **Add it at a temporary address,** such as `new-notes.example.com`, while the old Worker still
    serves `notes.example.com`. If Resend already holds `notes.example.com` for the old site, pick it
    under **Email from**, so the first deploy needs no new Resend domain.
-2. **Move it:** in the app's Settings, change its address to `notes.example.com` and confirm taking
+2. **Bring its content over:** an agent runs the site's migration under the managed script
+   `instance-with-tokens`, which is `mise run instance:with-tokens -- TARGET=<app>@<old worker>
+   SITE=<old worker>:manage -- <migrate command>`. The instance makes short-lived tokens in each
+   site's own database and revokes them when the command ends, so nobody makes or pastes one;
+   `@<old worker>` brings the old site's owner over first, so they sign in as before. Run the
+   migration's dry run first, then the real one, and check the new site at its temporary address.
+3. **Move it:** in the app's Settings, change its address to `notes.example.com` and confirm taking
    it over from the old Worker. Its email does not change, and the instance never deletes a Resend
    domain it did not make.
+4. **Retire the old site later:** the old Worker now serves nothing but keeps its data. Share links,
+   API tokens and accounts other than the owner's never move, so keep it a while. Then an agent posts
+   `retire` with its name, `mise run instance:api -- POST retire '{"worker":"<old worker>"}'`, which
+   only lists what it would delete and keep; add `"dryRun":false` to delete the old Worker, its
+   Hyperdrive connections, R2 buckets and Neon project. What an app or another Worker still uses
+   stays, and so does its sending domain.
 
 ## Updating the instance
 
