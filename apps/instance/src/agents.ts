@@ -15,6 +15,8 @@ export interface Agent {
   by: string;
   at: string;
   used?: string;
+  // An MCP client, such as claude.ai, connected through the instance's OAuth sign-in (connector.ts).
+  connector?: true;
 }
 
 export interface AgentRequest {
@@ -33,8 +35,8 @@ const USED_EVERY = 60 * 60 * 1000;
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const NAME = /^[\w .@-]{1,60}$/;
 
-const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
-const base64url = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+export const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+export const base64url = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 
 async function hash(key: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
@@ -59,6 +61,19 @@ export async function requestAccess(store: Store, host: string, name: string, no
   const request: AgentRequest = { id: base64url(bytes(12)), name, hash: await hash(key), code: code(), at: new Date(now).toISOString() };
   await store.put({ ...record, agentRequests: [...requests, request] });
   return { key, code: request.code, approve: `https://${host}${ADMIN_PATH}/agents/${request.id}`, expires: new Date(now + WAIT).toISOString() };
+}
+
+// An MCP client's sign-in, finished: it gets a key like any agent's, approved by the admin who signed
+// in, of any role. Connecting the same client again as the same admin replaces its earlier key.
+export async function connect(store: Store, by: string, client: string, now = Date.now()): Promise<string> {
+  const record = await store.get();
+  if (record?.state !== "claimed") throw new SetupError("This instance is not claimed yet.");
+  const name = client.replace(/[^\w .@-]+/g, " ").trim().slice(0, 60) || "MCP client";
+  const key = `pia_${base64url(bytes(32))}`;
+  const agent: Agent = { id: base64url(bytes(12)), name, hash: await hash(key), by, at: new Date(now).toISOString(), connector: true };
+  const others = (record.agents ?? []).filter((a) => !(a.connector && a.by === by && a.name === name));
+  await store.put({ ...record, agents: [...others, agent] });
+  return key;
 }
 
 // What the approval page shows, never the key's hash.
@@ -94,7 +109,7 @@ export async function revoke(store: Store, who: Viewer, id: string, done: string
 
 // What Settings lists: who approved each agent and when it was last used, never its hash.
 export const listed = (record: InstanceRecord, who: Viewer) =>
-  (record.agents ?? []).filter((a) => who.role === "super" || a.by === who.email).map(({ id, name, by, at, used }) => ({ id, name, by, at, used }));
+  (record.agents ?? []).filter((a) => who.role === "super" || a.by === who.email).map(({ id, name, by, at, used, connector }) => ({ id, name, by, at, used, ...(connector ? { connector } : {}) }));
 
 // The agent a request's key belongs to, acting as the admin who approved it while they still are one.
 export async function agentViewer(store: Store, header: string | null, role: (email: string, record: InstanceRecord) => Promise<Viewer["role"] | undefined>, now = Date.now()): Promise<Viewer | undefined> {

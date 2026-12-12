@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
+import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { handle } from "./routes.ts";
@@ -134,7 +135,7 @@ const SELF: Self = { version: VERSION, deployedAt: "2026-11-22T20:15:42.123Z", h
 let elsewhere: (url: URL, init?: RequestInit) => Promise<Response | undefined> | undefined = () => undefined;
 
 // The Worker sees the secrets Cloudflare holds for it, as a new version would after each one is saved.
-const context = (over: Partial<{ store: Store; self: Self; fetcher: typeof fetch; assets: { fetch: (r: Request) => Promise<Response> } }> = {}) => ({
+const context = (over: Partial<{ store: Store; apps: MemoryApps; self: Self; fetcher: typeof fetch; assets: { fetch: (r: Request) => Promise<Response> } }> = {}) => ({
   store,
   apps: new MemoryApps(),
   self: SELF,
@@ -695,5 +696,140 @@ describe("agents", () => {
     for (let i = 0; i < 9; i++) await ask(`agent ${i}`);
     expect((await ask("one too many")).error).toContain("Too many agents");
     expect((await answer<Asked>(request("/agent/api/request", { json: { name: "<script>" } }))).error).toContain("Name the agent");
+  });
+});
+
+describe("connector", () => {
+  let ann: string;
+  let apps: MemoryApps;
+  const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+  const VERIFIER = "v".repeat(50);
+  const call = (path: string, init: { json?: unknown; jwt?: string; form?: Record<string, string>; headers?: Record<string, string>; method?: string } = {}) =>
+    handle(
+      new Request(`https://${HOST}${path}`, {
+        method: init.method ?? (init.json !== undefined || init.form ? "POST" : "GET"),
+        ...(init.json !== undefined ? { body: JSON.stringify(init.json) } : init.form ? { body: new URLSearchParams(init.form).toString() } : {}),
+        headers: { ...(init.jwt ? { "cf-access-jwt-assertion": init.jwt } : {}), ...(init.json !== undefined ? { "content-type": "application/json" } : init.form ? { "content-type": "application/x-www-form-urlencoded" } : {}), ...init.headers },
+      }),
+      context({ apps }),
+    );
+  const challengeOf = async (verifier: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+  const registered = async (client_name = "Claude") => (await answer<{ client_id: string }>(call("/oauth/register", { json: { client_name, redirect_uris: [CALLBACK] } }))).client_id;
+  const query = async (clientId: string, over: Record<string, string> = {}) =>
+    `?${new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: CALLBACK, code_challenge: await challengeOf(VERIFIER), code_challenge_method: "S256", state: "st8", resource: `https://${HOST}/mcp`, ...over })}`;
+  const approved = async (who = ann, clientId?: string) => {
+    const id = clientId ?? (await registered());
+    const q = await query(id);
+    const { redirect } = await answer<{ redirect: string }>(call("/admin/api/connect", { jwt: who, json: { query: q, approve: true } }));
+    return { id, code: new URL(redirect).searchParams.get("code")!, redirect };
+  };
+  const tokenFor = (id: string, code: string, verifier = VERIFIER) => call("/oauth/token", { form: { grant_type: "authorization_code", code, code_verifier: verifier, client_id: id, redirect_uri: CALLBACK } });
+  const connected = async (who = ann) => {
+    const { id, code } = await approved(who);
+    return (await answer<{ access_token: string }>(tokenFor(id, code))).access_token;
+  };
+  const rpc = async (key: string, method: string, params: object = {}) =>
+    answer<{ result: { tools: { name: string }[]; isError?: boolean; content: { text: string }[]; instructions?: string } }>(
+      call("/mcp", { json: { jsonrpc: "2.0", id: 1, method, params }, headers: { authorization: `Bearer ${key}`, accept: "application/json, text/event-stream" } }),
+    );
+  const tool = async (key: string, name: string, args: object = {}) => {
+    const { result } = await rpc(key, "tools/call", { name, arguments: args });
+    return { isError: result.isError === true, answer: JSON.parse(result.content[0]!.text) as Record<string, unknown> };
+  };
+
+  beforeEach(async () => {
+    apps = new MemoryApps();
+    await submit("ann@example.com");
+    ann = await jwt(cf.keys!, { email: "ann@example.com" });
+    await call("/admin/api/state", { jwt: ann });
+  });
+
+  test("an MCP client without a key is told where to sign in, and finds the instance's OAuth server there", async () => {
+    const refused = await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("www-authenticate")).toBe(`Bearer resource_metadata="https://${HOST}/.well-known/oauth-protected-resource/mcp"`);
+    const resource = await answer<{ resource: string; authorization_servers: string[] }>(call("/.well-known/oauth-protected-resource/mcp"));
+    expect(resource).toMatchObject({ resource: `https://${HOST}/mcp`, authorization_servers: [`https://${HOST}`] });
+    expect(await answer(call("/.well-known/oauth-authorization-server"))).toMatchObject({
+      issuer: `https://${HOST}`,
+      authorization_endpoint: `https://${HOST}/admin/connect`,
+      token_endpoint: `https://${HOST}/oauth/token`,
+      registration_endpoint: `https://${HOST}/oauth/register`,
+      code_challenge_methods_supported: ["S256"],
+    });
+    expect((await call("/oauth/token", { method: "OPTIONS" })).headers.get("access-control-allow-origin")).toBe("*");
+  });
+
+  test("the signed-in admin approves the client, which trades its code and verifier for a key that acts as them", async () => {
+    const id = await registered();
+    expect(await answer(call(`/admin/api/connect${await query(id)}`, { jwt: ann }))).toEqual({ client: "Claude", returnsTo: "claude.ai", as: { email: "ann@example.com", role: "super" } });
+    const { code, redirect } = await approved(ann, id);
+    expect(redirect).toMatch(/^https:\/\/claude\.ai\/api\/mcp\/auth_callback\?state=st8&iss=/);
+    const given = await answer<{ access_token: string; token_type: string }>(tokenFor(id, code));
+    expect(given).toEqual({ access_token: expect.stringMatching(/^pia_[\w-]{43}$/), token_type: "Bearer" });
+    expect((await tokenFor(id, code)).status).toBe(400);
+    expect(store.record?.agents).toEqual([expect.objectContaining({ name: "Claude", by: "ann@example.com", connector: true })]);
+    expect(JSON.stringify(store.record)).not.toContain(given.access_token);
+
+    const { result } = await rpc(given.access_token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(result.instructions).toContain(`https://${HOST}/skill.md`);
+    const state = await tool(given.access_token, "state");
+    expect(state.answer.viewer).toEqual({ email: "ann@example.com", role: "super", agent: "Claude" });
+    expect(state.answer.page).toBe(`https://${HOST}/admin`);
+  });
+
+  test("a wrong verifier, client or callback gets no key, and refusing sends the person back with access_denied", async () => {
+    const { id, code } = await approved();
+    expect(await answer(tokenFor(id, code, "w".repeat(50)))).toMatchObject({ error: "invalid_grant" });
+    expect(store.record?.agents ?? []).toEqual([]);
+
+    const other = await registered("Other");
+    expect((await answer(call(`/admin/api/connect${await query(other, { redirect_uri: "https://evil.example/cb" })}`, { jwt: ann }))).error).toContain("did not register");
+    expect((await answer(call(`/admin/api/connect${await query(other, { code_challenge_method: "plain" })}`, { jwt: ann }))).error).toContain("PKCE");
+    expect((await answer(call("/oauth/register", { json: { redirect_uris: ["http://evil.example/cb"] } }))).error).toBe("invalid_redirect_uri");
+
+    const { redirect } = await answer<{ redirect: string }>(call("/admin/api/connect", { jwt: ann, json: { query: await query(other), approve: false } }));
+    expect(new URL(redirect).searchParams.get("error")).toBe("access_denied");
+    expect(new URL(redirect).searchParams.get("code")).toBeNull();
+  });
+
+  test("an agent's key cannot approve a connector", async () => {
+    const key = await connected();
+    expect((await call(`/agent/api/connect${await query(await registered())}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(403);
+  });
+
+  test("each role is shown only its own tools", async () => {
+    const all = (await rpc(await connected(), "tools/list")).result.tools.map((t) => t.name);
+    expect(all).toEqual(expect.arrayContaining(["state", "apps", "app_add", "app_remove", "sources", "source_adopt", "source_remove", "retire"]));
+    expect(all.some((t) => t.includes("migration"))).toBe(false);
+
+    store.record = { ...store.record!, admins: ["bob@example.com"] };
+    const bob = await connected(await jwt(cf.keys!, { email: "bob@example.com" }));
+    const platform = (await rpc(bob, "tools/list")).result.tools.map((t) => t.name);
+    expect(platform).toEqual(expect.arrayContaining(["apps", "app_add", "sources", "source_update"]));
+    for (const t of ["source_adopt", "source_remove", "retire"]) expect(platform).not.toContain(t);
+    expect((await tool(bob, "state")).answer.viewer).toMatchObject({ role: "platform" });
+
+    await apps.put({ name: "notes", admins: ["carol@example.com"] } as App);
+    const carol = await connected(await jwt(cf.keys!, { email: "carol@example.com" }));
+    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_settings", "apps", "state"]);
+    expect(await rpc(carol, "tools/call", { name: "sources", arguments: {} })).toMatchObject({ result: { isError: true } });
+  });
+
+  test("destructive tools need the same confirmation the pages ask for", async () => {
+    const key = await connected();
+    const refused = await tool(key, "source_remove", { name: "pages-deployed", confirm: "pages" });
+    expect(refused).toEqual({ isError: true, answer: { done: [], error: "Type pages-deployed as confirm to remove it." } });
+    expect((await tool(key, "app_remove", { name: "notes", confirm: "notes" })).isError).toBe(true);
+  });
+
+  test("connecting again replaces the earlier key, and revoking or the admin leaving stops it", async () => {
+    const first = await connected();
+    const second = await connected();
+    expect(store.record?.agents).toHaveLength(1);
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${first}` } })).status).toBe(401);
+    expect((await rpc(second, "tools/list")).result.tools.length).toBeGreaterThan(0);
+    await call("/admin/api/agents/revoke", { jwt: ann, json: { id: store.record!.agents![0]!.id } });
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${second}` } })).status).toBe(401);
   });
 });

@@ -7,6 +7,7 @@ import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } fr
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
+import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, token, TOKEN_PATH } from "./connector.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
@@ -93,36 +94,96 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
     }
   }
 
+  // The instance as an MCP connector: OAuth discovery, registration and token, and /mcp itself.
+  const connector = await connectorRoute(request, pathname, ctx);
+  if (connector) return connector;
+
   const agent = pathname.startsWith(AGENT_PATH);
   if (pathname.startsWith("/admin/api/") || agent) {
     const who = agent
       ? await agentViewer(store, request.headers.get("authorization"), (email, r) => roleOf(email, r, () => appAdmins(ctx.apps)))
       : await viewer(store, request.headers.get("cf-access-jwt-assertion"), fetcher, Date.now(), () => appAdmins(ctx.apps));
     if (!who) return json({ error: agent ? "This agent's key does not work: it was never approved, was revoked, or the admin who approved it no longer is one." : "Not signed in to this instance." }, 401);
-    // Scheduled checks have no request to learn the instance's address from.
-    if (record?.state === "claimed" && record.host !== self.host) await store.put({ ...(await store.get())!, host: self.host });
-    const route = pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length);
-    if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);
-    if (route === "sources" || route.startsWith("sources/")) return sourceRoute(request, route.slice("sources/".length), who, ctx);
-    if ((route === "migration-tokens" || route === "migration-tokens/revoke") && post) {
-      const input = await body(request);
-      const key = /^Bearer (pia_[\w-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];
-      return attempt(async (done) => {
-        const env = migrationEnv(ctx, await complete.claimed(ctx));
-        return route === "migration-tokens" ? vend(env, who, agent ? key : undefined, input, done) : revokeMigrationToken(env, who, input, done);
-      });
-    }
-    if (route === "retire" && post) {
-      const input = await body(request);
-      return attempt(async (done) => retire(retireEnv(ctx, await complete.claimed(ctx)), who, input, done));
-    }
-    return admin(request, route, who, ctx);
+    await noteHost(ctx, record);
+    const key = agent ? /^Bearer (pia_[\w-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1] : undefined;
+    return api(request, pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length), who, ctx, key);
   }
 
   if (pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
   const skill = ctx.assets && request.method === "GET" ? await skillRoute(pathname, self.host, ctx.assets) : undefined;
   if (skill) return skill;
   return ctx.assets ? ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
+}
+
+// Scheduled checks have no request to learn the instance's address from.
+async function noteHost(ctx: Context, record: InstanceRecord | undefined): Promise<void> {
+  if (record?.state === "claimed" && record.host !== ctx.self.host) await ctx.store.put({ ...(await ctx.store.get())!, host: ctx.self.host });
+}
+
+// The admin API, as a signed-in admin, an agent's key or a connector calls it; only an agent's own key
+// opens a migration token.
+async function api(request: Request, route: string, who: Viewer, ctx: Context, agentKey?: string): Promise<Response> {
+  const post = request.method === "POST";
+  if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);
+  if (route === "sources" || route.startsWith("sources/")) return sourceRoute(request, route.slice("sources/".length), who, ctx);
+  if ((route === "migration-tokens" || route === "migration-tokens/revoke") && post) {
+    const input = await body(request);
+    return attempt(async (done) => {
+      const env = migrationEnv(ctx, await complete.claimed(ctx));
+      return route === "migration-tokens" ? vend(env, who, agentKey, input, done) : revokeMigrationToken(env, who, input, done);
+    });
+  }
+  if (route === "retire" && post) {
+    const input = await body(request);
+    return attempt(async (done) => retire(retireEnv(ctx, await complete.claimed(ctx)), who, input, done));
+  }
+  return admin(request, route, who, ctx);
+}
+
+const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "authorization, content-type, mcp-protocol-version", "access-control-expose-headers": "www-authenticate", "access-control-allow-methods": "GET, POST, OPTIONS" };
+
+function cors(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(CORS)) headers.set(k, v);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+// MCP clients, some running in a browser, sign in by OAuth and call /mcp with the key they were given.
+async function connectorRoute(request: Request, pathname: string, ctx: Context): Promise<Response | undefined> {
+  const { host } = ctx.self;
+  const open = pathname === MCP_PATH || pathname === REGISTER_PATH || pathname === TOKEN_PATH || pathname.startsWith("/.well-known/oauth-");
+  if (!open) return undefined;
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  const found = discovery(pathname, host);
+  if (found) return cors(json(found));
+  if (pathname === REGISTER_PATH && request.method === "POST") {
+    try {
+      return cors(json(register(await body(request)), 201));
+    } catch (error) {
+      if (error instanceof OAuthError) return cors(json({ error: error.code, error_description: error.message }, 400));
+      throw error;
+    }
+  }
+  if (pathname === TOKEN_PATH && request.method === "POST") {
+    const type = request.headers.get("content-type") ?? "";
+    const form = type.includes("application/json") ? new URLSearchParams(Object.entries(await body(request)).map(([k, v]) => [k, String(v)])) : new URLSearchParams(await request.text());
+    try {
+      return cors(json(await token(ctx.store, ctx.apps, form)));
+    } catch (error) {
+      if (error instanceof OAuthError) return cors(json({ error: error.code, error_description: error.message }, 400));
+      throw error;
+    }
+  }
+  if (pathname === MCP_PATH) {
+    const who = await agentViewer(ctx.store, request.headers.get("authorization"), (email, r) => roleOf(email, r, () => appAdmins(ctx.apps)));
+    if (!who) return cors(challenge(host));
+    await noteHost(ctx, await ctx.store.get());
+    const { serveMcp } = await import("./mcp.ts");
+    const call = (method: "GET" | "POST", route: string, input?: Record<string, unknown>) =>
+      api(new Request(`https://${host}${AGENT_PATH}${route}`, { method, ...(input ? { body: JSON.stringify(input), headers: { "content-type": "application/json" } } : {}) }), route, who, ctx);
+    return cors(await serveMcp(request, who, host, call));
+  }
+  return cors(json({ error: "Not found." }, 404));
 }
 
 async function admin(request: Request, route: string, who: Viewer, ctx: Context): Promise<Response> {
@@ -155,6 +216,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   }
 
   if (route.startsWith("agents/")) return agentsRoute(request, route.slice("agents/".length), who, ctx);
+  if (route === "connect") return connectRoute(request, who, ctx);
 
   if (who.role !== "super") return json({ error: "Only the super admin can change this instance's setup." }, 403);
   if (who.agent) return json({ error: "An agent never changes the instance's credentials or admins; the super admin does that signed in." }, 403);
@@ -248,4 +310,18 @@ async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Co
       return attempt((done) => revoke(ctx.store, who, id, done));
   }
   return json({ error: "Not found." }, 404);
+}
+
+// The connector sign-in page, /admin/connect: any admin, signed in, approves an MCP client to act as them.
+async function connectRoute(request: Request, who: Viewer, ctx: Context): Promise<Response> {
+  if (who.agent) return json({ error: "Only a person, signed in, connects an app to this instance." }, 403);
+  try {
+    if (request.method === "GET") return json(describe(ctx.self.host, new URL(request.url).searchParams, who));
+    if (request.method !== "POST") return json({ error: "Not found." }, 404);
+    const input = await body(request);
+    return json(await decide(ctx.apps, ctx.self.host, new URLSearchParams(text(input.query)), who, input.approve === true));
+  } catch (error) {
+    if (error instanceof SetupError) return json({ error: error.message }, 400);
+    throw error;
+  }
 }

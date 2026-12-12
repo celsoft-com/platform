@@ -35,6 +35,7 @@
     by: string;
     at: string;
     used?: string;
+    connector?: boolean;
   }
 
   interface Instance {
@@ -81,6 +82,16 @@
   if (agentRequest) get<{ name: string; code: string; expires: string }>(`/admin/api/agents/${agentRequest}`).then((a) => (asking = 'error' in a ? { name: '', code: '', expires: '', error: a.error } : a));
   async function decide(choice: 'approve' | 'refuse') {
     decided = await post(`/admin/api/agents/${choice}`, { id: agentRequest });
+  }
+  // An MCP client's sign-in, such as claude.ai's connector: who asks, and where approving sends the person back.
+  const connecting = path === '/admin/connect';
+  let connect = $state<{ client: string; returnsTo: string; error?: string }>();
+  let connectAnswer = $state<StepResult>();
+  if (connecting) get<{ client: string; returnsTo: string }>(`/admin/api/connect${location.search}`).then((c) => (connect = 'error' in c ? { client: '', returnsTo: '', error: c.error } : c));
+  async function answerConnect(approve: boolean) {
+    const answer = await post<{ redirect?: string }>('/admin/api/connect', { query: location.search, approve });
+    if (answer.redirect) return void (location.href = answer.redirect);
+    connectAnswer = { done: [], error: answer.error };
   }
   async function revokeAgent(id: string) {
     report = await post('/admin/api/agents/revoke', { id });
@@ -223,6 +234,22 @@
       <Button variant="secondary" block onclick={() => (location.href = '/admin')}>Open the instance</Button>
     </section>
   </main>
+{:else if connecting}
+  <main class="page">
+    <section class="sd-panel card">
+      <p class="label step">Connect</p>
+      {#if connect?.error}
+        <h1 class="display">Cannot connect</h1>
+        <p class="body intro">{connect.error}</p>
+      {:else if connect}
+        <h1 class="display">{connect.client} asks to act as you</h1>
+        <p class="body intro">Approve only if you just added this instance as a connector in {connect.client}. It can then do what you can here as {state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}, but never change this instance's keys, admins or agents, or see any secret. Approving sends you back to {connect.returnsTo}. It works until revoked in Settings, Agents.</p>
+        <Report done={connectAnswer?.done ?? []} error={connectAnswer?.error} />
+        <Button variant="primary" block onclick={() => answerConnect(true)}>Approve</Button>
+        <Button variant="quiet" block onclick={() => answerConnect(false)}>Refuse</Button>
+      {/if}
+    </section>
+  </main>
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
@@ -359,12 +386,12 @@
     <div class="sd-setting">
       <div class="sd-setting-text">
         <span class="sd-setting-label">{a.name}</span>
-        <span class="sd-setting-desc">Acts as {a.by}, approved {new Date(a.at).toLocaleString()}{a.used ? `, last used ${new Date(a.used).toLocaleString()}` : ', not used yet'}.</span>
+        <span class="sd-setting-desc">{a.connector ? 'Connector, acting' : 'Acts'} as {a.by}, approved {new Date(a.at).toLocaleString()}{a.used ? `, last used ${new Date(a.used).toLocaleString()}` : ', not used yet'}.</span>
       </div>
       <div class="sd-setting-control key"><Button size="sm" variant="danger" icon="trash-2" onclick={() => revokeAgent(a.id)}>Revoke</Button></div>
     </div>
   {:else}
-    <div class="sd-setting"><div class="sd-setting-text"><span class="sd-setting-desc">No agents. An agent asks for access and hands you a link to approve here.</span></div></div>
+    <div class="sd-setting"><div class="sd-setting-text"><span class="sd-setting-desc">No agents. An agent asks for access and hands you a link to approve here; an MCP client, such as claude.ai, connects at /mcp and you approve it when you sign in.</span></div></div>
   {/each}
 {/snippet}
 

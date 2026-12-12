@@ -58,6 +58,10 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
   SETUP.md and section 16, and bump `plugins/celsoft-platform/.claude-plugin/plugin.json`'s
   `version` in the same commit, or `/plugin` never delivers the change. `instance:access`, `instance:api`
   and `instance:with-tokens` run its `scripts/instance.mjs`.
+- **Connector:** the instance's MCP tools (`apps/instance/src/mcp.ts`) each call an agent API route
+  and are listed in the skill's Tools table with their route and roles; change both together, since
+  its tests check them. Its OAuth server is `apps/instance/src/connector.ts`, and a connector's
+  token is an agent key.
 
 ## Issues
 

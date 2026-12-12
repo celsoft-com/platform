@@ -5,7 +5,9 @@ section 16 is the full design, including what happens in each state.
 
 Claude can do all of this with you: in Claude Code, `/plugin install celsoft-platform --marketplace
 celsoft-com/platform` installs the `celsoft-platform-instance` skill; in claude.ai, point Claude at
-`https://<your instance>/skill.md`. Keep the skill in step with this guide; its tests check it.
+`https://<your instance>/skill.md`, and once the instance is claimed, add `https://<your instance>/mcp`
+as a custom connector so Claude acts on it there too. Keep the skill in step with this guide; its
+tests check it.
 
 ## You need
 
