@@ -52,6 +52,12 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 
 - **Shipped skills:** `packages/platform/skills/` is what agents read in every app, at that
   version; update it in the same change whenever what apps write or run changes.
+- **Instance skill:** `plugins/celsoft-platform/skills/celsoft-platform-instance/` is how Claude
+  deploys and runs an instance, shipped as this repo's Claude Code plugin and served by every
+  instance at `/skill.md` ([docs/design.md](docs/design.md) section 16, item 22); update it with
+  SETUP.md and section 16, and bump `plugins/celsoft-platform/.claude-plugin/plugin.json`'s
+  `version` in the same commit, or `/plugin` never delivers the change. `instance:access`, `instance:api`
+  and `instance:with-tokens` run its `scripts/instance.mjs`.
 
 ## Issues
 

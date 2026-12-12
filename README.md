@@ -16,6 +16,9 @@ Then add apps: in the instance's Apps, name an app's GitHub repo, give it an add
 admins, and the instance builds it, makes its database, files and email, and deploys it. Apps
 build on the framework, [`@celsoft/platform`](packages/platform/README.md) on npm.
 
+- **Let Claude do it:** in Claude Code, `/plugin install celsoft-platform --marketplace celsoft-com/platform`
+  installs the `celsoft-platform-instance` skill, and Claude deploys and runs the instance with you; in
+  claude.ai, point Claude at `https://<your instance>/skill.md`.
 - **How it works:** [docs/how-it-works.md](docs/how-it-works.md)
 - **Design:** [docs/design.md](docs/design.md), the Platform Instance in section 16
 - **Setup:** [SETUP.md](SETUP.md)

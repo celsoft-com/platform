@@ -3,6 +3,10 @@
 Initial setup of a Platform Instance, all in the browser. [docs/design.md](docs/design.md)
 section 16 is the full design, including what happens in each state.
 
+Claude can do all of this with you: in Claude Code, `/plugin install celsoft-platform --marketplace
+celsoft-com/platform` installs the `celsoft-platform-instance` skill; in claude.ai, point Claude at
+`https://<your instance>/skill.md`. Keep the skill in step with this guide; its tests check it.
+
 ## You need
 
 1. **Cloudflare Workers Paid, $5 a month:** the instance builds every app in a Cloudflare
@@ -85,8 +89,9 @@ adopts them.
    under **Email from**, so the first deploy needs no new Resend domain.
 2. **Bring its content over:** an agent runs the site's migration under the managed script
    `instance-with-tokens`, which is `mise run instance:with-tokens -- TARGET=<app>@<old worker>
-   SITE=<old worker>:manage -- <migrate command>`. The instance makes short-lived tokens in each
-   site's own database and revokes them when the command ends, so nobody makes or pastes one;
+   SITE=<old worker>:manage -- <migrate command>` (anywhere else, the skill's `node
+   scripts/instance.mjs with-tokens` with the same arguments). The instance makes short-lived tokens
+   in each site's own database and revokes them when the command ends, so nobody makes or pastes one;
    `@<old worker>` brings the old site's owner over first, so they sign in as before. Run the
    migration's dry run first, then the real one, and check the new site at its temporary address.
 3. **Move it:** in the app's Settings, change its address to `notes.example.com` and confirm taking

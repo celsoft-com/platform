@@ -14,6 +14,7 @@ import { Resend } from "./resend.ts";
 import { retire, type RetireEnv } from "./retire.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
+import { skillRoute } from "./skill.ts";
 import { TOKEN_URL } from "./token-links.ts";
 
 export interface Context extends AppContext {
@@ -119,6 +120,8 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   }
 
   if (pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
+  const skill = ctx.assets && request.method === "GET" ? await skillRoute(pathname, self.host, ctx.assets) : undefined;
+  if (skill) return skill;
   return ctx.assets ? ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
 }
 
