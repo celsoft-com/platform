@@ -1,0 +1,10 @@
+{
+  "name": "celsoft-platform",
+  "version": "0.1.0",
+  "description": "Deploy and run a celsoft Platform Instance: setup, apps, moving sites in, MCP, updates",
+  "author": {
+    "name": "celsoft-com"
+  },
+  "repository": "https://github.com/celsoft-com/platform",
+  "license": "MIT"
+}

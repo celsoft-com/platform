@@ -1,0 +1,363 @@
+---
+name: celsoft-platform-instance
+description: "MUST READ to deploy, connect to, or run a celsoft Platform Instance: deploying one from nothing on Cloudflare, connecting Claude with an agent key, adopting Sources and adding apps, moving a live site in, connecting an app's MCP endpoint to claude.ai or Claude Code, and updates, failed deploys, previews, backups, removing apps, costs and getting back in. Also to answer any question about an instance."
+---
+
+# Running a Platform Instance
+
+A **Platform Instance** is one deployment of [celsoft-com/platform](https://github.com/celsoft-com/platform)
+in an org's own Cloudflare account. It deploys the org's apps from their GitHub repos to Cloudflare
+Workers, each with its own Neon Postgres database, files, email and address: prod on every push,
+a preview for every pull request. One per org, nothing shared, no central service.
+
+You do every step yourself. The person only clicks a link for what only they can do: sign in,
+approve, consent on GitHub or Cloudflare, pay for a plan, or paste a secret into the instance's own
+page. Every step below is safe to repeat: look at where things stand first, then do what is left.
+
+## Which Claude you are
+
+1. **Claude Code, or any agent with a shell:** you act on the instance directly through this skill's
+   `scripts/instance.mjs` (Node 22 or later, nothing to install). Get the skill with
+   `/plugin install celsoft-platform --marketplace celsoft-com/platform` (before Claude Code 2.1.275,
+   `/plugin marketplace add celsoft-com/platform`, then `/plugin install celsoft-platform@celsoft-com`);
+   or, with no plugin, from the instance itself:
+   ```sh
+   mkdir -p ~/.claude/skills/celsoft-platform-instance/scripts
+   curl -fsSo ~/.claude/skills/celsoft-platform-instance/SKILL.md https://<instance>/skill.md
+   curl -fsSo ~/.claude/skills/celsoft-platform-instance/scripts/instance.mjs https://<instance>/skill/instance.mjs
+   ```
+   `node scripts/instance.mjs` below means that script, run by its path in this skill's folder.
+2. **claude.ai, or any chat without a shell:** you read this at `https://<instance>/skill.md`, or,
+   before there is an instance,
+   [on GitHub](https://github.com/celsoft-com/platform/blob/main/plugins/celsoft-platform/skills/celsoft-platform-instance/SKILL.md);
+   you cannot keep a key or call the instance. Guide the person through the instance's own pages
+   instead, one link and one step at a time, using **Pages** below; everything the API does, those
+   pages do. Answer questions from this skill and the documents in **Knowing more**.
+
+Every `https://<instance>` below is the instance's address, such as
+`https://platform.acme.workers.dev`; the copy an instance serves at `/skill.md` has its own filled in.
+
+## Rules
+
+1. **Secrets never pass through you.** The Cloudflare token, the Neon and Resend keys and an app's
+   secrets are pasted by the person into the instance's own page; never ask for one in chat. Never
+   print, read or `cat` the agent key or its file.
+2. **The instance explains itself.** Every change answers `done`, the lines it confirmed, and on
+   failure `error`, the sentence that stopped it. Relay both as written, fix what it names, retry.
+3. **Ask before what cannot be undone or reaches the public:** taking a live address over, retiring
+   a Worker, removing an app with its data. Say exactly what will happen and wait for a yes.
+4. **Show the person what they get:** a link to the app, its page in the instance, or the run.
+
+## 1. Deploying an instance from nothing
+
+### What it costs
+
+| Plan | Cost | Why |
+| --- | --- | --- |
+| Cloudflare Workers Paid | $5 a month | The instance builds every app in a Cloudflare Container, which Workers Free refuses. It covers the instance and all its apps, with about 100 builds a month included and about $0.004 a build after that. Upgrade **before** Deploy to Cloudflare, so its first deploy makes the build machine. |
+| Cloudflare Zero Trust Free | free, up to 50 people | Signs admins in to the instance (Access). Reserving switches it on. |
+| GitHub Free | free | An account or org holding `platform-deployed`, the instance's clone of the repo, and one private Source per app upstream, such as `pages-deployed`. |
+| Neon Free, optional | free to start | Gives apps their databases. |
+| Resend Free, optional | free to start | Sends apps' email. Resend Free covers one sending domain, which is enough for every app: they all send from the first app's address, each under its own name. An app that sends from its own address needs a Resend plan with room for another domain; one that sends from a domain Resend already holds and has verified, under one of your domains, needs none. |
+
+### Steps
+
+Check where an instance stands at any time, no key needed: `curl -s https://<instance>/api/state`
+answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claimed`.
+
+1. **Workers Paid:** the person upgrades at
+   [Workers plans](https://dash.cloudflare.com/?to=/:account/workers/plans).
+2. **Deploy:** the person opens
+   [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/celsoft-com/platform),
+   signs in to Cloudflare, connects GitHub the first time and picks the account or org to hold the
+   clone, names the repo `platform-deployed` and the Worker `platform`, and clicks
+   **Create and deploy**. The build takes about two minutes.
+3. **Its address:** the deploy ends on the Worker's address, also under
+   [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages); ask the person for
+   it and check `/api/state` says `unclaimed`.
+4. **Reserve:** the person opens `https://<instance>/`, clicks **Create token** (the
+   [Create token](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c1fde68c7bcc44588cbb6ddbc16d6480%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22721b2f51fba74871bd361de65aeb7e03%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%5D&name=platform)
+   page, with the permissions filled in, the zone ones on all zones), adds **Workers Containers**
+   Read on the account by hand, since the link cannot fill that one in yet, creates the token,
+   copies it, and pastes it into the form with their email. This one token does everything the
+   instance does; it needs Workers Scripts Edit, Account Settings Read, Access: Apps and Policies Edit, Access:
+   Organizations, Identity Providers, and Groups Edit, Hyperdrive Edit, Workers R2 Storage Edit and
+   Workers Containers Read on the account, and Zone Read, DNS Edit and Workers Routes Edit on all
+   zones. A token missing any is refused, naming every one missing. `/api/state` then says `reserved`.
+5. **Claim:** the person clicks **Sign in as** their email and enters the code Cloudflare emails
+   them. They are the **super admin**; `/api/state` says `claimed`.
+6. **GitHub App:** at `https://<instance>/admin` the person names the GitHub org the app repos live
+   in, or leaves it empty for their own account, and creates the app on GitHub.
+7. **Install it:** GitHub's install page opens next. The person chooses **Only select repositories**,
+   picks `platform-deployed`, and installs. The instance learns its own repo from that.
+8. **Neon and Resend keys**, when an app needs a database or email: the person makes a Neon
+   organization API key in the [Neon console](https://console.neon.tech) and pastes it at
+   `https://<instance>/admin/settings/database`; and a Resend key with **Full access** at
+   [Resend API keys](https://resend.com/api-keys), pasted at `https://<instance>/admin/settings/email`.
+   Each is checked when saved and is write-only from then on.
+9. **Connect Claude:** section 2.
+
+### Roles
+
+1. **Super admin:** claimed the instance; adopts Sources, updates the instance, retires old sites,
+   holds its keys, names platform admins at `https://<instance>/admin/settings/admins`.
+2. **Platform admin:** adds, changes and removes apps, names each app's admins, updates Sources.
+3. **App admin:** sees only the apps naming them: deploys, build commands, secrets.
+
+## 2. Connecting Claude to an instance
+
+```sh
+node scripts/instance.mjs access <instance> ["agent name"]
+```
+
+1. **Ask:** it prints a code such as `QF7-K2M` and an approval link under `/admin/agents/`. The key
+   is kept in `~/.config/celsoft-platform/instance.env` (or `$PLATFORM_INSTANCE_FILE`), readable only
+   by the person, never printed; it does nothing until approved.
+2. **Approve:** send the person the link and the code. They sign in, check the code matches, and
+   approve. The request lapses after 15 minutes; ask again if it did.
+3. **Check:** `node scripts/instance.mjs api GET state` answers `viewer`, the admin you act as.
+4. **What it may do:** whatever the approving admin may, while they are an admin; approved by the
+   super admin, everything below. It never changes the instance's keys, its admins or its agents.
+5. **Each machine** asks for its own key. The person revokes any at
+   `https://<instance>/admin/settings/agents`.
+6. **Calling it:** `node scripts/instance.mjs api <GET|POST> <route> ['<json>']` calls
+   `https://<instance>/agent/api/<route>` and prints the answer. With no Node, plain curl does the
+   same, the key read from its file into the request and never shown:
+   ```sh
+   set -a; . ~/.config/celsoft-platform/instance.env; set +a
+   curl -sS -H "authorization: Bearer $PLATFORM_INSTANCE_KEY" "$PLATFORM_INSTANCE_URL/agent/api/apps"
+   ```
+
+## 3. Sources and apps
+
+A **Source** is a repo the instance's GitHub App manages, which apps deploy from; its **Upstream** is
+the repo it was cloned from and takes updates from. One Source per upstream, however many apps run
+from it. `api GET sources` lists them, the instance's own `platform-deployed` first.
+
+### Adopting a Source (super admin)
+
+1. **Look:** `api POST sources/inspect '{"repo":"celsoft-com/pages"}'` (`owner/name` or its link)
+   says what adopting makes: `into`, and `clone`.
+2. **Adopt:** `api POST sources/adopt '{"repo":"celsoft-com/pages"}'`.
+   1. **An upstream outside the App's owner** is cloned into a new private repo
+      `<owner>/<upstream>-deployed`. The answer carries `authorize`, a GitHub link: the person opens
+      it and approves once, GitHub returns them to the instance's Sources page, which makes the repo
+      and clones the upstream in while it waits.
+   2. **A repo already in the App's owner** is adopted as it is, with no upstream or updates, once
+      the App is on it; `inspect` gives `installUrl` for the person to add it.
+3. **Check:** `api GET sources` shows it, not `cloning`. A failed clone is retried with
+   `api POST sources/<name>/clone`.
+
+### A new app
+
+Hand off to the `celsoft-platform-setup` skill, which ships with the framework: in the app's repo,
+`npm install @celsoft/platform` and `npx @celsoft/platform skills`, then follow it to a pushed repo.
+Adopt that repo as a Source and add the app as below.
+
+### Adding an app (platform admin)
+
+1. **Inspect:** `api POST apps/inspect '{"source":"pages-deployed","dir":""}'` (`dir` is the app's
+   folder when it is not at the repo's root) answers what it `needs`, any `warnings`, the account's
+   `zones`, a suggested `name`, and for an app that sends email, `email`: the default sender's
+   domain and the `domains` it may send from.
+2. **Choose,** telling the person what each choice means:
+   1. **name:** 3 to 50 characters of a-z, 0-9 and single hyphens. It names the app's Worker and
+      everything in Cloudflare, so it never changes.
+   2. **address:** a hostname in one of `zones`, such as `notes.example.com`; its domain must already
+      be on the Cloudflare account. It may not overlap another app's. Apps on one domain share its
+      edge cache; apps on different domains share nothing. An address another Worker serves now is
+      refused: add the app at a temporary address and move it (section 4).
+   3. **admins:** emails that sign in and administer this app only.
+   4. **sendFrom**, for an app that sends email:
+      1. `default`: the default sender's domain, as `<app> <noreply@<domain>>`, adding no domain. The
+         first app to deploy with email becomes the default sender, its address the sending domain.
+      2. `own`: a sending domain at the app's own address. It needs room in the Resend plan; Resend
+         Free holds one domain, so the second app asking for its own stops before changing anything,
+         naming the domains Resend holds and saying to upgrade Resend or send from the default.
+      3. A domain from `email.domains`: one Resend already holds and has verified, in the account's
+         domains, typically the address a live site is moving from. It needs no room in the plan, and
+         the instance never deletes it.
+   5. **build:** `{"install":"…","build":"…","test":"…"}`; leave it out to use the repo's own scripts.
+3. **Add:** `api POST apps/add '{"source":"pages-deployed","dir":"","name":"notes","address":"notes.example.com","admins":["a@example.com"],"sendFrom":"default"}'`
+   checks everything, then queues the first deploy.
+4. **Secrets** the app names (`Secret <NAME>` in `needs`): the person pastes each on the app's page,
+   `https://<instance>/admin/apps/<name>`; the next deploy gives them to the app.
+5. **Follow the run** (section 6) and give the person the app's address once it is live. From then
+   on every push to the Source's default branch deploys it, and every pull request gets a preview.
+
+**Example, `celsoft-com/pages`:** adopt `celsoft-com/pages`, which makes `<owner>/pages-deployed`;
+inspect it with `dir` empty; add it with a name such as `notes` and an address under one of `zones`.
+
+## 4. Moving a live site in
+
+For a site already live on Cloudflare at, say, `notes.example.com`, served by a Worker outside the
+instance (the **old Worker**).
+
+1. **Add it at a temporary address,** such as `new-notes.example.com`, while the old Worker keeps
+   serving `notes.example.com`. If Resend already holds `notes.example.com` for the old site, pick it
+   as `sendFrom`, so the first deploy needs no new Resend domain.
+2. **Bring its content over** with short-lived tokens the instance makes in each site's own database,
+   so nobody makes or pastes one (needs the instance's Neon key, and for the old Worker the super
+   admin's agent):
+   ```sh
+   node scripts/instance.mjs with-tokens TARGET=<name>@<old worker> SITE=<old worker>:manage -- <migrate command>
+   ```
+   Each `NAME=<worker>[:<cap>][@<owner from>]` becomes an environment variable holding a token for
+   that Worker, capped at `<cap>`: `manage` by default for an app of the instance, `read` for a
+   Worker outside it unless named. `@<old worker>` brings the old site's owner over first, so they
+   sign in as before. The tokens are revoked when the command ends and expire on their own within
+   `--minutes` (30, at most 60). The migrate command is the app's own: read its repo's docs. Run its
+   dry run first, then the real one, and have the person check the site at its temporary address.
+3. **Move it,** after the person agrees: `api POST apps/<name>/settings '{"address":"notes.example.com"}'`
+   is refused with `takeOver`, the old Worker's name, and what taking over does. Repeat it as
+   `'{"address":"notes.example.com","takeOver":"<old worker>"}'`. The next deploy takes the address from the old Worker right before
+   serving it; nothing else of the old Worker changes, and email does not change.
+4. **Reconnect MCP:** every connector signed in to the old site stops working (section 5).
+5. **Retire the old site later** (super admin): the old Worker serves nothing but keeps its data.
+   `api POST retire '{"worker":"<old worker>"}'` lists what it would delete and keep, and why. Once
+   the person agrees, `'{"worker":"<old worker>","dryRun":false}'` deletes the old Worker, its
+   Hyperdrive connections, R2 buckets (one still holding files is set to expire them within a day,
+   for the person to delete after) and Neon project; what an app or another Worker still uses stays, and so does its sending domain.
+
+**What never moves:** share links, API tokens, every account but the owner's, and connector
+sign-ins. People who had accounts sign up again; tokens are made again. Keep the old site a while
+before retiring it, in case something needs looking up.
+
+## 5. Connecting MCP
+
+An app whose `needs` include **MCP for AI clients** serves its tools at `https://<address>/mcp`, to
+AI clients that sign in to the app with OAuth; a preview's is `https://pr-<n>.<address>/mcp`.
+
+1. **claude.ai:** the person opens [Settings, Connectors](https://claude.ai/settings/connectors),
+   clicks **Add custom connector**, names it, pastes `https://<address>/mcp`, then **Connect**, and
+   signs in to the app and approves. On a Team or Enterprise plan an owner adds it for the org.
+2. **Claude Code:** run `claude mcp add --transport http --scope user <name> https://<address>/mcp`, then the
+   person runs `/mcp`, picks it, and signs in to the app in the browser it opens.
+3. **After a site moves onto the instance,** its connector sign-ins stay behind in the old site's
+   database, so every connector already signed in to it stops working. Reconnect each one: in
+   claude.ai, remove the connector and add it again; in Claude Code, `claude mcp remove --scope user <name>`, add
+   it again, and sign in from `/mcp`. The same applies when an app's address changes.
+
+## 6. Running it
+
+### Reading a deploy
+
+`api GET apps/<name>` answers the app, its email, admins, secrets (only whether each is set) and
+`runs`, newest first: `state` (`queued`, `running`, `done`, `failed`), `done` (each step it
+finished), `warnings`, `error` (the sentence that stopped it), `log` (the build's last lines, when
+the build failed) and `url`. The person sees the same at `https://<instance>/admin/apps/<name>`.
+
+1. **Deploy again:** `api POST apps/<name>/deploy` deploys the Source's default branch.
+2. **Build failed:** read `log`; the fix is in the app's code, its build commands, or its lockfile.
+3. **No build machine:** `api GET state` answers `machine` with the cause and fix.
+4. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
+   it and the fix.
+5. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
+   makes a new one with **Create token** and pastes it there.
+
+### Updates
+
+1. **Sources:** every 15 minutes the instance checks each Upstream's latest release, or its default
+   branch when it makes none. `api GET sources` shows a newer one as `available`;
+   `api POST sources/<name>/update` merges it in, and its push deploys every app on the Source.
+   Changes the Source made to the same files stop it, named, to be merged by hand in that repo.
+2. **The instance:** the same on its own Source, `platform-deployed`, super admin only; Cloudflare
+   Workers Builds deploys the merge in a few minutes.
+
+### Changing an app
+
+`api POST apps/<name>/settings` with any of `admins`, `address` (section 4 for an address another
+Worker serves), `sendFrom` and `build`. A new address or sending domain queues a deploy. Settings,
+Email at `https://<instance>/admin/settings/email` chooses the default sender.
+
+### Previews
+
+Each pull request from the Source's own repo gets each app on it at `https://pr-<n>.<address>`,
+with a database branch copied from prod and email captured, except to the addresses the app's
+`previews.sendEmailTo` lists. Closing the pull request deletes them; their files expire after 14
+days. Each deploy shows as a status on its commit, linking to the preview or the app.
+
+### Backups
+
+Before every prod deploy the instance branches the app's Neon database, keeping the last three.
+Restoring one is done in the [Neon console](https://console.neon.tech), in the app's project.
+
+### Removing
+
+1. **An app:** after the person agrees, `api POST apps/<name>/remove '{"confirm":"<name>"}'` deletes
+   its Workers, previews, connections, keys and DNS records, and its sending domain once no app sends
+   from it; its Neon project and buckets stay, and adding the app back by the same name finds them.
+   `"data":true` deletes those too, for good. The default sender cannot be removed while other apps
+   send email, until another is chosen.
+2. **A Source:** `api POST sources/<name>/remove`, super admin, once no app uses it; the repo stays
+   on GitHub.
+
+### Getting back in
+
+1. **Restarted before Create and deploy:** click the button again.
+2. **Restarted after it:** the build carries on; open the Worker's address from
+   [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages).
+3. **Lost the token before pasting it:** Cloudflare shows a token once, so create another and delete
+   the unused one.
+4. **Token refused:** the form says why; fix it and submit again.
+5. **Mistyped email, restarted while waiting, or the code expired:** submit a token with the right
+   email again, or ask Cloudflare's sign-in for a new code.
+6. **Access not switched on:** if the form says so, open **Zero Trust** in the dashboard, click
+   **Enable Access**, choose the Free plan, and submit again.
+7. **Lost access to your email later:** open the instance's address, click
+   **Lost access to your sign-in email?**, and submit a fresh token with the new email.
+8. **Agent key refused** (never approved, revoked, or its admin is no longer one): ask again with
+   `access`.
+
+### Keep it safe
+
+1. **Your clone of the repo:** `platform-deployed`. Cloudflare deploys every push to its `main`, so
+   only super admins get push access.
+2. **The Cloudflare account:** any member can go around the instance, so keep members to super
+   admins.
+
+## Pages
+
+The instance's own pages, for claude.ai and for anything only a person does:
+
+| Page | Address |
+| --- | --- |
+| Setup form, before claiming | `https://<instance>/` |
+| Lost sign-in email | `https://<instance>/reset` |
+| Apps, and Add app | `https://<instance>/admin` |
+| One app: runs, settings, secrets, remove | `https://<instance>/admin/apps/<name>` |
+| Sources: adopt, update, remove | `https://<instance>/admin/sources` |
+| Settings: cloudflare, github, database, email, admins, agents | `https://<instance>/admin/settings/<category>` |
+
+## API
+
+Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api` calls it.
+
+| Route | Does |
+| --- | --- |
+| `GET state` | Who you act as, the build machine, setup |
+| `GET apps` | Apps you see, with each one's last run |
+| `POST apps/inspect` `{source, dir}` | What an app on a Source needs |
+| `POST apps/add` `{source, dir, name, address, admins, sendFrom, build}` | Add an app and deploy it |
+| `GET apps/<name>` | One app and its runs |
+| `POST apps/<name>/deploy` | Deploy it again |
+| `POST apps/<name>/settings` `{admins, address, takeOver, sendFrom, build}` | Change it |
+| `POST apps/<name>/remove` `{confirm, data}` | Remove it |
+| `GET sources` | Sources, with updates waiting |
+| `POST sources/inspect` `{repo}` | What adopting a repo makes |
+| `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
+| `POST sources/<name>/update` | Merge its upstream's newer version |
+| `POST sources/<name>/clone` | Clone a Source again after a failed clone |
+| `POST sources/<name>/remove` | Stop managing a Source |
+| `POST migration-tokens` `{worker, cap, ownerFrom, minutes}` | A sealed migration token; use `with-tokens` |
+| `POST migration-tokens/revoke` `{worker, id}` | Revoke one |
+| `POST retire` `{worker, dryRun}` | Retire a Worker an app took an address from |
+
+## Knowing more
+
+1. **The design,** every rule and state:
+   [docs/design.md, section 16](https://github.com/celsoft-com/platform/blob/main/docs/design.md#16-platform-instance).
+2. **Setup in the browser:** [SETUP.md](https://github.com/celsoft-com/platform/blob/main/SETUP.md).
+3. **What the platform gives an app:** [docs/how-it-works.md](https://github.com/celsoft-com/platform/blob/main/docs/how-it-works.md).
+4. **Writing an app:** the `celsoft-platform` and `celsoft-platform-setup` skills, which
+   `npx @celsoft/platform skills` copies into an app.

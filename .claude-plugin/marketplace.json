@@ -1,0 +1,12 @@
+{
+  "name": "celsoft-com",
+  "owner": { "name": "celsoft-com" },
+  "metadata": { "description": "Claude Code plugins for the celsoft platform" },
+  "plugins": [
+    {
+      "name": "celsoft-platform",
+      "source": "./plugins/celsoft-platform",
+      "description": "Deploy and run a celsoft Platform Instance: setup, apps, moving sites in, MCP, updates"
+    }
+  ]
+}

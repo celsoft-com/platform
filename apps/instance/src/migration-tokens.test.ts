@@ -209,9 +209,9 @@ describe("migration tokens", () => {
       process.exit(r.status === 200 ? 0 : 3);`;
     const live = async () => Promise.all([newSite.pool, oldSite.pool].map(async (pool) => (await pool.query(`select count(*)::int as n from apikey where metadata::jsonb ->> 'migration' = 'true'`)).rows[0].n));
     const before = await live();
-    const script = fileURLToPath(new URL("../../../mise-tasks/instance/_with-tokens.mjs", import.meta.url));
+    const script = fileURLToPath(new URL("../../../plugins/celsoft-platform/skills/celsoft-platform-instance/scripts/instance.mjs", import.meta.url));
     const run = await new Promise<{ code: number; out: string }>((done) =>
-      execFile(process.execPath, [script, "--minutes", "5", "TARGET_TOKEN=pages-new@pages-old", "OLD_TOKEN=pages-old:read", "--", process.execPath, "--input-type=module", "-e", step], { env: { ...process.env, PLATFORM_INSTANCE_URL: address, PLATFORM_INSTANCE_KEY: KEY } }, (error, stdout, stderr) =>
+      execFile(process.execPath, [script, "with-tokens", "--minutes", "5", "TARGET_TOKEN=pages-new@pages-old", "OLD_TOKEN=pages-old:read", "--", process.execPath, "--input-type=module", "-e", step], { env: { ...process.env, PLATFORM_INSTANCE_URL: address, PLATFORM_INSTANCE_KEY: KEY } }, (error, stdout, stderr) =>
         done({ code: error ? (error.code as number) : 0, out: stdout + stderr }),
       ),
     );
