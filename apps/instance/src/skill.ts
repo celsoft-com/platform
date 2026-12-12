@@ -31,6 +31,10 @@ const llms = (host: string) => `# Platform Instance at ${host}
 - [celsoft-platform-instance](https://${host}/skill.md): deploying, connecting Claude, Sources and apps, moving a live site in, MCP, updates, failed deploys, previews, backups, removing, costs, getting back in
 - [instance.mjs](https://${host}/${SKILL_ASSETS.script}): the skill's script, for Claude Code or any agent with a shell and Node 22 or later
 
+## Connector
+
+- [MCP](https://${host}/mcp): add it in claude.ai as a custom connector; an admin of this instance signs in and approves, and Claude acts in their role
+
 ## Docs
 
 - [Design, section 16](${REPO}/docs/design.md#16-platform-instance): every rule and state of an instance

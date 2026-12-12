@@ -1,6 +1,6 @@
 ---
 name: celsoft-platform-instance
-description: "MUST READ to deploy, connect to, or run a celsoft Platform Instance: deploying one from nothing on Cloudflare, connecting Claude with an agent key, adopting Sources and adding apps, moving a live site in, connecting an app's MCP endpoint to claude.ai or Claude Code, and updates, failed deploys, previews, backups, removing apps, costs and getting back in. Also to answer any question about an instance."
+description: "MUST READ to deploy, connect to, or run a celsoft Platform Instance: deploying one from nothing on Cloudflare, connecting Claude with an agent key or as a claude.ai connector, adopting Sources and adding apps, moving a live site in, connecting an app's MCP endpoint to claude.ai or Claude Code, and updates, failed deploys, previews, backups, removing apps, costs and getting back in. Also to answer any question about an instance."
 ---
 
 # Running a Platform Instance
@@ -29,10 +29,15 @@ page. Every step below is safe to repeat: look at where things stand first, then
    `node scripts/instance.mjs` below means that script, run by its path in this skill's folder.
 2. **claude.ai, or any chat without a shell:** you read this at `https://<instance>/skill.md`, or,
    before there is an instance,
-   [on GitHub](https://github.com/celsoft-com/platform/blob/main/plugins/celsoft-platform/skills/celsoft-platform-instance/SKILL.md);
-   you cannot keep a key or call the instance. Guide the person through the instance's own pages
-   instead, one link and one step at a time, using **Pages** below; everything the API does, those
-   pages do. Answer questions from this skill and the documents in **Knowing more**.
+   [on GitHub](https://github.com/celsoft-com/platform/blob/main/plugins/celsoft-platform/skills/celsoft-platform-instance/SKILL.md).
+   1. **With the instance's connector** (its tools, such as `state` and `apps`, are in your tool
+      list): you act on the instance directly through its **Tools**, below, as the admin who
+      connected it. Connect it as section 2 says, once there is a claimed instance.
+   2. **Without it:** guide the person through the instance's own pages, one link and one step at a
+      time, using **Pages** below; everything the API does, those pages do.
+   3. **Moving a site's content in** (section 4, step 2) runs a command with migration tokens, which
+      only Claude Code, or an agent with a shell, can do; the connector has no tool for it.
+   Answer questions from this skill and the documents in **Knowing more**.
 
 Every `https://<instance>` below is the instance's address, such as
 `https://platform.acme.workers.dev`; the copy an instance serves at `/skill.md` has its own filled in.
@@ -105,6 +110,27 @@ answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claim
 3. **App admin:** sees only the apps naming them: deploys, build commands, secrets.
 
 ## 2. Connecting Claude to an instance
+
+### claude.ai, as a connector
+
+The instance serves MCP at `https://<instance>/mcp`, signed in through its own admin sign-in.
+
+1. **Add it:** the person opens [Settings, Connectors](https://claude.ai/settings/connectors), clicks
+   **Add custom connector**, names it (such as `Platform`), pastes `https://<instance>/mcp`, then
+   **Connect**. On a Team or Enterprise plan an owner adds it for the org, and each person connects.
+2. **Sign in and approve:** the instance's sign-in opens; the person signs in with the code
+   Cloudflare emails them, checks the page names the app they are connecting, and clicks **Approve**.
+3. **Check:** the `state` tool answers `viewer`, the admin you act as and their role.
+4. **What it may do:** whatever that admin may, in their role, while they are an admin: the super
+   admin everything below, a platform admin apps and Sources, an app admin only their apps. It never
+   changes the instance's keys, its admins or its agents, and no tool takes or shows a secret.
+5. **Revoking:** connecting again replaces the earlier connection; the super admin revokes any at
+   `https://<instance>/admin/settings/agents`.
+
+Claude Code can use the same connector, `claude mcp add --transport http --scope user platform https://<instance>/mcp`,
+but the script below also runs migrations, so Claude Code uses the script.
+
+### Claude Code, with the script
 
 ```sh
 node scripts/instance.mjs access <instance> ["agent name"]
@@ -352,6 +378,35 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST migration-tokens` `{worker, cap, ownerFrom, minutes}` | A sealed migration token; use `with-tokens` |
 | `POST migration-tokens/revoke` `{worker, id}` | Revoke one |
 | `POST retire` `{worker, dryRun}` | Retire a Worker an app took an address from |
+
+## Tools
+
+The connector's tools (section 2), each calling the API route beside it as the admin who connected
+it, so its answer is the route's, with `page`, the instance's page for what only the person does
+there, such as pasting an app's secrets. Each role is shown only its own tools.
+
+| Tool | Route | Who |
+| --- | --- | --- |
+| `state` | `GET state` | everyone |
+| `apps` | `GET apps` | everyone |
+| `app` `{name}` | `GET apps/<name>` | everyone |
+| `app_inspect` `{source, dir}` | `POST apps/inspect` | platform admins |
+| `app_add` `{source, dir, name, address, admins, sendFrom, build}` | `POST apps/add` | platform admins |
+| `app_settings` `{name, admins, address, takeOver, sendFrom, build}` | `POST apps/<name>/settings` | everyone |
+| `app_deploy` `{name}` | `POST apps/<name>/deploy` | everyone |
+| `app_remove` `{name, confirm, data}` | `POST apps/<name>/remove` | platform admins |
+| `sources` | `GET sources` | platform admins |
+| `source_inspect` `{repo}` | `POST sources/inspect` | super admin |
+| `source_adopt` `{repo}` | `POST sources/adopt` | super admin |
+| `source_update` `{name}` | `POST sources/<name>/update` | platform admins |
+| `source_clone` `{name}` | `POST sources/<name>/clone` | super admin |
+| `source_remove` `{name, confirm}` | `POST sources/<name>/remove` | super admin |
+| `retire` `{worker, dryRun}` | `POST retire` | super admin |
+
+Platform admins' tools are the super admin's too. `app_remove`, `source_remove` and `retire` with
+`dryRun` false are permanent: ask the person first; `confirm` is the name, typed again, and
+`app_remove` keeps the database and files unless `data` is true. `retire` is a dry run unless
+`dryRun` is false.
 
 ## Knowing more
 

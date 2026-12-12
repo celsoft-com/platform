@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import { SKILL_SOURCES, skillAssets } from "../skill-assets.ts";
 import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import { InstanceSettings } from "./client/settings.ts";
+import { TOOLS } from "./mcp.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { handle, type Context } from "./routes.ts";
 import { SKILL_ASSETS } from "./skill.ts";
@@ -147,6 +148,17 @@ describe("in step with the instance", () => {
     const unnamed = new Set(["POST apps/<name>/secret", "POST sources/authorized"]);
     for (const route of routes) expect(answered, route).toContain(route);
     for (const route of answered) if (!unnamed.has(route)) expect(routes, route).toContain(route);
+  });
+
+  test("every connector tool is in its Tools table, with the route it calls and who is shown it", () => {
+    const rows = [...section(skill, "Tools").matchAll(/^\| `(\w+)`[^|]*\| `(GET|POST) ([^`]+)` \| ([\w ]+) \|$/gm)];
+    const roles = { everyone: ["super", "platform", "app"], "platform admins": ["super", "platform"], "super admin": ["super"] } as Record<string, string[]>;
+    expect(rows.map((r) => r[1]).sort()).toEqual(Object.keys(TOOLS).sort());
+    for (const [, tool, method, route, who] of rows) {
+      const [m, r] = TOOLS[tool!]!.route({ name: "<name>" });
+      expect(`${m} ${decodeURIComponent(r)}`, tool).toBe(`${method} ${route}`);
+      expect(TOOLS[tool!]!.roles, tool).toEqual(roles[who!]);
+    }
   });
 
   test("every settings page it links is a category of the instance's Settings", () => {
