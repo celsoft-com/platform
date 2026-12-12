@@ -159,6 +159,7 @@ export async function admins(ctx: Context, input: string, done: string[]): Promi
   const bad = emails.filter((e) => !EMAIL.test(e));
   if (bad.length) throw new SetupError(`Not valid email addresses: ${bad.join(", ")}.`);
   await syncAccess(ctx, record, emails);
+  await secureAccessApp(stored(ctx), record);
   done.push(emails.length ? `Cloudflare Access lets in ${emails.join(", ")} as platform admins.` : "No platform admins; only you can sign in.");
   await progress(ctx, record, {}, emails);
 }
@@ -171,19 +172,18 @@ export async function syncAccess(ctx: Context, record: InstanceRecord, platformA
   if (!policy) throw new SetupError("This instance's Access rule is missing; reset the super admin at /reset to make it again.");
   const everyone = [...new Set([record.email, ...platformAdmins, ...(await appAdmins(ctx.apps))])];
   await cf.savePolicy(record.account, policy.id, name, everyone);
-  await secureAccessApp(cf, record, policy.id);
   const allowed = new Set((await cf.policy(record.account, policy.id)).include?.map((r) => r.email?.email));
   const missing = everyone.filter((e) => !allowed.has(e));
   if (missing.length) throw new SetupError(`Cloudflare Access saved the rule but does not list ${missing.join(", ")}; try again.`);
 }
 
 // Corrects an Access app saved before its session cookie was set as ACCESS_COOKIE says; the
-// settings that change Access and the scheduled check after each deploy both call it.
-export async function secureAccessApp(cf: Cloudflare, record: InstanceRecord, policyId?: string): Promise<void> {
+// saving the admins in Settings and the scheduled check after each deploy both call it.
+export async function secureAccessApp(cf: Cloudflare, record: InstanceRecord): Promise<void> {
   const app = (await cf.apps(record.account)).find((a) => a.aud === record.aud);
   if (!app) throw new SetupError("This instance's Access application is missing; reset the super admin at /reset to make it again.");
   if (app.same_site_cookie_attribute === ACCESS_COOKIE.same_site_cookie_attribute && app.http_only_cookie_attribute === ACCESS_COOKIE.http_only_cookie_attribute) return;
-  const policy = policyId ?? (await cf.policies(record.account)).find((p) => p.name === policyName(record.script))?.id;
+  const policy = (await cf.policies(record.account)).find((p) => p.name === policyName(record.script))?.id;
   const idp = app.allowed_idps?.[0] ?? (await cf.identityProviders(record.account)).find((p) => p.type === "onetimepin")?.id;
   if (!policy || !idp) throw new SetupError("This instance's Access rule or sign-in method is missing; reset the super admin at /reset to make them again.");
   await cf.saveApp(record.account, app.id, { name: app.name ?? record.script, domain: app.domain, idp, policy });
