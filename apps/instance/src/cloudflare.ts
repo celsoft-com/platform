@@ -347,6 +347,10 @@ export class Cloudflare {
     return this.call<unknown>(APP_PERMISSIONS.r2, "PUT", `/accounts/${account}/r2/buckets/${name}/lifecycle`, { rules: [rule] });
   }
 
+  keepBucketFiles(account: string, name: string) {
+    return this.call<unknown>(APP_PERMISSIONS.r2, "PUT", `/accounts/${account}/r2/buckets/${name}/lifecycle`, { rules: [] });
+  }
+
   deleteBucket(account: string, name: string) {
     return this.call<unknown>(APP_PERMISSIONS.r2, "DELETE", `/accounts/${account}/r2/buckets/${name}`);
   }

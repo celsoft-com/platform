@@ -8,6 +8,7 @@ import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } fro
 import { Cloudflare } from "./cloudflare.ts";
 import { secureAccessApp, type Secrets } from "./complete.ts";
 import { runStep, type Run } from "./deploy.ts";
+import { finishAll, type Emptying } from "./emptying.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { checkUpdates } from "./source-routes.ts";
@@ -116,6 +117,15 @@ export class InstanceState extends DurableObject<Env> {
     else await this.ctx.storage.delete(`owned:${resource}`);
   }
 
+  async emptying(): Promise<Emptying[]> {
+    return [...(await this.ctx.storage.list<Emptying>({ prefix: "emptying:" })).values()];
+  }
+
+  async setEmptying(bucket: string, entry: Emptying | undefined): Promise<void> {
+    if (entry) await this.ctx.storage.put(`emptying:${bucket}`, entry);
+    else await this.ctx.storage.delete(`emptying:${bucket}`);
+  }
+
   async setAppSecret(name: string, key: string, value: string | undefined): Promise<void> {
     const secrets = await this.appSecrets(name);
     if (value === undefined) delete secrets[key];
@@ -205,6 +215,8 @@ function apps(env: Env): AppStore {
     take: (key) => stub.take(key),
     owns: (resource) => stub.owns(resource),
     own: (resource, owned) => stub.own(resource, owned),
+    emptying: () => stub.emptying(),
+    setEmptying: (bucket, entry) => stub.setEmptying(bucket, entry),
   };
 }
 
@@ -231,6 +243,9 @@ export default {
     const record = await store(env).get();
     if (record?.state !== "claimed" || !record.host) return;
     ctx.waitUntil(checkUpdates(context(env, record.host)));
-    if (env.CLOUDFLARE_API_TOKEN) ctx.waitUntil(secureAccessApp(new Cloudflare(env.CLOUDFLARE_API_TOKEN, fetch, true), record).catch((error) => console.error("securing the Access app's cookie", error)));
+    if (!env.CLOUDFLARE_API_TOKEN) return;
+    const cf = new Cloudflare(env.CLOUDFLARE_API_TOKEN, fetch, true);
+    ctx.waitUntil(secureAccessApp(cf, record).catch((error) => console.error("securing the Access app's cookie", error)));
+    ctx.waitUntil(finishAll(cf, record.account, apps(env)).catch((error) => console.error("deleting emptied file buckets", error)));
   },
 } satisfies ExportedHandler<Env>;

@@ -2,6 +2,7 @@
 
 import type { App, AppStore, Source } from "./apps.ts";
 import type { Run } from "./deploy.ts";
+import type { Emptying } from "./emptying.ts";
 
 export class MemoryApps implements AppStore {
   apps = new Map<string, App>();
@@ -11,6 +12,7 @@ export class MemoryApps implements AppStore {
   history = new Map<string, Run[]>();
   held = new Map<string, unknown>();
   owned = new Set<string>();
+  emptyingBuckets = new Map<string, Emptying>();
 
   async sources() {
     return [...this.sourceRecords.values()];
@@ -76,6 +78,13 @@ export class MemoryApps implements AppStore {
   async own(resource: string, owned: boolean) {
     if (owned) this.owned.add(resource);
     else this.owned.delete(resource);
+  }
+  async emptying() {
+    return [...this.emptyingBuckets.values()];
+  }
+  async setEmptying(bucket: string, entry: Emptying | undefined) {
+    if (entry) this.emptyingBuckets.set(bucket, structuredClone(entry));
+    else this.emptyingBuckets.delete(bucket);
   }
   async take(key: string) {
     const value = this.held.get(key);

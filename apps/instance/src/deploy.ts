@@ -4,6 +4,7 @@
 
 import { readConfig, names, ownMail, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
+import { deleteOrEmpty, expiring, keep, type EmptyingStore } from "./emptying.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
@@ -50,6 +51,8 @@ export interface DeployEnv {
   appSecrets: Record<string, string>;
   // What this instance made, by "hyperdrive:<name>", "bucket:<name>" or "maildomain:<name>"; nothing else is deleted.
   owned: { has(resource: string): Promise<boolean>; set(resource: string, owned: boolean): Promise<void> };
+  // File buckets removing an app left to delete once empty.
+  emptying: EmptyingStore;
   // Every app as stored, to find which send from a sending domain.
   apps: () => Promise<App[]>;
   sender: { get(): Promise<Sender | undefined>; set(sender: Sender | undefined): Promise<void> };
@@ -577,6 +580,11 @@ async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, sa
   const exists = await env.cf.bucketExists(env.account, bucket);
   if (exists && !(await env.owned.has(`bucket:${bucket}`))) throw notOurs("file bucket", bucket);
   await env.owned.set(`bucket:${bucket}`, true);
+  if (exists && (await keep(env.emptying, bucket))) {
+    if (preview) await env.cf.expireBucket(env.account, bucket, PREVIEW_FILES_DAYS);
+    else await env.cf.keepBucketFiles(env.account, bucket);
+    await say.done(`Kept the file bucket ${bucket}, which removing the app had set to empty, and the files still in it.`);
+  }
   if (!exists) {
     await env.cf.createBucket(env.account, bucket);
     if (preview) await env.cf.expireBucket(env.account, bucket, PREVIEW_FILES_DAYS);
@@ -810,14 +818,11 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
   }
   for (const bucket of [prod.bucket, names(app.name, { kind: "preview", pr: 0 }).bucket]) {
     if (!(await env.cf.bucketExists(env.account, bucket)) || !(await env.owned.has(`bucket:${bucket}`))) continue;
-    try {
-      await env.cf.deleteBucket(env.account, bucket);
+    const entry = { bucket, since: env.now().toISOString(), app: app.name };
+    if (await deleteOrEmpty(env.cf, env.account, env.emptying, entry)) {
       await env.owned.set(`bucket:${bucket}`, false);
       await say.done(`Deleted the file bucket ${bucket}.`);
-    } catch {
-      await env.cf.expireBucket(env.account, bucket, 1);
-      done.push(`The file bucket ${bucket} still holds files; they now expire within a day, then delete the empty bucket in Cloudflare, R2.`);
-    }
+    } else done.push(expiring(entry));
   }
 }
 

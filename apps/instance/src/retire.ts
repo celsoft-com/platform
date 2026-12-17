@@ -3,7 +3,8 @@
 // section 16, Retiring an old site, is the design.
 
 import type { App, AppStore } from "./apps.ts";
-import { CloudflareFailure, SetupError, type Cloudflare } from "./cloudflare.ts";
+import { SetupError, type Cloudflare } from "./cloudflare.ts";
+import { deleteOrEmpty, emptyBy, expiring, finish } from "./emptying.ts";
 import type { Neon } from "./neon.ts";
 import type { Resend } from "./resend.ts";
 import type { Viewer } from "./setup.ts";
@@ -49,8 +50,20 @@ export async function retire(env: RetireEnv, who: Viewer, body: Record<string, u
 
   const scripts = await cf.scriptList(account);
   if (!scripts.some((s) => s.id === worker)) {
-    done.push(`The account has no Worker named ${worker}; nothing is left to retire.`);
-    return { worker, app: taker.name, address: from.address, dryRun, delete: [], keep: [] };
+    const emptying = (await env.apps.emptying()).filter((e) => e.worker === worker);
+    if (!emptying.length) done.push(`The account has no Worker named ${worker}; nothing is left to retire.`);
+    const plan = emptying.map((e) => `delete the file bucket ${e.bucket} once it is empty`);
+    for (const entry of emptying) {
+      if (dryRun) {
+        done.push(`Would delete the file bucket ${entry.bucket} once it is empty; its files expire by ${emptyBy(entry)}.`);
+        continue;
+      }
+      const result = await finish(cf, account, env.apps, entry);
+      if (result === "deleted") done.push(`Deleted the file bucket ${entry.bucket}, empty now.`);
+      else if (result === "gone") done.push(`The file bucket ${entry.bucket} is gone already.`);
+      else done.push(`The file bucket ${entry.bucket} still holds files, which expire by ${emptyBy(entry)}; the instance deletes it once it is empty, so retire ${worker} again after then to see it gone.`);
+    }
+    return { worker, app: taker.name, address: from.address, dryRun, delete: plan, keep: [] };
   }
   const serving = await cf.domainsOf(account, worker);
   if (serving.length) throw new SetupError(`${worker} still serves ${serving.map((d) => d.hostname).join(", ")}; the instance retires only a Worker that serves no address.`);
@@ -139,14 +152,9 @@ export async function retire(env: RetireEnv, who: Viewer, body: Record<string, u
       steps.push({
         would: `delete the file bucket ${bucket} and the files in it`,
         run: async () => {
-          try {
-            await cf.deleteBucket(account, bucket);
-            return `Deleted the file bucket ${bucket}.`;
-          } catch (error) {
-            if (!(error instanceof CloudflareFailure)) throw error;
-            await cf.expireBucket(account, bucket, 1);
-            return `The file bucket ${bucket} still holds files; they now expire within a day, then delete the empty bucket in Cloudflare, R2.`;
-          }
+          const entry = { bucket, since: env.now().toISOString(), worker };
+          if (await deleteOrEmpty(cf, account, env.apps, entry)) return `Deleted the file bucket ${bucket}.`;
+          return `${expiring(entry)} Retire ${worker} again after then to see it gone.`;
         },
       });
   }

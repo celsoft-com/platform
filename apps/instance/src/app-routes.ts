@@ -32,6 +32,7 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     builder: ctx.builder ?? (() => ({ fetch: async () => Response.json({ error: "no build machine" }, { status: 500 }), destroy: async () => {} })),
     appSecrets,
     owned: { has: (r) => ctx.apps.owns(r), set: (r, owned) => ctx.apps.own(r, owned) },
+    emptying: ctx.apps,
     apps: () => ctx.apps.list(),
     sender: {
       get: async () => (await ctx.store.get())?.sender,

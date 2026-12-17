@@ -243,7 +243,8 @@ instance (the **old Worker**).
    `api POST retire '{"worker":"<old worker>"}'` lists what it would delete and keep, and why. Once
    the person agrees, `'{"worker":"<old worker>","dryRun":false}'` deletes the old Worker, its
    Hyperdrive connections, R2 buckets (one still holding files is set to expire them within a day,
-   for the person to delete after) and Neon project; what an app or another Worker still uses stays, and so does its sending domain.
+   and the instance deletes it once empty, by the date the answer gives; retiring again after then
+   shows it gone) and Neon project; what an app or another Worker still uses stays, and so does its sending domain.
 
 **What never moves:** share links, API tokens, every account but the owner's, and connector
 sign-ins. People who had accounts sign up again; tokens are made again. Keep the old site a while

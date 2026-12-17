@@ -5,6 +5,7 @@ import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from 
 import { z } from "zod";
 import { SetupError } from "./cloudflare.ts";
 import type { Run } from "./deploy.ts";
+import type { EmptyingStore } from "./emptying.ts";
 import type { Repo } from "./github.ts";
 
 export const CONFIG_FILE = "platform.jsonc";
@@ -171,7 +172,7 @@ export function zoneFor<Z extends { name: string }>(address: string, zones: Z[])
 }
 
 // Where apps, their Sources, secrets and runs are kept: the instance's storage, which only this Worker reaches.
-export interface AppStore {
+export interface AppStore extends EmptyingStore {
   sources(): Promise<Source[]>;
   source(name: string): Promise<Source | undefined>;
   putSource(source: Source): Promise<void>;

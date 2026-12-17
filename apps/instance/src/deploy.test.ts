@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { deploy, cleanup, namespaceId, pendingMigrations, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run, type Wrangler } from "./deploy.ts";
+import { finishAll } from "./emptying.ts";
+import { MemoryApps } from "./memory-apps.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
 
@@ -51,6 +53,9 @@ class World {
   records: { id: string; type: string; name: string; content: string; comment?: string }[] = [];
   hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[] = [];
   buckets = new Set<string>();
+  // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
+  holding = new Set<string>();
+  lifecycles = new Map<string, unknown[]>();
   projects = new Map<string, { branches: { id: string; name: string; default: boolean }[] }>();
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
@@ -122,9 +127,10 @@ class World {
       }
       if ((m = /\/r2\/buckets\/([^/]+)$/.exec(path))) {
         if (method === "GET") return this.buckets.has(m[1]!) ? ok({}) : Response.json({ success: false, errors: [{ code: 10006, message: "not found" }] }, { status: 404 });
+        if (method === "DELETE" && this.holding.has(m[1]!)) return Response.json({ success: false, errors: [{ code: 10008, message: "The bucket you tried to delete is not empty" }] }, { status: 409 });
         if (method === "DELETE") return this.buckets.delete(m[1]!), ok({});
       }
-      if (path.endsWith("/lifecycle")) return ok({});
+      if ((m = /\/r2\/buckets\/([^/]+)\/lifecycle$/.exec(path))) return this.lifecycles.set(m[1]!, (body as { rules: unknown[] }).rules), ok({});
       if (path.endsWith("/r2/buckets") && method === "POST") return this.buckets.add((body as { name: string }).name), ok({});
       if (path === "/client/v4/zones" && method === "GET") return ok([{ id: "z1", name: "acme.dev" }]);
       if (path === "/client/v4/zones/z1/dns_records" && method === "GET") {
@@ -279,6 +285,7 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   builder: () => builder,
   appSecrets: {},
   owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
+  emptying,
   apps: async () => stored,
   sender: { get: async () => sender, set: async (s) => void (sender = s) },
   fetcher: world.fetch,
@@ -293,6 +300,8 @@ const binding = (type: string) => world.upload!.metadata.bindings.filter((b: { t
 
 // What the instance made, as its storage keeps it across runs.
 let owned: Set<string>;
+// The buckets the instance deletes once empty.
+let emptying: MemoryApps;
 // The other apps, and the default sender, as the instance keeps them.
 let stored: Placed[];
 let sender: Sender | undefined;
@@ -301,6 +310,7 @@ beforeEach(() => {
   world = new World();
   builder = new FakeBuilder();
   owned = new Set();
+  emptying = new MemoryApps();
   stored = [];
   sender = undefined;
 });
@@ -657,6 +667,35 @@ describe("removing", () => {
     await remove(env(), app, true, []);
     expect(world.projects.has("proj-1")).toBe(false);
     expect(world.buckets.has("pages--files")).toBe(false);
+  });
+
+  test("a bucket still holding files has them expire, and the instance deletes it once it is empty", async () => {
+    await deploy(env(), APP, run(), async () => {});
+    world.holding.add("pages--files");
+    const done: string[] = [];
+    await remove(env(), { ...APP, resources: { neonProject: "proj-1" } }, true, done);
+    expect(done).toContain("The file bucket pages--files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-11-24.");
+    expect(world.lifecycles.get("pages--files")).toEqual([expect.objectContaining({ deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } })]);
+    expect(await emptying.emptying()).toEqual([{ bucket: "pages--files", since: "2026-11-22T12:00:00.000Z", app: "pages" }]);
+
+    const cf = new Cloudflare("wide", world.fetch, true);
+    await finishAll(cf, "acct", emptying);
+    expect(world.buckets.has("pages--files")).toBe(true);
+    world.holding.delete("pages--files");
+    await finishAll(cf, "acct", emptying);
+    expect(world.buckets.has("pages--files")).toBe(false);
+    expect(await emptying.emptying()).toEqual([]);
+  });
+
+  test("adding the app back keeps a bucket it was emptying, and the files still in it", async () => {
+    await deploy(env(), APP, run(), async () => {});
+    world.holding.add("pages--files");
+    await remove(env(), { ...APP, resources: { neonProject: "proj-1" } }, true, []);
+    const r = run();
+    await deploy(env(), APP, r, async () => {});
+    expect(r.done).toContain("Kept the file bucket pages--files, which removing the app had set to empty, and the files still in it.");
+    expect(world.lifecycles.get("pages--files")).toEqual([]);
+    expect(await emptying.emptying()).toEqual([]);
   });
 
   test("never deletes a Hyperdrive connection or bucket of the same name that the instance did not make", async () => {

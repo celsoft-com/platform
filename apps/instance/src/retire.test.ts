@@ -24,6 +24,9 @@ interface World {
   access: { id: string; name: string; domain: string; aud: string }[];
   keys: { id: string; name: string }[];
   buckets: string[];
+  // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
+  holding: string[];
+  lifecycles: Record<string, unknown[]>;
   hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[];
   projects: string[];
   deleted: string[];
@@ -55,7 +58,11 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (path === "/hyperdrive/configs") return ok(world.hyperdrives);
     const hyperdrive = /^\/hyperdrive\/configs\/(.+)$/.exec(path)?.[1];
     if (hyperdrive && method === "DELETE") return (world.hyperdrives = world.hyperdrives.filter((h) => h.id !== hyperdrive)), ok(null);
+    const lifecycle = /^\/r2\/buckets\/([^/]+)\/lifecycle$/.exec(path)?.[1];
+    if (lifecycle && method === "PUT") return (world.lifecycles[lifecycle] = (JSON.parse(String(init!.body)) as { rules: unknown[] }).rules), ok(null);
     const bucket = /^\/r2\/buckets\/([^/]+)$/.exec(path)?.[1];
+    if (bucket && method === "GET") return world.buckets.includes(bucket) ? ok({}) : Response.json({ success: false, errors: [{ code: 10006, message: "not found" }] }, { status: 404 });
+    if (bucket && method === "DELETE" && world.holding.includes(bucket)) return Response.json({ success: false, errors: [{ code: 10008, message: "The bucket you tried to delete is not empty" }] }, { status: 409 });
     if (bucket && method === "DELETE") return (world.buckets = world.buckets.filter((b) => b !== bucket)), ok(null);
   }
   if (url.host === "console.neon.tech") {
@@ -122,6 +129,8 @@ beforeEach(async () => {
       { id: "k4", name: "platform blog.acme.dev" },
     ],
     buckets: ["pages-old-files", "shared-media", "pages--files"],
+    holding: [],
+    lifecycles: {},
     hyperdrives: [
       { id: "hd-old", name: "pages-old", origin: { host: OLD_HOST, user: "neondb_owner", database: "neondb" } },
       { id: "hd-app", name: "pages", origin: { host: APP_HOST, user: "neondb_owner", database: "neondb" } },
@@ -187,6 +196,46 @@ describe("retiring an old site", () => {
     const again: string[] = [];
     await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, again);
     expect(again).toEqual(["The account has no Worker named pages-old; nothing is left to retire."]);
+  });
+
+  test("a bucket still holding files has them expire, and a retire run again deletes it once it is empty", async () => {
+    world.holding.push("pages-old-files");
+    const done: string[] = [];
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, done);
+    expect(done).toContain("The file bucket pages-old-files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-12-12. Retire pages-old again after then to see it gone.");
+    expect(world.lifecycles["pages-old-files"]).toEqual([expect.objectContaining({ deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } })]);
+    expect(await apps.emptying()).toEqual([{ bucket: "pages-old-files", since: "2026-12-10T12:00:00.000Z", worker: "pages-old" }]);
+    expect(world.scripts["pages-old"]).toBeUndefined();
+
+    const dry: string[] = [];
+    expect((await retire(env(), SUPER, { worker: "pages-old" }, dry)).delete).toEqual(["delete the file bucket pages-old-files once it is empty"]);
+    expect(dry).toEqual(["Would delete the file bucket pages-old-files once it is empty; its files expire by 2026-12-12."]);
+
+    const waiting: string[] = [];
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, waiting);
+    expect(waiting).toEqual(["The file bucket pages-old-files still holds files, which expire by 2026-12-12; the instance deletes it once it is empty, so retire pages-old again after then to see it gone."]);
+    expect(world.buckets).toContain("pages-old-files");
+
+    world.holding = [];
+    const emptied: string[] = [];
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, emptied);
+    expect(emptied).toEqual(["Deleted the file bucket pages-old-files, empty now."]);
+    expect(world.buckets).not.toContain("pages-old-files");
+    expect(await apps.emptying()).toEqual([]);
+
+    const again: string[] = [];
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, again);
+    expect(again).toEqual(["The account has no Worker named pages-old; nothing is left to retire."]);
+  });
+
+  test("a retire run again after someone deleted the bucket by hand says so", async () => {
+    world.holding.push("pages-old-files");
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, []);
+    world.buckets = world.buckets.filter((b) => b !== "pages-old-files");
+    const done: string[] = [];
+    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, done);
+    expect(done).toEqual(["The file bucket pages-old-files is gone already."]);
+    expect(await apps.emptying()).toEqual([]);
   });
 
   test("a takeover kept after the move is recognized too", async () => {
