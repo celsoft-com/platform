@@ -71,9 +71,16 @@ export function createRedirects(db: () => Db): Redirects {
 }
 
 // The redirect for a path nothing else answered: an exact one first, else the longest prefix one
-// covering it, with the rest of the path and the query carried over.
+// covering it, with the rest of the path and the query carried over. A path that cannot be
+// decoded is a bad request.
 export async function findRedirect(db: Db, url: URL): Promise<Response | undefined> {
-  const path = trimmed(decodeURIComponent(url.pathname));
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(url.pathname);
+  } catch {
+    return badAddress();
+  }
+  const path = trimmed(decoded);
   if (path.length > MAX_REDIRECT_PATH) return undefined;
   const { rows } = await db.execute(sql`
     select from_path, to_url, status, prefix from platform_redirect
@@ -86,3 +93,5 @@ export async function findRedirect(db: Db, url: URL): Promise<Response | undefin
   if (url.search && !target.search) target.search = url.search;
   return new Response(null, { status: Number(found.status), headers: { location: target.origin === url.origin ? target.pathname + target.search : target.href } });
 }
+
+export const badAddress = () => new Response("That address is not valid.", { status: 400, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });

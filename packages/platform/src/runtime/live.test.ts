@@ -201,6 +201,11 @@ describe("live routes", () => {
     expect(await (await app.fetch(new Request("https://x/api/live/note:1", upgrade), env, ctx)).text()).toBe("room");
   });
 
+  it("answers a room name that cannot be decoded with a 400", async () => {
+    const app = defineApp(() => new Response("app"), { live: { canJoin: () => true } });
+    expect((await app.fetch(new Request("https://x/api/live/note%E0%A4%A", upgrade), env, ctx)).status).toBe(400);
+  });
+
   it("leaves /api/live to the app when live rooms are off", async () => {
     const response = await defineApp(() => new Response("app")).fetch(new Request("https://x/api/live/client.js"), { ...env, LIVE_ROOMS: "off" }, ctx);
     expect(await response.text()).toBe("app");

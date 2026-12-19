@@ -85,7 +85,12 @@ export interface JoinDecision {
 // the Worker can reach it.
 export async function joinRoom(request: Request, url: URL, namespace: LiveNamespace, decide: (room: string) => Promise<JoinDecision>): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected a WebSocket", { status: 426 });
-  const room = decodeURIComponent(url.pathname.slice(LIVE_PATH.length));
+  let room: string;
+  try {
+    room = decodeURIComponent(url.pathname.slice(LIVE_PATH.length));
+  } catch {
+    return new Response("that room name is not valid", { status: 400 });
+  }
   if (!ROOM_NAME.test(room)) return refuse(4404, "no such room");
   const { user, canJoin, canSend } = await decide(room);
   if (!canJoin) return refuse(4403, "not allowed to join");
