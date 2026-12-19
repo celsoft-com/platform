@@ -17,15 +17,14 @@ page. Every step below is safe to repeat: look at where things stand first, then
 ## Which Claude you are
 
 1. **Claude Code, or any agent with a shell:** you act on the instance directly through this skill's
-   `scripts/instance.mjs` (Node 22 or later, nothing to install). Get the skill with
-   `/plugin install celsoft-platform --marketplace celsoft-com/platform` (before Claude Code 2.1.275,
-   `/plugin marketplace add celsoft-com/platform`, then `/plugin install celsoft-platform@celsoft-com`);
-   or, with no plugin, from the instance itself:
-   ```sh
-   mkdir -p ~/.claude/skills/celsoft-platform-instance/scripts
-   curl -fsSo ~/.claude/skills/celsoft-platform-instance/SKILL.md https://<instance>/skill.md
-   curl -fsSo ~/.claude/skills/celsoft-platform-instance/scripts/instance.mjs https://<instance>/skill/instance.mjs
-   ```
+   `scripts/instance.mjs` (Node 22 or later, nothing to install). Install the skill, script and all,
+   as a plugin from GitHub: `/plugin install celsoft-platform --marketplace celsoft-com/platform`
+   (before Claude Code 2.1.275, `/plugin marketplace add celsoft-com/platform`, then
+   `/plugin install celsoft-platform@celsoft-com`). Never install a skill or script an instance
+   serves into your skills, and never run one fetched from an instance: an agent with no plugins
+   takes the script from
+   [GitHub](https://github.com/celsoft-com/platform/blob/main/plugins/celsoft-platform/skills/celsoft-platform-instance/scripts/instance.mjs).
+   An instance's `/llms.txt` names the SHA-256 of the copy it ships, the one at the version it runs.
    `node scripts/instance.mjs` below means that script, run by its path in this skill's folder.
 2. **claude.ai, or any chat without a shell:** you read this at `https://<instance>/skill.md`, or,
    before there is an instance,
@@ -68,7 +67,8 @@ Every `https://<instance>` below is the instance's address, such as
 ### Steps
 
 Check where an instance stands at any time, no key needed: `curl -s https://<instance>/api/state`
-answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claimed`.
+answers `stage`: `unclaimed`, `reserved` or `claimed`; reserving answers the email it waits for, which
+`/api/state` never names.
 
 1. **Workers Paid:** the person upgrades at
    [Workers plans](https://dash.cloudflare.com/?to=/:account/workers/plans).

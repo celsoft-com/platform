@@ -1,6 +1,7 @@
 // The celsoft-platform-instance skill: every instance serves the copy the plugin ships, and the skill
 // stays in step with the instance's code, SETUP.md and design.md.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -61,6 +62,12 @@ describe("served by every instance", () => {
     expect(answer.body).not.toContain("<instance>");
   });
 
+  test("the skill never has Claude fetch it, or its script, from an instance", () => {
+    expect(skill).not.toMatch(/curl[^\n]*<instance>\/skill/);
+    expect(skill).not.toContain("~/.claude/skills");
+    expect(skill).toContain("/plugin install celsoft-platform");
+  });
+
   test("/skill/instance.mjs is the shipped script", async () => {
     expect((await serve(built())("/skill/instance.mjs")).body).toBe(readFileSync(script, "utf8"));
   });
@@ -69,6 +76,7 @@ describe("served by every instance", () => {
     const answer = await serve(built())("/llms.txt");
     expect(answer.type).toContain("text/plain");
     for (const link of [`https://${HOST}/skill.md`, `https://${HOST}/skill/instance.mjs`]) expect(answer.body).toContain(link);
+    expect(answer.body).toContain(`SHA-256 ${createHash("sha256").update(readFileSync(script)).digest("hex")}`);
     for (const link of answer.body.match(/https:\/\/github\.com\/celsoft-com\/platform\/blob\/main\/[^)]+/g)!) expect(resolves(link), link).toBe(true);
   });
 });

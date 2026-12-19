@@ -18,7 +18,9 @@
 // from> names the site whose owner the instance brings over first, when the Worker has no owner yet. The
 // command gets neither the instance's address nor its key.
 //
-// PLATFORM_INSTANCE_URL and PLATFORM_INSTANCE_KEY in the environment win over the key file.
+// PLATFORM_INSTANCE_URL and PLATFORM_INSTANCE_KEY in the environment, set together, win over the key file.
+// The key file's key goes only to the address kept with it: a PLATFORM_INSTANCE_URL naming another is
+// refused. Every address is https, but for this machine's own.
 import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -52,15 +54,32 @@ function readKeyFile(file) {
 }
 
 function instance() {
+  const { PLATFORM_INSTANCE_URL: envUrl, PLATFORM_INSTANCE_KEY: envKey } = process.env;
+  if (envKey) {
+    if (!envUrl) fail("PLATFORM_INSTANCE_KEY is set without PLATFORM_INSTANCE_URL; set both, or neither to use the key file");
+    return { url: origin(envUrl), key: envKey };
+  }
   const file = keyFile();
   const saved = readKeyFile(file);
-  const url = process.env.PLATFORM_INSTANCE_URL || saved.PLATFORM_INSTANCE_URL;
-  const key = process.env.PLATFORM_INSTANCE_KEY || saved.PLATFORM_INSTANCE_KEY;
-  if (!url || !key) fail(`no instance key in ${file}; run: instance.mjs access <instance address>`);
-  return { url, key };
+  if (!saved.PLATFORM_INSTANCE_URL || !saved.PLATFORM_INSTANCE_KEY) fail(`no instance key in ${file}; run: instance.mjs access <instance address>`);
+  const url = origin(saved.PLATFORM_INSTANCE_URL);
+  if (envUrl && origin(envUrl) !== url) fail(`PLATFORM_INSTANCE_URL is ${origin(envUrl)}, but the key in ${file} is for ${url}, and goes nowhere else; unset PLATFORM_INSTANCE_URL, or run: instance.mjs access ${origin(envUrl)}`);
+  return { url, key: saved.PLATFORM_INSTANCE_KEY };
 }
 
-const origin = (address) => new URL(/^https?:\/\//.test(address) ? address : `https://${address}`).origin;
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+// An instance's address as an origin, https unless it is this machine.
+function origin(address) {
+  let url;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `https://${address}`);
+  } catch {
+    fail(`not an address: ${address}`);
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname))) fail(`${url.origin} is not https; an instance's key goes only over https`);
+  return url.origin;
+}
 
 async function access([address, name]) {
   if (!address) fail(USAGE);
