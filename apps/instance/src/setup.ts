@@ -153,6 +153,8 @@ export interface Viewer {
   role: "super" | "platform" | "app";
   // Set when an agent acts for the admin named by email.
   agent?: string;
+  // Set when that agent is an MCP client, whose key works only at /mcp.
+  connector?: true;
 }
 
 // Who is signed in, when the request carries Cloudflare Access's signature for this instance: the

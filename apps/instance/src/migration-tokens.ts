@@ -131,7 +131,7 @@ async function hashed(token: string): Promise<string> {
 }
 
 export async function vend(env: MigrationEnv, who: Viewer, agentKey: string | undefined, body: Record<string, unknown>, done: string[]) {
-  if (!who.agent || !agentKey) throw new SetupError("Only an agent asks for a migration token, and only its own key opens it.");
+  if (!who.agent || who.connector || !agentKey) throw new SetupError("Only an agent asks for a migration token, and only its own key opens it.");
   const worker = text(body.worker);
   const asked = body.cap === undefined ? undefined : text(body.cap);
   if (asked !== undefined && !CAPS.includes(asked)) throw new SetupError(`A token's cap is one of ${CAPS.join(", ")}.`);

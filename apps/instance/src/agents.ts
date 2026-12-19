@@ -2,7 +2,8 @@
 // for access, the instance answers it alone with an inert key, and the key works only once a signed-in
 // admin opens the approval link and approves the code the agent shows. The key never reaches a browser,
 // and the instance keeps only its hash. An agent acts as the admin who approved it, while that person is
-// still an admin, but never changes the instance's credentials, its admins, or its agents.
+// still an admin, but never changes the instance's credentials, its admins, its agents, any app's
+// admins, or the instance's own code. A connector's key (connector.ts) works only at /mcp.
 
 import { SetupError } from "./cloudflare.ts";
 import { ADMIN_PATH, type InstanceRecord, type Store, type Viewer } from "./setup.ts";
@@ -125,5 +126,5 @@ export async function agentViewer(store: Store, header: string | null, role: (em
   if (!agent.used || now - Date.parse(agent.used) > USED_EVERY) {
     await store.put({ ...record, agents: record.agents!.map((a) => (a.id === agent.id ? { ...a, used: new Date(now).toISOString() } : a)) });
   }
-  return { email: agent.by, role: as, agent: agent.name };
+  return { email: agent.by, role: as, agent: agent.name, ...(agent.connector ? { connector: true as const } : {}) };
 }

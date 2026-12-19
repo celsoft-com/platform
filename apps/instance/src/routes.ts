@@ -105,9 +105,16 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
       ? await agentViewer(store, request.headers.get("authorization"), (email, r) => roleOf(email, r, () => appAdmins(ctx.apps)))
       : await viewer(store, request.headers.get("cf-access-jwt-assertion"), fetcher, Date.now(), () => appAdmins(ctx.apps));
     if (!who) return json({ error: agent ? "This agent's key does not work: it was never approved, was revoked, or the admin who approved it no longer is one." : "Not signed in to this instance." }, 401);
+    const route = pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length);
+    // A connector's key is for its MCP tools; on the agent API it would reach what no tool does.
+    if (who.connector) {
+      return route.startsWith("migration-tokens")
+        ? json({ error: "A connector never makes migration tokens; they are sealed to an agent's own key, which Claude Code gets with the instance skill's access command." }, 403)
+        : json({ error: `This key is a connector's, and works only at https://${self.host}${MCP_PATH}.` }, 401);
+    }
     await noteHost(ctx, record);
     const key = agent ? /^Bearer (pia_[\w-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1] : undefined;
-    return api(request, pathname.slice(agent ? AGENT_PATH.length : "/admin/api/".length), who, ctx, key);
+    return api(request, route, who, ctx, key);
   }
 
   if (pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
@@ -138,8 +145,8 @@ async function noteHost(ctx: Context, record: InstanceRecord | undefined): Promi
   if (record?.state === "claimed" && record.host !== ctx.self.host) await ctx.store.put({ ...(await ctx.store.get())!, host: ctx.self.host });
 }
 
-// The admin API, as a signed-in admin, an agent's key or a connector calls it; only an agent's own key
-// opens a migration token.
+// The admin API, as a signed-in admin, an agent's key or a connector's tool calls it; only an agent's
+// own key opens a migration token.
 async function api(request: Request, route: string, who: Viewer, ctx: Context, agentKey?: string): Promise<Response> {
   const post = request.method === "POST";
   if (route === "apps" || route.startsWith("apps/")) return appRoute(request, route.slice("apps/".length), who, ctx);

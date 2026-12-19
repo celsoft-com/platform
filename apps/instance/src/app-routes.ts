@@ -8,7 +8,7 @@ import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
-import { EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
+import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
   builder?: (run: string) => Builder;
@@ -78,6 +78,22 @@ function emails(value: unknown): string[] {
   return [...new Set(list)];
 }
 
+// Who signs in to the instance is a person's choice: an agent's key may outlive the approver's
+// intent, and revoking it would leave everyone it let in.
+function agentAdmins(who: Viewer, ctx: AppContext, name: string, asked: unknown, current: string[]): Response | undefined {
+  if (!who.agent || asked === undefined) return undefined;
+  const unchanged = () => {
+    try {
+      return emails(asked).sort().join() === [...current].sort().join();
+    } catch {
+      return false;
+    }
+  };
+  if (unchanged()) return undefined;
+  const page = `https://${ctx.self.host}${ADMIN_PATH}/apps/${name}`;
+  return json({ done: [], error: `An agent never names who administers an app; a platform admin does that signed in, on ${page}.`, page }, 403);
+}
+
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
@@ -104,6 +120,8 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
   if (route === "add" && post) {
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
+    const refused = agentAdmins(who, ctx, text(body.name), body.admins, []);
+    if (refused) return refused;
     return attempt((done) => add(ctx, record, who, body, done));
   }
 
@@ -149,7 +167,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
         done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
       });
-    case "settings":
+    case "settings": {
+      const refused = agentAdmins(who, ctx, app.name, body.admins, app.admins);
+      if (refused) return refused;
       return attempt(async (done) => {
         const patch: Partial<App> = {};
         if (body.build !== undefined) patch.build = build(body.build);
@@ -188,6 +208,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         }
         done.push("Saved.");
       });
+    }
     case "secret":
       return attempt(async (done) => {
         const key = text(body.key);

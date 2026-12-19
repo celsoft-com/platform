@@ -64,13 +64,12 @@ export const TOOLS: Record<string, Tool> = {
     route: (a) => ["POST", "apps/inspect", a],
   },
   app_add: {
-    description: "Add an app from a Source and queue its first deploy. name never changes; address is a hostname in one of the account's zones; admins administer this app only; sendFrom is default, own, or a domain app_inspect lists.",
+    description: "Add an app from a Source and queue its first deploy. name never changes; address is a hostname in one of the account's zones; sendFrom is default, own, or a domain app_inspect lists. Its admins are named by a platform admin on its page, never by a tool.",
     input: z.object({
       source,
       dir: z.string().default(""),
       name: z.string().describe("3 to 50 characters of a-z, 0-9 and single hyphens; it names the app's Worker and never changes"),
       address: z.string().describe("A hostname such as notes.example.com, in one of the account's zones"),
-      admins: z.array(z.string()).default([]).describe("Emails that administer this app only"),
       sendFrom: z.string().optional().describe("For an app that sends email: default, own, or a domain from app_inspect's email.domains"),
       build: build.optional(),
     }),
@@ -79,8 +78,8 @@ export const TOOLS: Record<string, Tool> = {
     page: (a) => `${ADMIN_PATH}/apps/${a.name}`,
   },
   app_settings: {
-    description: "Change an app's admins, address, sendFrom or build commands. An address another Worker serves is refused with takeOver, that Worker's name; ask the person, then call again with takeOver to take the address over on the next deploy. A new address or sending domain queues a deploy.",
-    input: z.object({ name, admins: z.array(z.string()).optional(), address: z.string().optional(), takeOver: z.string().optional().describe("The Worker named by a refusal's takeOver, once the person agreed"), sendFrom: z.string().optional(), build: build.optional() }),
+    description: "Change an app's address, sendFrom or build commands. An address another Worker serves is refused with takeOver, that Worker's name; ask the person, then call again with takeOver to take the address over on the next deploy. A new address or sending domain queues a deploy. Its admins are changed by a platform admin on its page, never by a tool.",
+    input: z.object({ name, address: z.string().optional(), takeOver: z.string().optional().describe("The Worker named by a refusal's takeOver, once the person agreed"), sendFrom: z.string().optional(), build: build.optional() }),
     roles: ALL,
     route: (a) => ["POST", `apps/${seg(a.name)}/settings`, without(a, "name")],
     page: (a) => `${ADMIN_PATH}/apps/${a.name}`,
@@ -119,7 +118,7 @@ export const TOOLS: Record<string, Tool> = {
     page: () => `${ADMIN_PATH}/sources`,
   },
   source_update: {
-    description: "Merge a Source's Upstream's newer version into it; its push deploys every app on it. The instance's own Source is the super admin's alone.",
+    description: "Merge a Source's Upstream's newer version into it; its push deploys every app on it. The instance's own Source is updated only by the super admin, signed in on the Sources page, never by a tool.",
     input: z.object({ name: source }),
     roles: MANAGERS,
     route: (a) => ["POST", `sources/${seg(a.name)}/update`],
@@ -149,6 +148,7 @@ const instructions = (host: string) => `A celsoft Platform Instance at ${host}: 
 Secrets never pass through you: the Cloudflare token, Neon and Resend keys and an app's secrets are pasted by the person into the instance's own page, which each tool's answer links as page; never ask for one in chat.
 Every change answers done, what it confirmed, and on failure error, the sentence that stopped it; relay both as written.
 Ask the person before anything that cannot be undone or reaches the public: taking an address over, retiring a Worker, removing an app or Source.
+Who signs in, the instance's admins and each app's, and updating the instance's own code are the person's alone, on the instance's pages; send them the page.
 Moving a site's content in needs migration tokens, which only Claude Code, or an agent with a shell, can use.`;
 
 const result = (answer: unknown, isError: boolean) => ({ ...(isError ? { isError } : {}), content: [{ type: "text" as const, text: JSON.stringify(answer) }] });

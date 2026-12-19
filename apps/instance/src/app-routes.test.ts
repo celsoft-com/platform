@@ -224,6 +224,26 @@ describe("adding an app", () => {
 });
 
 describe("updating and moving", () => {
+  test("an agent never names an app's admins, adding it or after, and is sent to the app's page", async () => {
+    const AGENT: Viewer = { ...PLATFORM, agent: "claude" };
+    await apps.put(app("pages", { admins: ["bob@example.com"] }));
+    const changed = await call(AGENT, "pages/settings", { admins: ["eve@example.com"] });
+    expect(changed.status).toBe(403);
+    expect(changed.body.page).toBe("https://platform.acme.workers.dev/admin/apps/pages");
+    expect(changed.body.error).toContain(changed.body.page);
+    expect(apps.apps.get("pages")!.admins).toEqual(["bob@example.com"]);
+    expect(policy).not.toContain("eve@example.com");
+
+    expect((await call(AGENT, "pages/settings", { admins: ["bob@example.com"], build: { test: "true" } })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")!.build).toEqual({ test: "true" });
+
+    const added = await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev", admins: ["eve@example.com"] });
+    expect(added.status).toBe(403);
+    expect(added.body.page).toBe("https://platform.acme.workers.dev/admin/apps/notes");
+    expect(apps.apps.has("notes")).toBe(false);
+    expect(policy).not.toContain("eve@example.com");
+  });
+
   test("a platform admin moves an app to a new address; its next deploy retires the old one; an app admin cannot", async () => {
     await apps.put(app("pages", { admins: ["bob@example.com"] }));
     expect((await call(BOB, "pages/settings", { address: "new.acme.dev" })).body.error).toContain("Only platform admins");

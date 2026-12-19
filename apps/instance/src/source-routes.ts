@@ -10,7 +10,7 @@ import { claimed, stored } from "./complete.ts";
 import { machineStep, type Run } from "./deploy.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
 import { machineProblem } from "./machine.ts";
-import { PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
+import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -89,7 +89,12 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
   const [name = "", action = ""] = route.split("/");
   if (record.repo && name === record.repo.name) {
     if (action !== "update") return json({ error: "This instance's own Source is never removed." }, 400);
-    return adopts ? attempt((done) => instanceUpdate(ctx, who, done)) : superOnly("updates this instance");
+    if (!adopts) return superOnly("updates this instance");
+    if (who.agent) {
+      const page = `https://${ctx.self.host}${ADMIN_PATH}/sources`;
+      return json({ done: [], error: `An agent never updates the instance's own code; the super admin does that signed in, on ${page}.`, page }, 403);
+    }
+    return attempt((done) => instanceUpdate(ctx, who, done));
   }
   const source = await ctx.apps.source(name);
   if (!source) return json({ error: "No such Source." }, 404);

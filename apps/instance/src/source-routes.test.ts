@@ -243,6 +243,15 @@ describe("a Source's life", () => {
     expect(record.source).toEqual({ ref: "v2", commit: V2 });
   });
 
+  test("an agent, even the super admin's, never updates the instance's own code, and is sent to Sources", async () => {
+    releases["celsoft-com/platform"] = { tag: "v2", commit: V2 };
+    const refused = await call({ ...SUPER, agent: "claude" }, "platform-deployed/update", {});
+    expect(refused.status).toBe(403);
+    expect(refused.body.page).toBe("https://platform.acme.workers.dev/admin/sources");
+    expect(git.received).toEqual({});
+    expect(record.source).toEqual(RECORD.source);
+  });
+
   test("Remove is refused while an app uses the Source; the repo stays on GitHub", async () => {
     await apps.put(app("blog"));
     expect((await call(SUPER, "pages-deployed/remove", {})).body.error).toContain("blog deploys pages-deployed; remove that app first");

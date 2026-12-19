@@ -811,7 +811,7 @@ describe("connector", () => {
     const { result } = await rpc(given.access_token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
     expect(result.instructions).toContain(`https://${HOST}/skill.md`);
     const state = await tool(given.access_token, "state");
-    expect(state.answer.viewer).toEqual({ email: "ann@example.com", role: "super", agent: "Claude" });
+    expect(state.answer.viewer).toEqual({ email: "ann@example.com", role: "super", agent: "Claude", connector: true });
     expect(state.answer.page).toBe(`https://${HOST}/admin`);
   });
 
@@ -831,8 +831,23 @@ describe("connector", () => {
   });
 
   test("an agent's key cannot approve a connector", async () => {
+    const asked = await answer<{ key: string; approve: string }>(call("/agent/api/request", { json: { name: "claude" } }));
+    await call("/admin/api/agents/approve", { jwt: ann, json: { id: asked.approve.split("/").at(-1) } });
+    expect((await call(`/agent/api/connect${await query(await registered())}`, { headers: { authorization: `Bearer ${asked.key}` } })).status).toBe(403);
+  });
+
+  test("a connector's key works only at /mcp: never on the agent API, and never for a migration token", async () => {
     const key = await connected();
-    expect((await call(`/agent/api/connect${await query(await registered())}`, { headers: { authorization: `Bearer ${key}` } })).status).toBe(403);
+    const as = (route: string, json?: unknown) => call(`/agent/api/${route}`, { headers: { authorization: `Bearer ${key}` }, ...(json !== undefined ? { json } : {}) });
+    const minted = await as("migration-tokens", { worker: "notes", ownerFrom: "pages-sean" });
+    expect(minted.status).toBe(403);
+    expect((await minted.json()) as { error: string }).toMatchObject({ error: expect.stringContaining("never makes migration tokens") });
+    expect((await as("migration-tokens/revoke", { worker: "notes", id: crypto.randomUUID() })).status).toBe(403);
+    const listed = await as("apps");
+    expect(listed.status).toBe(401);
+    expect(((await listed.json()) as { error: string }).error).toContain(`https://${HOST}/mcp`);
+    expect((await as("state")).status).toBe(401);
+    expect((await rpc(key, "tools/list")).result.tools.length).toBeGreaterThan(0);
   });
 
   test("each role is shown only its own tools", async () => {

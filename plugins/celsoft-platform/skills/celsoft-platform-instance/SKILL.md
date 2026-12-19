@@ -123,7 +123,9 @@ The instance serves MCP at `https://<instance>/mcp`, signed in through its own a
 3. **Check:** the `state` tool answers `viewer`, the admin you act as and their role.
 4. **What it may do:** whatever that admin may, in their role, while they are an admin: the super
    admin everything below, a platform admin apps and Sources, an app admin only their apps. It never
-   changes the instance's keys, its admins or its agents, and no tool takes or shows a secret.
+   changes the instance's keys, its agents, or who signs in (the instance's admins and each app's),
+   never updates the instance's own code, and no tool takes or shows a secret. Its key works only at
+   `/mcp`, never on the agent API.
 5. **Revoking:** connecting again replaces the earlier connection; the super admin revokes any at
    `https://<instance>/admin/settings/agents`.
 
@@ -143,7 +145,9 @@ node scripts/instance.mjs access <instance> ["agent name"]
    approve. The request lapses after 15 minutes; ask again if it did.
 3. **Check:** `node scripts/instance.mjs api GET state` answers `viewer`, the admin you act as.
 4. **What it may do:** whatever the approving admin may, while they are an admin; approved by the
-   super admin, everything below. It never changes the instance's keys, its admins or its agents.
+   super admin, everything below. It never changes the instance's keys, its agents, or who signs in
+   (the instance's admins and each app's), and never updates the instance's own code; those are the
+   person's, on the instance's pages, and the refusal links the page.
 5. **Each machine** asks for its own key. The person revokes any at
    `https://<instance>/admin/settings/agents`.
 6. **Calling it:** `node scripts/instance.mjs api <GET|POST> <route> ['<json>']` calls
@@ -193,7 +197,8 @@ Adopt that repo as a Source and add the app as below.
       be on the Cloudflare account. It may not overlap another app's. Apps on one domain share its
       edge cache; apps on different domains share nothing. An address another Worker serves now is
       refused: add the app at a temporary address and move it (section 4).
-   3. **admins:** emails that sign in and administer this app only.
+   3. **admins:** emails that sign in and administer this app only. The person names them on the
+      app's page, `https://<instance>/admin/apps/<name>`, once it is added; an agent never does.
    4. **sendFrom**, for an app that sends email:
       1. `default`: the default sender's domain, as `<app> <noreply@<domain>>`, adding no domain. The
          first app to deploy with email becomes the default sender, its address the sending domain.
@@ -204,7 +209,7 @@ Adopt that repo as a Source and add the app as below.
          domains, typically the address a live site is moving from. It needs no room in the plan, and
          the instance never deletes it.
    5. **build:** `{"install":"…","build":"…","test":"…"}`; leave it out to use the repo's own scripts.
-3. **Add:** `api POST apps/add '{"source":"pages-deployed","dir":"","name":"notes","address":"notes.example.com","admins":["a@example.com"],"sendFrom":"default"}'`
+3. **Add:** `api POST apps/add '{"source":"pages-deployed","dir":"","name":"notes","address":"notes.example.com","sendFrom":"default"}'`
    checks everything, then queues the first deploy.
 4. **Secrets** the app names (`Secret <NAME>` in `needs`): the person pastes each on the app's page,
    `https://<instance>/admin/apps/<name>`; the next deploy gives them to the app.
@@ -288,13 +293,15 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
    branch when it makes none. `api GET sources` shows a newer one as `available`;
    `api POST sources/<name>/update` merges it in, and its push deploys every app on the Source.
    Changes the Source made to the same files stop it, named, to be merged by hand in that repo.
-2. **The instance:** the same on its own Source, `platform-deployed`, super admin only; Cloudflare
-   Workers Builds deploys the merge in a few minutes.
+2. **The instance:** the same on its own Source, `platform-deployed`, but only the super admin,
+   signed in, clicks **Update** at `https://<instance>/admin/sources`; an agent's call is refused with
+   that link. Cloudflare Workers Builds deploys the merge in a few minutes.
 
 ### Changing an app
 
-`api POST apps/<name>/settings` with any of `admins`, `address` (section 4 for an address another
-Worker serves), `sendFrom` and `build`. A new address or sending domain queues a deploy. Settings,
+`api POST apps/<name>/settings` with any of `address` (section 4 for an address another Worker
+serves), `sendFrom` and `build`. A new address or sending domain queues a deploy. Its admins are the
+person's to change on the app's page, `https://<instance>/admin/apps/<name>`. Settings,
 Email at `https://<instance>/admin/settings/email` chooses the default sender.
 
 ### Previews
@@ -365,10 +372,10 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `GET state` | Who you act as, the build machine, setup |
 | `GET apps` | Apps you see, with each one's last run |
 | `POST apps/inspect` `{source, dir}` | What an app on a Source needs |
-| `POST apps/add` `{source, dir, name, address, admins, sendFrom, build}` | Add an app and deploy it |
+| `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
 | `GET apps/<name>` | One app and its runs |
 | `POST apps/<name>/deploy` | Deploy it again |
-| `POST apps/<name>/settings` `{admins, address, takeOver, sendFrom, build}` | Change it |
+| `POST apps/<name>/settings` `{address, takeOver, sendFrom, build}` | Change it |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
 | `GET sources` | Sources, with updates waiting |
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |
@@ -392,8 +399,8 @@ there, such as pasting an app's secrets. Each role is shown only its own tools.
 | `apps` | `GET apps` | everyone |
 | `app` `{name}` | `GET apps/<name>` | everyone |
 | `app_inspect` `{source, dir}` | `POST apps/inspect` | platform admins |
-| `app_add` `{source, dir, name, address, admins, sendFrom, build}` | `POST apps/add` | platform admins |
-| `app_settings` `{name, admins, address, takeOver, sendFrom, build}` | `POST apps/<name>/settings` | everyone |
+| `app_add` `{source, dir, name, address, sendFrom, build}` | `POST apps/add` | platform admins |
+| `app_settings` `{name, address, takeOver, sendFrom, build}` | `POST apps/<name>/settings` | everyone |
 | `app_deploy` `{name}` | `POST apps/<name>/deploy` | everyone |
 | `app_remove` `{name, confirm, data}` | `POST apps/<name>/remove` | platform admins |
 | `sources` | `GET sources` | platform admins |
