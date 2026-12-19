@@ -33,7 +33,7 @@ function built(): Map<string, string> {
 
 function serve(files: Map<string, string>) {
   const ctx = {
-    store: { get: async () => undefined, put: async () => {} },
+    store: { get: async () => undefined, change: async () => undefined },
     self: { host: HOST, version: "v", deployedAt: "" },
     secrets: {},
     apps: new MemoryApps(),

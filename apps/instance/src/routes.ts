@@ -142,7 +142,7 @@ function unframed(page: Response): Response {
 
 // Scheduled checks have no request to learn the instance's address from.
 async function noteHost(ctx: Context, record: InstanceRecord | undefined): Promise<void> {
-  if (record?.state === "claimed" && record.host !== ctx.self.host) await ctx.store.put({ ...(await ctx.store.get())!, host: ctx.self.host });
+  if (record?.state === "claimed" && record.host !== ctx.self.host) await ctx.store.change({ kind: "set", fields: { host: ctx.self.host } });
 }
 
 // The admin API, as a signed-in admin, an agent's key or a connector's tool calls it; only an agent's

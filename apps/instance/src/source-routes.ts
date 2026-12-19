@@ -251,8 +251,7 @@ export async function instanceUpdate(ctx: AppContext, who: Viewer, done: string[
   const found = record.available ?? (await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, github(ctx), ctx.fetcher)));
   const into = { owner: record.repo.owner, name: record.repo.name, defaultBranch: record.repo.branch };
   const upToDate = await merge(ctx, record, who, PLATFORM_SOURCE, into, found, record.source?.commit, false);
-  const { available: _done, ...rest } = (await ctx.store.get())!;
-  await ctx.store.put({ ...rest, source: found });
+  await ctx.store.change({ kind: "set", fields: { source: found, available: undefined } });
   const from = `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`;
   const target = `${into.owner}/${into.name}`;
   done.push(upToDate ? `${target} already has ${from} ${found.ref}.` : `Merged ${from} ${found.ref} into ${target}; Cloudflare is deploying it, and this page shows the new version in a few minutes.`);
@@ -274,7 +273,7 @@ export async function checkUpdates(ctx: AppContext): Promise<void> {
     const record = await ctx.store.get();
     if (!record?.repo) return;
     const found = await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher));
-    if (found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.put({ ...record, available: found });
+    if (found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.change({ kind: "set", fields: { available: found } });
   } catch (error) {
     console.error("checking the platform for updates", error);
   }

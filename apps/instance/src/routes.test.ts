@@ -3,6 +3,7 @@ import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import { MemoryApps } from "./memory-apps.ts";
+import { applyChange, type Change } from "./record.ts";
 import { handle } from "./routes.ts";
 import { ADMIN_PATH, TOKEN_SECRET, type InstanceRecord, type Self, type Store } from "./setup.ts";
 
@@ -104,8 +105,8 @@ class MemoryStore implements Store {
   async get() {
     return this.record;
   }
-  async put(record: InstanceRecord) {
-    this.record = record;
+  async change(change: Change) {
+    return (this.record = applyChange(this.record, change));
   }
 }
 
@@ -249,7 +250,7 @@ describe("refused tokens", () => {
   });
 
   test("a reservation the instance cannot read back is reported, not lost", async () => {
-    const forgetful: Store = { get: async () => undefined, put: async () => {} };
+    const forgetful: Store = { get: async () => undefined, change: async () => undefined };
     const response = await handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ store: forgetful }));
     expect((await answer(response)).error).toContain("could not be saved in this instance's storage");
     expect(cf.secrets[TOKEN_SECRET]).toBeUndefined();

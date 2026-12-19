@@ -12,6 +12,7 @@ import { finishAll, type Emptying } from "./emptying.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { checkUpdates } from "./source-routes.ts";
+import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
 
 export interface Env extends Secrets {
@@ -38,8 +39,11 @@ export class InstanceState extends DurableObject<Env> {
     return this.ctx.storage.get<InstanceRecord>("record");
   }
 
-  async write(record: InstanceRecord): Promise<void> {
-    await this.ctx.storage.put("record", record);
+  // Read and written in one call, so no other request's change lands between them.
+  async change(change: Change): Promise<InstanceRecord | undefined> {
+    const next = applyChange(await this.read(), change);
+    if (next) await this.ctx.storage.put("record", next);
+    return next;
   }
 
   async apps(): Promise<App[]> {
@@ -190,7 +194,7 @@ function stateStub(env: Env) {
 
 function store(env: Env): Store {
   const stub = stateStub(env);
-  return { get: () => stub.read(), put: (record) => stub.write(record) };
+  return { get: () => stub.read(), change: (change) => stub.change(change) };
 }
 
 function apps(env: Env): AppStore {

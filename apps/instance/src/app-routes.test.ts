@@ -3,6 +3,7 @@ import { appRoute, githubEvent, nominate, type AppContext } from "./app-routes.t
 import type { App, Source } from "./apps.ts";
 import type { GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
+import { applyChange } from "./record.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
 import { testApp } from "./test-keys.ts";
 
@@ -97,7 +98,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 let record: InstanceRecord;
-const store: Store = { get: async () => record, put: async (r) => void (record = r) };
+const store: Store = { get: async () => record, change: async (c) => (record = applyChange(record, c)!) };
 
 const ctx = (): AppContext => ({
   store,

@@ -36,10 +36,7 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     apps: () => ctx.apps.list(),
     sender: {
       get: async () => (await ctx.store.get())?.sender,
-      set: async (sender) => {
-        const { sender: _old, ...rest } = (await ctx.store.get())!;
-        await ctx.store.put(sender ? { ...rest, sender } : rest);
-      },
+      set: async (sender) => void (await ctx.store.change({ kind: "set", fields: { sender } })),
     },
     fetcher,
     now: () => new Date(),
@@ -241,7 +238,7 @@ export async function nominate(ctx: AppContext, who: Viewer, name: string, done:
   const own = ownMail(app);
   const ready = app.sending === own;
   const sender = { app: name, domain: ready ? own : (record.sender?.domain ?? app.sending) };
-  await ctx.store.put({ ...record, sender });
+  await ctx.store.change({ kind: "set", fields: { sender } });
   if (ready) return void done.push(`${name} is the default sender; other apps send from ${own}, each from its next deploy.`);
   const source = await ctx.apps.source(app.source);
   await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", who.email), ctx.self.host);

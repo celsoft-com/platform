@@ -115,7 +115,7 @@ function instanceContext() {
       state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a",
       agents: [{ id: "a1", name: "claude", hash: createHash("sha256").update(KEY).digest("hex"), by: "ann@example.com", at: "2026-12-10T00:00:00Z", used: new Date().toISOString() }],
     };
-  return { store: { get: async () => record, put: async () => {} }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon" }, fetcher };
+  return { store: { get: async () => record, change: async () => record }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon" }, fetcher };
 }
 
 const refusal = (promise: Promise<unknown>) => promise.then(() => "(no refusal)", (error: Error) => error.message);

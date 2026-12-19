@@ -51,16 +51,51 @@ function code(): string {
 
 const waiting = (record: InstanceRecord, now: number) => (record.agentRequests ?? []).filter((r) => now - Date.parse(r.at) < WAIT);
 
+// The changes to agents and their requests, applied to the stored record in one step (record.ts).
+export type AgentChange =
+  | { kind: "request"; request: AgentRequest; now: number }
+  | { kind: "connect"; agent: Agent }
+  | { kind: "approve"; id: string; by: string; now: number }
+  | { kind: "refuse"; id: string; now: number }
+  | { kind: "revoke"; id: string }
+  | { kind: "touch"; id: string; now: number };
+
+export function changeAgents(record: InstanceRecord, change: AgentChange): InstanceRecord {
+  const agents = record.agents ?? [];
+  switch (change.kind) {
+    case "request": {
+      const requests = waiting(record, change.now);
+      return requests.length >= MAX_WAITING ? record : { ...record, agentRequests: [...requests, change.request] };
+    }
+    case "connect": {
+      const { by, name } = change.agent;
+      return { ...record, agents: [...agents.filter((a) => !(a.connector && a.by === by && a.name === name)), change.agent] };
+    }
+    case "approve": {
+      const requests = waiting(record, change.now);
+      const request = requests.find((r) => r.id === change.id);
+      if (!request) return record;
+      const agent: Agent = { id: request.id, name: request.name, hash: request.hash, by: change.by, at: new Date(change.now).toISOString() };
+      return { ...record, agentRequests: requests.filter((r) => r !== request), agents: [...agents, agent] };
+    }
+    case "refuse":
+      return { ...record, agentRequests: waiting(record, change.now).filter((r) => r.id !== change.id) };
+    case "revoke":
+      return { ...record, agents: agents.filter((a) => a.id !== change.id) };
+    case "touch":
+      return { ...record, agents: agents.map((a) => (a.id === change.id ? { ...a, used: new Date(change.now).toISOString() } : a)) };
+  }
+}
+
 // An agent asks: it alone gets the key, inert until approved, with the code and link to hand its person.
 export async function requestAccess(store: Store, host: string, name: string, now = Date.now()) {
   const record = await store.get();
   if (record?.state !== "claimed") throw new SetupError("This instance is not claimed yet.");
   if (!NAME.test(name)) throw new SetupError("Name the agent in 1 to 60 letters, digits, spaces, dots, @, _ or -.");
-  const requests = waiting(record, now);
-  if (requests.length >= MAX_WAITING) throw new SetupError("Too many agents are waiting for approval; try again in 15 minutes.");
   const key = `pia_${base64url(bytes(32))}`;
   const request: AgentRequest = { id: base64url(bytes(12)), name, hash: await hash(key), code: code(), at: new Date(now).toISOString() };
-  await store.put({ ...record, agentRequests: [...requests, request] });
+  const next = await store.change({ kind: "request", request, now });
+  if (!next?.agentRequests?.some((r) => r.id === request.id)) throw new SetupError("Too many agents are waiting for approval; try again in 15 minutes.");
   return { key, code: request.code, approve: `https://${host}${ADMIN_PATH}/agents/${request.id}`, expires: new Date(now + WAIT).toISOString() };
 }
 
@@ -72,8 +107,7 @@ export async function connect(store: Store, by: string, client: string, now = Da
   const name = client.replace(/[^\w .@-]+/g, " ").trim().slice(0, 60) || "MCP client";
   const key = `pia_${base64url(bytes(32))}`;
   const agent: Agent = { id: base64url(bytes(12)), name, hash: await hash(key), by, at: new Date(now).toISOString(), connector: true };
-  const others = (record.agents ?? []).filter((a) => !(a.connector && a.by === by && a.name === name));
-  await store.put({ ...record, agents: [...others, agent] });
+  await store.change({ kind: "connect", agent });
   return key;
 }
 
@@ -86,17 +120,15 @@ export async function pending(store: Store, id: string, now = Date.now()) {
 }
 
 export async function approve(store: Store, who: Viewer, id: string, done: string[], now = Date.now()) {
-  const record = (await store.get())!;
-  const request = waiting(record, now).find((r) => r.id === id);
-  if (!request) throw new SetupError("This request is gone: it was approved or refused already, or is over 15 minutes old. Ask the agent for a new link.");
-  const agent: Agent = { id: request.id, name: request.name, hash: request.hash, by: who.email, at: new Date(now).toISOString() };
-  await store.put({ ...record, agentRequests: waiting(record, now).filter((r) => r.id !== id), agents: [...(record.agents ?? []), agent] });
-  done.push(`${request.name} may now act as you, ${who.email}, until it is revoked in Settings, Agents.`);
+  const before = await store.get();
+  const after = await store.change({ kind: "approve", id, by: who.email, now });
+  const agent = after?.agents?.find((a) => a.id === id);
+  if (!agent || before?.agents?.some((a) => a.id === id)) throw new SetupError("This request is gone: it was approved or refused already, or is over 15 minutes old. Ask the agent for a new link.");
+  done.push(`${agent.name} may now act as you, ${who.email}, until it is revoked in Settings, Agents.`);
 }
 
 export async function refuse(store: Store, id: string, done: string[], now = Date.now()) {
-  const record = (await store.get())!;
-  await store.put({ ...record, agentRequests: waiting(record, now).filter((r) => r.id !== id) });
+  await store.change({ kind: "refuse", id, now });
   done.push("Refused; that agent's key will never work.");
 }
 
@@ -104,7 +136,7 @@ export async function revoke(store: Store, who: Viewer, id: string, done: string
   const record = (await store.get())!;
   const agent = record.agents?.find((a) => a.id === id);
   if (!agent || (who.role !== "super" && agent.by !== who.email)) throw new SetupError("No such agent.");
-  await store.put({ ...record, agents: record.agents!.filter((a) => a.id !== id) });
+  await store.change({ kind: "revoke", id });
   done.push(`${agent.name}'s key no longer works.`);
 }
 
@@ -124,7 +156,7 @@ export async function agentViewer(store: Store, header: string | null, role: (em
   const as = await role(agent.by, record);
   if (!as) return undefined;
   if (!agent.used || now - Date.parse(agent.used) > USED_EVERY) {
-    await store.put({ ...record, agents: record.agents!.map((a) => (a.id === agent.id ? { ...a, used: new Date(now).toISOString() } : a)) });
+    await store.change({ kind: "touch", id: agent.id, now });
   }
   return { email: agent.by, role: as, agent: agent.name, ...(agent.connector ? { connector: true as const } : {}) };
 }

@@ -5,6 +5,7 @@ import { accessEmail } from "./access.ts";
 import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone } from "./cloudflare.ts";
 import type { Agent, AgentRequest } from "./agents.ts";
 import type { Sender } from "./apps.ts";
+import type { Change } from "./record.ts";
 
 // No record means Unclaimed.
 export interface InstanceRecord {
@@ -39,9 +40,10 @@ export interface Progress {
   resend?: boolean;
 }
 
+// Never a whole record written back: each change is applied to the record as stored, in one step.
 export interface Store {
   get(): Promise<InstanceRecord | undefined>;
-  put(record: InstanceRecord): Promise<void>;
+  change(change: Change): Promise<InstanceRecord | undefined>;
 }
 
 // What the Worker knows about itself: the version serving this request, when it was deployed, and the address it was reached at.
@@ -85,9 +87,9 @@ export async function reserve(store: Store, self: Self, input: { token: string; 
   done.push(`Cloudflare Access protects ${domain}.`);
 
   // Saved before the token: saving the token deploys a new version of this Worker, which restarts its storage.
-  const record: InstanceRecord = { ...before, state: "reserved", email, account, script, authDomain: org.auth_domain, aud: app.aud };
-  await store.put(record);
-  if ((await store.get())?.email !== email) throw new SetupError("The reservation could not be saved in this instance's storage; submit again.");
+  await store.change({ kind: "set", fields: { state: "reserved", email, account, script, authDomain: org.auth_domain, aud: app.aud } });
+  const record = await store.get();
+  if (record?.email !== email) throw new SetupError("The reservation could not be saved in this instance's storage; submit again.");
   done.push(`Reserved for ${email}.`);
 
   await cf.setSecret(account, script, TOKEN_SECRET, token);
@@ -165,7 +167,7 @@ export async function viewer(store: Store, header: string | null, fetcher: typeo
   const email = await accessEmail(header, record, fetcher, now);
   if (!email) return undefined;
   if (email === record.email) {
-    if (record.state === "reserved") await store.put({ ...record, state: "claimed" });
+    if (record.state === "reserved") await store.change({ kind: "set", fields: { state: "claimed" } });
     return { email, role: "super" };
   }
   const role = await roleOf(email, record, appAdmins);

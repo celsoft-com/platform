@@ -274,7 +274,7 @@ describe("retiring an old site", () => {
       state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a",
       agents: [{ id: "a1", name: "claude", hash: createHash("sha256").update(KEY).digest("hex"), by: "ann@example.com", at: "2026-12-10T00:00:00Z", used: new Date().toISOString() }],
     };
-    const ctx = { store: { get: async () => record, put: async () => {} }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "re" }, fetcher };
+    const ctx = { store: { get: async () => record, change: async () => record }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "re" }, fetcher };
     const response = await handle(new Request("https://platform.acme.dev/agent/api/retire", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify({ worker: "pages-old" }) }), ctx);
     const body = (await response.json()) as { dryRun: boolean; delete: string[]; error?: string };
     expect(body.error).toBeUndefined();

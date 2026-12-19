@@ -5,6 +5,7 @@ import { adoptLegacy, type LegacyApp } from "./apps.ts";
 import type { Builder } from "./deploy.ts";
 import type { GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
+import { applyChange } from "./record.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
 import { checkUpdates, sourceRoute } from "./source-routes.ts";
 import { testApp } from "./test-keys.ts";
@@ -85,7 +86,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   throw new Error(`unexpected ${url}`);
 }) as typeof fetch;
 
-const store: Store = { get: async () => record, put: async (r) => void (record = r) };
+const store: Store = { get: async () => record, change: async (c) => (record = applyChange(record, c)!) };
 
 const ctx = (): AppContext => ({
   store,

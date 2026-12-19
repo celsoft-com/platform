@@ -48,10 +48,15 @@ export async function tokenWorks(ctx: Context): Promise<boolean> {
   }
 }
 
-async function progress(ctx: Context, record: InstanceRecord, change: Partial<Progress>, admins = record.admins): Promise<void> {
-  const next = { ...record, admins, setup: { ...record.setup, ...change } };
-  await ctx.store.put(next);
-  if (JSON.stringify(await ctx.store.get()) !== JSON.stringify(next)) throw new SetupError("This step could not be saved in this instance's storage; try again.");
+async function progress(ctx: Context, change: Partial<Progress>, fields: Partial<InstanceRecord> = {}): Promise<void> {
+  const next = await ctx.store.change({ kind: "set", fields, progress: change });
+  await saved(ctx, next, ["setup", ...(Object.keys(fields) as (keyof InstanceRecord)[])]);
+}
+
+// Storage restarts when the Worker is redeployed, so a step reads back what it saved.
+async function saved(ctx: Context, next: InstanceRecord | undefined, keys: (keyof InstanceRecord)[]): Promise<void> {
+  const back = await ctx.store.get();
+  if (keys.some((key) => JSON.stringify(back?.[key]) !== JSON.stringify(next?.[key]))) throw new SetupError("This step could not be saved in this instance's storage; try again.");
 }
 
 async function saveSecret(cf: Cloudflare, record: InstanceRecord, name: string, value: string, done: string[], what: string): Promise<void> {
@@ -78,7 +83,7 @@ export async function githubStart(ctx: Context, owner: string): Promise<{ action
   const name = owner.trim();
   if (!/^[A-Za-z0-9-]*$/.test(name)) throw new SetupError("Enter a GitHub org name, or leave it empty for your own account.");
   const state = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-  await progress(ctx, record, { githubState: state });
+  await progress(ctx, { githubState: state });
   return { action: manifestAction(name, state), manifest: manifest(ctx.self.host, record.script) };
 }
 
@@ -89,7 +94,7 @@ export async function githubCreated(ctx: Context, code: string, state: string, d
   const { ownerId, ...app } = await convert(code, ctx.fetcher);
   done.push(`GitHub App ${app.slug} created under ${app.owner}.`);
   await saveSecret(stored(ctx), record, SECRETS.github, JSON.stringify(app), done, "the GitHub App's credentials");
-  await progress(ctx, record, { githubState: undefined, github: { slug: app.slug, owner: app.owner, ownerId } });
+  await progress(ctx, { githubState: undefined, github: { slug: app.slug, owner: app.owner, ownerId } });
   return { install: appInstallUrl(app, ownerId) };
 }
 
@@ -115,9 +120,7 @@ export async function githubInstalled(ctx: Context, installationId: string, done
   const listed = found.repos.map((r) => `${r.owner}/${r.name}`).join(", ") || "none";
   if (named.length !== 1) throw new SetupError(`None of the repos the app was given (${listed}) is the one this instance runs from. In its installation settings, ${found.settings}, add the repo Deploy to Cloudflare made, and save.`);
   const repo = named[0]!;
-  const next = { ...record, repo: { owner: repo.owner, name: repo.name, branch: repo.defaultBranch } };
-  await ctx.store.put(next);
-  if (JSON.stringify(await ctx.store.get()) !== JSON.stringify(next)) throw new SetupError("This step could not be saved in this instance's storage; try again.");
+  await saved(ctx, await ctx.store.change({ kind: "set", fields: { repo: { owner: repo.owner, name: repo.name, branch: repo.defaultBranch } } }), ["repo"]);
   done.push(`This instance's repo is ${repo.owner}/${repo.name}; updates merge into its ${repo.defaultBranch}.`);
 }
 
@@ -138,7 +141,7 @@ export async function neon(ctx: Context, input: string, done: string[]): Promise
   );
   done.push("Neon accepted the key and lists the organization's projects.");
   await saveSecret(stored(ctx), record, SECRETS.neon, key, done, "the Neon key");
-  await progress(ctx, record, { neon: true });
+  await progress(ctx, { neon: true });
 }
 
 export async function resend(ctx: Context, input: string, done: string[]): Promise<void> {
@@ -150,7 +153,7 @@ export async function resend(ctx: Context, input: string, done: string[]): Promi
   );
   done.push("Resend accepted the key with full access.");
   await saveSecret(stored(ctx), record, SECRETS.resend, key, done, "the Resend key");
-  await progress(ctx, record, { resend: true });
+  await progress(ctx, { resend: true });
 }
 
 export async function admins(ctx: Context, input: string, done: string[]): Promise<void> {
@@ -161,7 +164,7 @@ export async function admins(ctx: Context, input: string, done: string[]): Promi
   await syncAccess(ctx, record, emails);
   await secureAccessApp(stored(ctx), record);
   done.push(emails.length ? `Cloudflare Access lets in ${emails.join(", ")} as platform admins.` : "No platform admins; only you can sign in.");
-  await progress(ctx, record, {}, emails);
+  await progress(ctx, {}, { admins: emails });
 }
 
 // Cloudflare Access lets in exactly the super admin, the platform admins and every app's admins.
