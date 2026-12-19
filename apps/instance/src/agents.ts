@@ -25,11 +25,14 @@ export interface AgentRequest {
   hash: string;
   code: string;
   at: string;
+  // A hash of the address that asked, so one address cannot fill the queue alone.
+  from?: string;
 }
 
 export const AGENT_PATH = "/agent/api/";
 const WAIT = 15 * 60 * 1000;
-const MAX_WAITING = 10;
+const MAX_WAITING = 20;
+const MAX_WAITING_FROM = 3;
 const USED_EVERY = 60 * 60 * 1000;
 // No 0/O or 1/I, so a code read aloud is never ambiguous.
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -51,14 +54,16 @@ function code(): string {
 const waiting = (record: InstanceRecord, now: number) => (record.agentRequests ?? []).filter((r) => now - Date.parse(r.at) < WAIT);
 
 // An agent asks: it alone gets the key, inert until approved, with the code and link to hand its person.
-export async function requestAccess(store: Store, host: string, name: string, now = Date.now()) {
+export async function requestAccess(store: Store, host: string, name: string, address: string, now = Date.now()) {
   const record = await store.get();
   if (record?.state !== "claimed") throw new SetupError("This instance is not claimed yet.");
   if (!NAME.test(name)) throw new SetupError("Name the agent in 1 to 60 letters, digits, spaces, dots, @, _ or -.");
   const requests = waiting(record, now);
-  if (requests.length >= MAX_WAITING) throw new SetupError("Too many agents are waiting for approval; try again in 15 minutes.");
+  const from = await hash(`agent request from ${address}`);
+  if (requests.filter((r) => r.from === from).length >= MAX_WAITING_FROM) throw new SetupError(`${MAX_WAITING_FROM} agents from this address are waiting for approval already; have an admin approve or refuse them, or try again in 15 minutes.`);
+  if (requests.length >= MAX_WAITING) throw new SetupError("Too many agents are waiting for approval; an admin can clear them in Settings, Agents, or try again in 15 minutes.");
   const key = `pia_${base64url(bytes(32))}`;
-  const request: AgentRequest = { id: base64url(bytes(12)), name, hash: await hash(key), code: code(), at: new Date(now).toISOString() };
+  const request: AgentRequest = { id: base64url(bytes(12)), name, hash: await hash(key), code: code(), at: new Date(now).toISOString(), from };
   await store.put({ ...record, agentRequests: [...requests, request] });
   return { key, code: request.code, approve: `https://${host}${ADMIN_PATH}/agents/${request.id}`, expires: new Date(now + WAIT).toISOString() };
 }
@@ -98,6 +103,16 @@ export async function refuse(store: Store, id: string, done: string[], now = Dat
   await store.put({ ...record, agentRequests: waiting(record, now).filter((r) => r.id !== id) });
   done.push("Refused; that agent's key will never work.");
 }
+
+// Drops every request still waiting, so a queue someone filled frees up at once.
+export async function clearWaiting(store: Store, done: string[], now = Date.now()) {
+  const record = (await store.get())!;
+  const count = waiting(record, now).length;
+  await store.put({ ...record, agentRequests: [] });
+  done.push(count ? `Cleared ${count} waiting request${count === 1 ? "" : "s"}; their keys will never work.` : "No requests were waiting.");
+}
+
+export const waitingCount = (record: InstanceRecord, now = Date.now()) => waiting(record, now).length;
 
 export async function revoke(store: Store, who: Viewer, id: string, done: string[]) {
   const record = (await store.get())!;

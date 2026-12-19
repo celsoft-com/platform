@@ -8,7 +8,7 @@ import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
 import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, token, TOKEN_PATH } from "./connector.ts";
-import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
+import { AGENT_PATH, agentViewer, approve, clearWaiting, listed, pending, refuse, requestAccess, revoke, waitingCount } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
@@ -87,7 +87,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   // An agent asks for access; only it ever sees the key, which works once an admin approves.
   if (pathname === `${AGENT_PATH}request` && post) {
     try {
-      return json(await requestAccess(store, self.host, text((await body(request)).name)));
+      return json(await requestAccess(store, self.host, text((await body(request)).name), request.headers.get("cf-connecting-ip") ?? ""));
     } catch (error) {
       if (error instanceof SetupError) return json({ error: error.message }, 400);
       throw error;
@@ -208,7 +208,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   const record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who), ...(await machine(ctx, record)) } : {}) };
+    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who), waiting: waitingCount(record), ...(await machine(ctx, record)) } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
@@ -326,6 +326,8 @@ async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Co
       return attempt((done) => refuse(ctx.store, id, done));
     case "revoke":
       return attempt((done) => revoke(ctx.store, who, id, done));
+    case "clear":
+      return attempt((done) => clearWaiting(ctx.store, done));
   }
   return json({ error: "Not found." }, 404);
 }
