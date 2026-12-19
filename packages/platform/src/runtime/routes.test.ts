@@ -71,11 +71,11 @@ describe("Routes: serves", () => {
 describe("Routes: one list of platform paths", () => {
   it("R4: the Worker gets /api/* and each platform path that is on before static files", () => {
     expect(workerFirst(features({}))).toEqual(["/api/*"]);
-    expect(workerFirst(features(ALL_ON))).toEqual(["/api/*", "/login", "/signup", "/forgot", "/reset", "/consent", "/invites", "/tokens", "/mcp", "/.well-known/*"]);
+    expect(workerFirst(features(ALL_ON))).toEqual(["/api/*", "/login", "/signup", "/forgot", "/reset", "/consent", "/invites", "/tokens", "/connected-apps", "/mcp", "/.well-known/*"]);
   });
 
   it("R5: pages may claim none of them, and the skill names every one", async () => {
-    expect(RESERVED).toEqual(["/api", "/login", "/signup", "/forgot", "/reset", "/consent", "/invites", "/tokens", "/mcp", "/.well-known"]);
+    expect(RESERVED).toEqual(["/api", "/login", "/signup", "/forgot", "/reset", "/consent", "/invites", "/tokens", "/connected-apps", "/mcp", "/.well-known"]);
     for (const path of RESERVED) expect(() => page({ path, routes: { "/": () => "" } }), path).toThrow(/platform answers itself/);
     const skill = await readFile(new URL("../../skills/celsoft-platform/SKILL.md", import.meta.url), "utf8");
     const line = skill.split("\n").find((l) => l.startsWith("1. **Paths:**"))!;

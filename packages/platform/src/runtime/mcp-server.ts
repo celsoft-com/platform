@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { z } from "zod";
-import { refusal } from "./endpoint-error.js";
+import { EndpointError, refusal } from "./endpoint-error.js";
 import { runEndpoint, type Endpoint } from "./endpoints.js";
 import { servesMcp } from "./mcp.js";
 import { filesFromMcp, mcpInput } from "./upload.js";
@@ -19,6 +19,8 @@ export async function serveMcp<App>(request: Request, app: App, name: string, en
     const register = server.registerTool.bind(server) as (name: string, config: object, handler: (args: unknown) => Promise<object>) => void;
     register(tool, { description: e.description ?? tool, inputSchema: mcpInput(e.input) }, async (args) => {
       try {
+        // As a read API token only reads, a client capped at read runs only tools that are GETs.
+        if ((app as { cap?: string }).cap === "read" && e.method !== "GET") throw new EndpointError(403, "this connection is capped at read; this tool changes things");
         const output = e.output.parse(await runEndpoint(e, filesFromMcp(e.input, args as Record<string, unknown>), app));
         return { content: [{ type: "text" as const, text: JSON.stringify(output) }] };
       } catch (error) {

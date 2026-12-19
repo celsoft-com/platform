@@ -154,8 +154,10 @@ flowchart LR
 1. **On:** `"mcp": true` in `platform.jsonc`, with auth on.
 2. **Tools:** each endpoint with `serve: ["mcp"]` or `serve: ["api", "mcp"]` is a tool named after the endpoint, described by its `description` and input schema.
 3. **Connecting:** an AI client such as Claude is given `https://<hostname>/mcp`; it registers itself, sends the person to `/login` and `/consent`, and gets a token.
-4. **As the user:** every call runs with `app.requireUser()` returning the person who approved the client, and gets the same control point checks the API does.
-5. **Errors:** bad input, `EndpointError` and other failures come back as tool errors with a message, so the AI can correct itself.
+4. **Consent:** `/consent` names the hosts the client's access goes to, warns when they are not Claude's or this machine's, and has the person pick a level.
+5. **As the user:** every call runs with `app.requireUser()` returning the person who approved the client, capped at the level they picked as an API token is, and gets the same control point checks the API does.
+6. **Connected apps:** people see and revoke the clients they allowed at `/connected-apps`; revoking ends the client's access at once.
+7. **Errors:** bad input, `EndpointError` and other failures come back as tool errors with a message, so the AI can correct itself.
 
 ### Access
 

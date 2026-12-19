@@ -2,7 +2,7 @@ import { readJsonBody, type Db } from "./shared.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { createAccess, hashToken, LINK_HEADER, linkTarget, MAX_LINKS, type Access, type Level, type StaticPoint } from "./access.js";
+import { createAccess, hashToken, LEVELS, LINK_HEADER, linkTarget, MAX_LINKS, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
 import { AUTH_PATH, createAuth, type Auth } from "./auth.js";
 import { createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
@@ -17,12 +17,13 @@ import { callerAddress, guardTokenRoutes, READ_METHODS, tokenCaller, tooMany } f
 import type { z } from "zod";
 import { anyMessage, CLIENT_PATH, clientScript, createLive, joinRoom, LIVE_PATH, liveRoom, type Live, type LiveNamespace, type MessageCheck } from "./live.js";
 import type { LivePeer } from "./live-client.js";
-import { MCP_PATH, mcpChallenge, mcpUserId, WELL_KNOWN } from "./mcp.js";
+import { MCP_PATH, mcpCaller, mcpChallenge, WELL_KNOWN } from "./mcp.js";
+import { CONNECTED_APPS_API, CONNECTED_APPS_PATH, consentClient, createConnections, mcpGrant, saveCap, serveConnections } from "./connections.js";
 import { createOrganizations, PLATFORM_API, serveOrganizations, type Organizations } from "./organizations.js";
 import { notFoundPage, pageServer, type Page, type PageCache } from "./pages.js";
 import { refusal } from "./endpoint-error.js";
 import { createInvites, INVITE_ONLY, INVITES_API, INVITES_PATH, serveInvites, signupAllowed, type Invites } from "./invites.js";
-import { isScreen, renderInvitesScreen, renderScreen, renderTokensScreen, TOKENS_PATH } from "./screens.js";
+import { isScreen, renderConnectedAppsScreen, renderInvitesScreen, renderScreen, renderTokensScreen, TOKENS_PATH } from "./screens.js";
 import { createCache, pageVersion, type Cache } from "./cache.js";
 import { conditional } from "./conditional.js";
 import { Trace, withTiming } from "./trace.js";
@@ -393,7 +394,7 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
 
 // The `app` one caller gets: the request's shared resources, plus who is asking. `session` is
 // set when the caller is already known, as for an API token's owner or an MCP client; `cap` is
-// the level an API token is capped at.
+// the level an API token or an MCP client is capped at.
 function asCaller<Env extends PlatformBindings, Schema extends Record<string, unknown>>(
   resources: RequestResources<Env, Schema>,
   knownSession?: () => Promise<Session | null>,
@@ -550,9 +551,12 @@ async function mcpRoute<Env extends PlatformBindings, Schema extends Record<stri
   const { request, origin, options } = resources;
   if (url.pathname.startsWith(WELL_KNOWN)) return resources.auth.handler(request);
   if (url.pathname !== MCP_PATH) return undefined;
-  const userId = await mcpUserId(request, resources.auth, `${origin}${MCP_PATH}`);
-  if (!userId) return mcpChallenge(origin);
-  const asUser = asCaller(resources, () => sessionAs(app, userId, "mcp"));
+  const caller = await mcpCaller(request, resources.auth, `${origin}${MCP_PATH}`);
+  if (!caller) return mcpChallenge(origin);
+  // A revoked client's token stops here at once, though it has not expired.
+  const grant = await mcpGrant(app.db as unknown as Db, caller.clientId, caller.userId);
+  if (!grant) return mcpChallenge(origin);
+  const asUser = asCaller(resources, () => sessionAs(app, caller.userId, "mcp"), grant.cap);
   if (!(await asUser.session())) return mcpChallenge(origin);
   const { serveMcp } = await import("./mcp-server.js");
   return await serveMcp(request, asUser, resources.appName, withInvalidates(options.endpoints ?? {}, options.invalidates), options.mcp?.instructions);
@@ -587,13 +591,23 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
 ): Promise<Response | undefined> {
   const path = url.pathname;
   if (path === "/consent" && env.MCP !== "on") return undefined;
+  if (request.method === "GET" && path === "/consent") {
+    const clientId = url.searchParams.get("client_id");
+    const client = clientId ? await consentClient(app.db as unknown as Db, clientId) : null;
+    return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, client);
+  }
   if (request.method === "GET" && isScreen(path)) return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
+  if (request.method === "GET" && path === CONNECTED_APPS_PATH && env.MCP === "on") return renderConnectedAppsScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (await rateLimited(request, path, env.AUTH_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
   if (path === LINK_EXCHANGE_PATH) {
     if (env.ACCESS !== "on") return json({ error: "not found" }, 404);
     return exchangeLink(request, url, app.db as NodePgDatabase<Record<string, unknown>>);
+  }
+  if (env.MCP === "on" && (path === CONNECTED_APPS_API || path.startsWith(`${CONNECTED_APPS_API}/`))) {
+    const me = await app.requireUser();
+    return serveConnections(request, path, createConnections(app.db as unknown as Db, me.id));
   }
   if (path === INVITES_API || path.startsWith(`${INVITES_API}/`)) {
     await app.requireUser();
@@ -621,6 +635,19 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     return serveOrganizations(request, path, app.organizations);
   }
   if (env.MCP !== "on" && MCP_AUTH_PATHS.some((p) => path.startsWith(`${AUTH_PATH}${p}`))) return json({ error: "not found" }, 404);
+  // Revoking is the platform's, which ends the client's tokens too; Better Auth's leaves them working.
+  if (path === `${AUTH_PATH}/oauth2/delete-consent`) return json({ error: "not found" }, 404);
+  // Allowing a client names the level its MCP calls are capped at, kept before the consent is.
+  if (path === `${AUTH_PATH}/oauth2/consent` && request.method === "POST") {
+    const body = await readJsonBody<{ accept?: unknown; cap?: unknown; oauth_query?: unknown }>(request, { clone: true });
+    if (body?.accept === true) {
+      if (!LEVELS.includes(body.cap as Level)) return json({ message: `pick a level: ${LEVELS.join(", ")}` }, 400);
+      const clientId = typeof body.oauth_query === "string" ? new URLSearchParams(body.oauth_query).get("client_id") : null;
+      if (!clientId) return json({ message: "missing oauth query" }, 400);
+      const me = await app.requireUser();
+      await saveCap(app.db as unknown as Db, clientId, me.id, body.cap as Level);
+    }
+  }
   const guarded = await guardTokenRoutes(request, path, env.AUTH_API_TOKENS === "on");
   if (guarded instanceof Response) return guarded;
   if (path.startsWith(`${AUTH_PATH}/`)) return app.auth.handler(guarded ?? request);

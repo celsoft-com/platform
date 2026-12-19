@@ -150,7 +150,7 @@ describe("API tokens", () => {
     const del = (await token(p.cookie, { metadata: { cap: "delete" } })).key;
     expect((await send("/api/docs", { token: create, body: { id: `doc-${uid()}` } })).status).toBe(200);
     const refused = await send("/api/docs", { token: create, method: "DELETE", body: {} });
-    expect(refused).toMatchObject({ status: 403, body: { error: "this API token is capped at create; this needs delete" } });
+    expect(refused).toMatchObject({ status: 403, body: { error: "this token is capped at create; this needs delete" } });
     expect(ran).not.toContain("clear");
     expect((await send("/api/docs", { token: del, method: "DELETE", body: {} })).status).toBe(200);
     expect((await send("/api/docs", { cookie: p.cookie, method: "DELETE", body: {} })).status).toBe(200);

@@ -290,7 +290,7 @@ async function mcpToken(fetchAs: (path: string, init?: RequestInit) => Promise<R
   const query = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope: "openid", state: "testApp", code_challenge: challenge, code_challenge_method: "S256", resource });
   const authorized = await step("authorize", await fetchAs(`/api/auth/oauth2/authorize?${query}`, { redirect: "manual" }));
   const consentAt = new URL(authorized.headers.get("location") ?? "", TEST_URL);
-  const consented = await step("consent", await fetchAs("/api/auth/oauth2/consent", { method: "POST", headers: json, body: JSON.stringify({ accept: true, oauth_query: consentAt.search.slice(1) }) }));
+  const consented = await step("consent", await fetchAs("/api/auth/oauth2/consent", { method: "POST", headers: json, body: JSON.stringify({ accept: true, cap: "manage", oauth_query: consentAt.search.slice(1) }) }));
   const { url } = (await consented.json()) as { url: string };
   const code = new URL(url).searchParams.get("code");
   if (!code) throw new Error(`MCP sign-in got no code from consent: ${url}`);

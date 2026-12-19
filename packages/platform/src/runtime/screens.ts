@@ -1,3 +1,4 @@
+import type { ConsentClient } from "./connections.js";
 import { escape, htmlDocument } from "./html.js";
 // Sign-in, sign-up and password screens every app with auth gets. Class names are part of the
 // public interface: an app restyles them with its own stylesheet, loaded after this one.
@@ -50,10 +51,10 @@ const SCREENS: Record<ScreenPath, Screen> = {
     button: "Change password",
     links: [["/login", "Back to sign in"]],
   },
-  // Where an AI client a person is connecting asks to act as them, through the app's MCP server.
+  // Where an AI client a person is connecting asks to act as them, through the app's MCP server;
+  // its intro and fields describe the client, from consentBody.
   "/consent": {
     title: "Allow access",
-    intro: "An AI app wants to use this app as you.",
     fields: [],
     button: "Allow",
     links: [["#deny", "Deny"]],
@@ -64,9 +65,32 @@ export function isScreen(pathname: string): pathname is ScreenPath {
   return (SCREEN_PATHS as readonly string[]).includes(pathname);
 }
 
-export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined): Response {
+// What the consent screen says about the client asking: its name, which whoever registered it chose,
+// where its codes go, and a warning when that is not Claude or this machine.
+function consentBody(client: ConsentClient | null): { intro: string; fields: string } {
+  const name = escape(client?.name || "An AI app");
+  const hosts = client?.hosts.length ? client.hosts.map((h) => `<strong class="platform-host">${escape(h)}</strong>`).join(", ") : "an unknown address";
+  const verified = client?.verified ?? false;
+  const warning = verified
+    ? ""
+    : `<p class="platform-warning" role="alert"><strong>Unverified app.</strong> It is not Claude: its name was chosen by whoever registered it, and what you allow goes to ${hosts}.</p>`;
+  const level = (value: string, text: string) => `<option value="${value}"${value === (verified ? "manage" : "read") ? " selected" : ""}>${text}</option>`;
+  return {
+    intro: `${name} wants to use this app as you<span class="platform-scopes"></span>. Its access goes to ${hosts}. Allow it only if you started connecting it yourself.`,
+    fields:
+      warning +
+      `<label class="platform-field"><span class="platform-label">Level</span><select class="platform-input" name="cap">` +
+      level("read", "read: look, never change") + level("create", "create") + level("write", "write") + level("delete", "delete") + level("manage", "manage: all you can do") +
+      `</select></label>`,
+  };
+}
+
+// `client` is the client the consent screen asks about, or null when it is unknown.
+export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined, client: ConsentClient | null = null): Response {
   const screen = SCREENS[path];
-  const fields = screen.fields
+  const consent = path === "/consent" ? consentBody(client) : undefined;
+  const intro = consent?.intro ?? screen.intro;
+  const fields = consent ? consent.fields : screen.fields
     .map(
       (f) => `<label class="platform-field"><span class="platform-label">${f.label}</span>` +
         `<input class="platform-input" id="${f.name}" name="${f.name}" type="${f.type}" autocomplete="${f.autocomplete}" required${f.type === "password" ? ' minlength="8"' : ""}></label>`,
@@ -84,7 +108,7 @@ export function renderScreen(path: ScreenPath, appName: string, stylesheet: stri
     body: `<main class="platform-card">
 <p class="platform-app">${escape(appName)}</p>
 <h1 class="platform-title">${screen.title}</h1>
-${screen.intro ? `<p class="platform-intro">${screen.intro}</p>` : ""}
+${intro ? `<p class="platform-intro">${intro}</p>` : ""}
 <form class="platform-form" method="post" action="${path}" novalidate>${path === "/reset" ? '<input id="email" name="email" type="email" autocomplete="username" hidden>' : ""}${fields}
 <p class="platform-error" role="alert" hidden></p>
 <button class="platform-button" type="submit">${screen.button}</button></form>
@@ -112,6 +136,8 @@ body.platform-screen{margin:0;min-height:100vh;display:grid;place-items:center;p
 .platform-button{font:inherit;font-weight:600;padding:11px 14px;border:0;border-radius:8px;background:var(--platform-accent);color:var(--platform-on-accent);cursor:pointer}
 .platform-button[disabled]{opacity:.6;cursor:progress}
 .platform-error{margin:0;color:var(--platform-error);font-size:14px}
+.platform-warning{margin:0;padding:10px 12px;border:1px solid var(--platform-error);border-radius:8px;color:var(--platform-error);font-size:14px}
+.platform-host{word-break:break-all}
 .platform-message{display:flex;flex-direction:column;gap:12px}
 .platform-message p{margin:0}
 .platform-code{font:600 18px/1.4 ui-monospace,Menlo,monospace;letter-spacing:.04em;padding:12px;border:1px dashed var(--platform-line);border-radius:8px;text-align:center;word-break:break-all;user-select:all}
@@ -172,7 +198,7 @@ const actions = {
   },
   forgot: async v => { await post("/api/auth/request-password-reset", { email: v.email, redirectTo: "/reset?email=" + encodeURIComponent(v.email) }); say("If that address has an account, a reset link is on its way."); },
   reset: async v => { await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token") }); say("Your password is changed. Sign in with it now."); },
-  consent: async () => { follow(await post("/api/auth/oauth2/consent", { accept: true, oauth_query: oauthQuery })); },
+  consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, oauth_query: oauthQuery })); },
 };
 
 if (page === "consent") {
@@ -184,12 +210,7 @@ if (page === "consent") {
   });
   const scopes = { openid: "know who you are", profile: "see your name", email: "see your email address", offline_access: "stay connected until you disconnect it" };
   const wants = (params.get("scope") || "").split(" ").filter(Boolean).map(s => scopes[s] || s);
-  fetch("/api/auth/oauth2/public-client?client_id=" + encodeURIComponent(params.get("client_id") || ""), { credentials: "same-origin" })
-    .then(r => r.ok ? r.json() : {}).catch(() => ({}))
-    .then(c => {
-      const intro = document.querySelector(".platform-intro");
-      intro.textContent = (c.client_name || "An AI app") + " wants to use this app as you" + (wants.length ? ", to " + wants.join(", ") : "") + ".";
-    });
+  if (wants.length) document.querySelector(".platform-scopes").textContent = ", to " + wants.join(", ");
 }
 
 form.addEventListener("submit", async e => {
@@ -388,6 +409,69 @@ form.addEventListener("submit", async e => {
     load();
   } catch (err) { fail(err); }
 });
+
+load().catch(fail);
+`;
+
+// The connected apps screen: each AI client the signed-in person allowed over MCP, where its access
+// goes and its level, and revoking it.
+export function renderConnectedAppsScreen(appName: string, stylesheet: string | undefined): Response {
+  const html = htmlDocument({
+    title: "Connected apps",
+    appName,
+    stylesheet,
+    style: STYLE + TOKENS_STYLE,
+    page: "connected-apps",
+    script: CONNECTED_APPS_SCRIPT,
+    body: `<main class="platform-card platform-wide">
+<p class="platform-app">${escape(appName)}</p>
+<h1 class="platform-title">Connected apps</h1>
+<p class="platform-intro">AI apps you allowed to use this app as you. Revoke one to end its access at once.</p>
+<p class="platform-error" role="alert" hidden></p>
+<p class="platform-message" role="status" hidden>No apps are connected.</p>
+<ul class="platform-tokens"></ul>
+<nav class="platform-links"><a href="/">Back to the app</a></nav>
+</main>`,
+  });
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
+const CONNECTED_APPS_SCRIPT = `
+const error = document.querySelector(".platform-error");
+const empty = document.querySelector(".platform-message");
+const list = document.querySelector(".platform-tokens");
+const fail = err => { error.textContent = err.message; error.hidden = false; };
+
+async function call(method, path) {
+  const r = await fetch(path, { method, credentials: "same-origin" });
+  if (r.status === 401) { location.assign("/login?next=" + encodeURIComponent("/connected-apps")); return; }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.message || data.error || "That didn't work. Try again.");
+  return data;
+}
+
+async function load() {
+  const apps = (await call("GET", "/api/platform/connected-apps")) || [];
+  empty.hidden = apps.length > 0;
+  list.replaceChildren(...apps.map(a => {
+    const li = document.createElement("li");
+    const text = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = (a.name || "(no name)") + (a.verified ? "" : " (unverified)");
+    const meta = document.createElement("small");
+    meta.textContent = "access goes to " + a.hosts.join(", ") + " · level " + a.cap + " · connected " + new Date(a.connectedAt).toLocaleString();
+    text.append(name, meta);
+    const revoke = document.createElement("button");
+    revoke.type = "button";
+    revoke.textContent = "Revoke";
+    revoke.onclick = async () => {
+      if (!confirm("Revoke " + (a.name || "this app") + "? It stops working at once.")) return;
+      try { await call("DELETE", "/api/platform/connected-apps/" + a.id); load(); } catch (err) { fail(err); }
+    };
+    li.append(text, revoke);
+    return li;
+  }));
+}
 
 load().catch(fail);
 `;

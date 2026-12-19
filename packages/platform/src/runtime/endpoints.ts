@@ -121,7 +121,7 @@ export async function requireAccess(access: EndpointAccess | undefined, input: u
   if (!hasPoint(access)) {
     if (!(await app.session())) throw new EndpointError(404, "not found");
     const cap = app.cap;
-    if (cap && rank(cap) < rank(access.level)) throw new EndpointError(403, `this API token is capped at ${cap}; this needs ${access.level}`);
+    if (cap && rank(cap) < rank(access.level)) throw new EndpointError(403, `this token is capped at ${cap}; this needs ${access.level}`);
     return null;
   }
   const { point, level } = access as { point: string | ((input: unknown) => PointIds | Promise<PointIds>); level: Level };
