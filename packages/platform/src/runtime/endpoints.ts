@@ -3,7 +3,7 @@ import { OpenAPIGenerator } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { experimental_ZodSmartCoercionPlugin, ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
 import { z } from "zod";
-import { LEVELS, rank, type Access, type Level } from "./access.js";
+import { LEVELS, rank, requireCap, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
 import { apiInput, bodyLimit, largestFile, openFiles, takesFiles } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
@@ -166,8 +166,7 @@ export async function requireAccess(access: EndpointAccess | undefined, input: u
   if (!access || access === "anon") return null;
   if (!hasPoint(access)) {
     if (!(await app.session())) throw new EndpointError(404, "not found");
-    const cap = app.cap;
-    if (cap && rank(cap) < rank(access.level)) throw new EndpointError(403, `this token is capped at ${cap}; this needs ${access.level}`);
+    requireCap(app.cap, access.level);
     return null;
   }
   const { point, level } = access as { point: string | ((input: unknown) => PointIds | Promise<PointIds>); level: Level };
