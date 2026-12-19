@@ -11,6 +11,8 @@ import { REMEMBER_MS } from "./cache.js";
 const { url: databaseUrl } = await freshDatabase();
 const ctx = { waitUntil: () => {} };
 const uid = () => randomUUID();
+// Each platform page has a fresh script nonce; comparing two pages leaves it out.
+const unnonced = (body: string) => body.replace(/ nonce="[^"]+"/g, "");
 
 const notes = page({
   path: "/notes",
@@ -37,7 +39,7 @@ const app = defineApp(() => new Response("handler"), { pages: [notes, page({ pat
 
 const get = async (path: string, init?: RequestInit, env: object = {}) => {
   const response = await app.fetch(new Request(`https://app.test${path}`, init), env, ctx);
-  return { status: response.status, type: response.headers.get("content-type"), location: response.headers.get("location"), body: await response.text() };
+  return { status: response.status, type: response.headers.get("content-type"), location: response.headers.get("location"), body: unnonced(await response.text()) };
 };
 
 describe("Pages: declaring", () => {
@@ -214,6 +216,22 @@ describe("Pages: serving", () => {
     expect(asked).toEqual(["9"]);
   });
 
+  it("P50: the platform's own error and 404 pages refuse framing and run only their own script; a page's HTML is the app's", async () => {
+    for (const path of ["/notes/1/unknown", "/notes/1/gone", "/elsewhere"]) {
+      const response = await app.fetch(new Request(`https://app.test${path}`), {}, ctx);
+      const policy = response.headers.get("content-security-policy") ?? "";
+      expect(policy, path).toContain("frame-ancestors 'none'");
+      expect(response.headers.get("x-frame-options"), path).toBe("DENY");
+      expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
+      const body = await response.text();
+      for (const nonce of body.matchAll(/<script nonce="([^"]+)"/g)) expect(policy).toContain(`script-src 'nonce-${nonce[1]}'`);
+      expect(body.match(/<script/g)?.length ?? 0, path).toBe(body.match(/<script nonce=/g)?.length ?? 0);
+    }
+    const own = await app.fetch(new Request("https://app.test/notes/1"), {}, ctx);
+    expect(own.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(own.headers.get("content-security-policy")).toBeNull();
+  });
+
   it("P17: pages are not served cached", async () => {
     const response = await app.fetch(new Request("https://app.test/notes"), {}, ctx);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -260,7 +278,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
     const headers: Record<string, string> = { "content-type": "application/json", origin: "https://app.test", ...init.headers };
     if (init.cookie) headers.cookie = init.cookie;
     const response = await wired.fetch(new Request(`https://app.test${path}`, { method: init.method ?? "GET", headers, ...(init.body !== undefined && { body: JSON.stringify(init.body) }) }), env, ctx);
-    return { status: response.status, location: response.headers.get("location"), text: await response.text(), cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), setCookie: response.headers.getSetCookie() };
+    return { status: response.status, location: response.headers.get("location"), text: unnonced(await response.text()), cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), setCookie: response.headers.getSetCookie() };
   };
   const level = async (id: string, init: { cookie?: string; headers?: Record<string, string> } = {}) => {
     const answer = await send(`/api/public/check?id=${encodeURIComponent(id)}`, init);
