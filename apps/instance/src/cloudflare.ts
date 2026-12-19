@@ -283,8 +283,9 @@ export class Cloudflare {
     return this.call<unknown>(PERMISSIONS.scripts, "DELETE", `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/secrets/${encodeURIComponent(name)}`);
   }
 
+  // Preview URLs, each version's own workers.dev address, are set apart from the Worker's own.
   setWorkersDev(account: string, script: string, enabled: boolean) {
-    return this.call<unknown>(PERMISSIONS.scripts, "POST", `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/subdomain`, { enabled });
+    return this.call<unknown>(PERMISSIONS.scripts, "POST", `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/subdomain`, { enabled, previews_enabled: enabled });
   }
 
   assetsSession(account: string, script: string, manifest: Record<string, { hash: string; size: number }>) {
