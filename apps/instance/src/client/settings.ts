@@ -31,6 +31,14 @@ export const InstanceSettings = z.object({
         .meta({ title: "Platform admins", description: "People who add and manage apps. They sign in with an emailed code and never see these settings." }),
     })
     .meta({ title: "Platform admins", icon: "users", description: "Who manages apps.", save: "button" }),
+  addresses: z
+    .object({
+      domains: z
+        .array(z.string())
+        .default([])
+        .meta({ title: "Domains apps may use", description: "One per line: a domain of the account's, or a subdomain such as apps.example.com. A new app address must be one of these or under one; apps already elsewhere stay. None listed lets apps use any of the account's domains." }),
+    })
+    .meta({ title: "App addresses", icon: "globe", description: "Where apps may be.", save: "button" }),
   agents: z.object({}).meta({ title: "Agents", icon: "terminal", description: "Programs, such as coding agents, that work the instance for the admin who approved them." }),
 });
 

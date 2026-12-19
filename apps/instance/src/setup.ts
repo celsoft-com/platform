@@ -26,6 +26,8 @@ export interface InstanceRecord {
   agents?: Agent[];
   agentRequests?: AgentRequest[];
   sender?: Sender;
+  // The domains apps may have addresses under, as the super admin lists them; none means any of the account's.
+  appDomains?: string[];
 }
 
 // Where the platform's releases come from.

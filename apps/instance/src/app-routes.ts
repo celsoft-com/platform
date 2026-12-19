@@ -60,7 +60,7 @@ export async function attempt(step: (done: string[]) => Promise<unknown>): Promi
     const extra = await step(done);
     return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
-    if (error instanceof SetupError) return json({ done, error: error.message, ...(error instanceof TakeOver ? { takeOver: error.worker } : {}) }, 400);
+    if (error instanceof SetupError) return json({ done, error: error.message, ...(error instanceof TakeOver ? { takeOver: error.worker, ...(error.confirm ? { confirm: error.confirm } : {}) } : {}) }, 400);
     console.error(error);
     return json({ done, error: `Something went wrong that the instance did not expect: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` }, 400);
   }
@@ -165,6 +165,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
       });
     case "settings": {
+      if (body.takeOver !== undefined && who.role !== "super") return json({ done: [], error: "Only the super admin takes an address over from a Worker outside the instance." }, 403);
       const refused = agentAdmins(who, ctx, app.name, body.admins, app.admins);
       if (refused) return refused;
       return attempt(async (done) => {
@@ -186,9 +187,14 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           const others = await servedBy(ctx, record, address, app.name);
           if (others.length > 1) throw new SetupError(`${address} is served now by the Workers ${others.join(", ")}, outside this instance; remove it from them first.`);
           const [other] = others;
-          if (other && body.takeOver !== other) {
-            throw new TakeOver(other, `${address} is served now by the Worker ${other}, outside this instance. Moving ${app.name} there takes the address over: ${other} stops serving it once ${app.name} is deployed, and nothing else of ${other} changes.`);
+          if (other && who.role !== "super") throw new SetupError(`${address} is served now by the Worker ${other}, outside this instance; only the super admin can take it over.`);
+          const why = `${address} is served now by the Worker ${other}, outside this instance. Moving ${app.name} there takes the address over: ${other} stops serving it once ${app.name} is deployed, and nothing else of ${other} changes.`;
+          // An agent never takes an address over: the super admin saves it on the app's page, signed in, and confirms there.
+          if (other && who.agent) {
+            const confirm = `https://${ctx.self.host}${ADMIN_PATH}/apps/${encodeURIComponent(app.name)}?${new URLSearchParams({ address })}`;
+            throw new TakeOver(other, `${why} Nothing changed: the super admin, signed in, saves the address at ${confirm} and confirms taking it over there.`, confirm);
           }
+          if (other && body.takeOver !== other) throw new TakeOver(other, why);
           Object.assign(patch, { address, zone: { id: zone.id, name: zone.name }, moved: [...(app.moved ?? []).filter((m) => m.address !== address), { address: app.address, zone: app.zone }], ...(other ? { takeOver: other } : {}) });
         }
         await ctx.apps.patch(app.name, patch);
@@ -289,12 +295,14 @@ function summary(app: App, sources: Source[]) {
   };
 }
 
-// An address an app may have: a hostname in one of the account's domains, overlapping no other app's.
-// Asks the admin to confirm taking an address from a Worker outside the instance.
+// An address an app may have: a hostname in one of the account's domains, and in one the super admin
+// lets apps use when they list any, overlapping no other app's. Asks the super admin to confirm taking an
+// address from a Worker outside the instance; an agent is answered the page's link to confirm it at.
 class TakeOver extends SetupError {
   constructor(
     readonly worker: string,
     message: string,
+    readonly confirm?: string,
   ) {
     super(message);
   }
@@ -324,7 +332,23 @@ async function checkNewAddress(ctx: AppContext, record: InstanceRecord, address:
   if (address === ctx.self.host) throw new SetupError("That is this instance's own address.");
   const zone = zoneFor(address, await stored(ctx).zones(record.account));
   if (!zone) throw new SetupError(`${address} is not in any of this account's domains; add its domain to Cloudflare first, or choose an address under one of them.`);
+  if (!allowed(address, record.appDomains)) throw new SetupError(`${address} is not under a domain apps may use: ${record.appDomains!.join(", ")}. The super admin lists them in Settings, App addresses.`);
   return zone;
+}
+
+// The domains apps may use, as the super admin lists them; none listed means every one of the account's.
+const allowed = (address: string, list: string[] | undefined) => !list?.length || list.some((d) => address === d || address.endsWith(`.${d}`));
+
+// Settings, App addresses: each a domain of the account's or a subdomain of one. Apps already elsewhere
+// stay where they are; only a new address is checked.
+export async function appDomains(ctx: AppContext, value: unknown, done: string[]): Promise<void> {
+  const record = await claimed(ctx);
+  const list = [...new Set((Array.isArray(value) ? value.map(String) : []).map((d) => d.trim().toLowerCase().replace(/^\*?\./, "")).filter(Boolean))];
+  const zones = await stored(ctx).zones(record.account);
+  const bad = list.filter((d) => !HOSTNAME.test(d) || !zoneFor(d, zones));
+  if (bad.length) throw new SetupError(`Not in any of this account's domains: ${bad.join(", ")}.`);
+  await ctx.store.change({ kind: "set", fields: { appDomains: list.length ? list : undefined } });
+  done.push(list.length ? `New app addresses must be under ${list.join(", ")}.` : "Apps may use any of the account's domains.");
 }
 
 // The Source an app is added from: one adopted and cloned, never the instance's own.
@@ -346,12 +370,12 @@ async function inspect(ctx: AppContext, record: InstanceRecord, name: string, di
   if (text === undefined) throw new SetupError(`${full} has no ${path} on ${source.repo.defaultBranch}, so it is not a platform app${dir ? "" : "; if the app is in a folder, name the folder"}.`);
   const suggested = (dir ? dir.split("/").at(-1)! : (source.upstream?.name ?? source.repo.name)).toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   const config = readConfig(text, suggested, "app.invalid");
-  const zones = (await stored(ctx).zones(record.account)).map((z) => z.name).sort();
+  const zones = (await stored(ctx).zones(record.account)).map((z) => z.name);
   return {
     repo: { owner: source.repo.owner, name: source.repo.name, private: source.repo.private, defaultBranch: source.repo.defaultBranch },
     needs: needs(config.features),
     warnings: config.warnings,
-    zones,
+    zones: (record.appDomains?.length ? record.appDomains : zones).slice().sort(),
     name: suggested,
     ...(config.features.email ? { email: { sender: record.sender?.domain, domains: await heldDomains(ctx, record) } } : {}),
   };

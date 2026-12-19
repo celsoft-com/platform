@@ -598,6 +598,17 @@ describe("setup and settings", () => {
     expect(cf.policies[0]!.include).toEqual([{ email: { email: "ann@new.example" } }, { email: { email: "bob@example.com" } }]);
   });
 
+  test("the super admin lists the domains apps may use in Settings, App addresses; a platform admin cannot", async () => {
+    const save = (domains: string[], as = ann) => request("/admin/api/settings", { jwt: as, json: { category: "addresses", changes: { domains } } });
+    expect((await answer(save(["apps.acme.dev", "elsewhere.com"]))).error).toBe("Not in any of this account's domains: elsewhere.com.");
+    expect((await answer(save(["apps.acme.dev", "acme.app"]))).done).toEqual(["New app addresses must be under apps.acme.dev, acme.app."]);
+    expect((await state()).settings?.addresses).toEqual({ domains: ["apps.acme.dev", "acme.app"] });
+    await answer(admin("settings", { category: "admins", changes: { emails: ["bob@example.com"] } }));
+    const bob = await jwt(cf.keys!, { email: "bob@example.com" });
+    expect((await save([], bob)).status).toBe(403);
+    expect(store.record?.appDomains).toEqual(["apps.acme.dev", "acme.app"]);
+  });
+
   test("an Access app saved before its cookie was Lax and HttpOnly is corrected when the admins are saved", async () => {
     const app = cf.apps[0] as Record<string, unknown>;
     delete app.same_site_cookie_attribute;
@@ -663,6 +674,7 @@ describe("agents", () => {
       ["token", { token: WIDE }],
       ["settings", { category: "admins", changes: { emails: ["eve@example.com"] } }],
       ["settings", { category: "database", changes: { neonKey: "x" } }],
+      ["settings", { category: "addresses", changes: { domains: ["acme.dev"] } }],
       ["github/start", { owner: "" }],
       ["instance/repo", { repo: "acme/elsewhere" }],
       ["agents/approve", { id: idOf(await ask("another")) }],

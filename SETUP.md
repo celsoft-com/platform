@@ -75,8 +75,8 @@ adopts them.
 1. **Open Apps** and click **Add app**.
 2. **Pick its Source,** and its folder if the app is not at the root; click **Read Source**. The page
    shows what the app needs.
-3. **Fill in:** a name, an address under one of your domains such as `notes.example.com`, and the
-   app's admins. Leave the build commands empty to use the repo's own. An app that sends email also
+3. **Fill in:** a name, an address under one of your domains such as `notes.example.com` (or, once
+   you list some in Settings, App addresses, under one of those), and the app's admins. Leave the build commands empty to use the repo's own. An app that sends email also
    picks where it sends from: the default sender's domain, its own address, or a domain Resend
    already holds and has verified. On a Resend plan at its domain limit, a new app shares the
    default sender's domain.

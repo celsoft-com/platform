@@ -104,8 +104,10 @@ answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claim
 
 ### Roles
 
-1. **Super admin:** claimed the instance; adopts Sources, updates the instance, retires old sites,
-   holds its keys, names platform admins at `https://<instance>/admin/settings/admins`.
+1. **Super admin:** claimed the instance; adopts Sources, updates the instance, takes addresses over
+   and retires old sites, holds its keys, names platform admins at
+   `https://<instance>/admin/settings/admins`, and may list the domains apps may use at
+   `https://<instance>/admin/settings/addresses` (none listed: any of the account's).
 2. **Platform admin:** adds, changes and removes apps, names each app's admins, updates Sources.
 3. **App admin:** sees only the apps naming them: deploys, build commands, secrets.
 
@@ -239,11 +241,12 @@ instance (the **old Worker**).
    sign in as before. The tokens are revoked when the command ends and expire on their own within
    `--minutes` (30, at most 60). The migrate command is the app's own: read its repo's docs. Run its
    dry run first, then the real one, and have the person check the site at its temporary address.
-3. **Move it,** after the person agrees: `api POST apps/<name>/settings '{"address":"notes.example.com"}'`
-   is refused with `takeOver`, the old Worker's name, and what taking over does. Repeat it as
-   `'{"address":"notes.example.com","takeOver":"<old worker>"}'`; as a connector, give the person
-   the answer's `confirm` link instead, where they save the address and confirm. The next deploy takes the address from the old Worker right before
-   serving it; nothing else of the old Worker changes, and email does not change.
+3. **Move it** (super admin): `api POST apps/<name>/settings '{"address":"notes.example.com"}'` is
+   refused with `takeOver`, the old Worker's name, `confirm`, the app's page with the address filled
+   in, and what taking over does; nothing changes, and no agent ever takes an address over. Give the
+   person the `confirm` link: signed in as the super admin, they save the address there and confirm.
+   The next deploy takes the address from the old Worker right before serving it; nothing else of the
+   old Worker changes, and email does not change.
 4. **Reconnect MCP:** every connector signed in to the old site stops working (section 5).
 5. **Retire the old site later** (super admin): the old Worker serves nothing but keeps its data.
    `api POST retire '{"worker":"<old worker>"}'` lists what it would delete and keep, and why. Once
@@ -302,8 +305,9 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
 ### Changing an app
 
 `api POST apps/<name>/settings` with any of `address` (section 4 for an address another Worker
-serves), `sendFrom` and `build`. A new address or sending domain queues a deploy. Its admins are the
-person's to change on the app's page, `https://<instance>/admin/apps/<name>`. Settings,
+serves; a new one must be under a domain the super admin lists, when they list any), `sendFrom` and
+`build`. A new address or sending domain queues a deploy. Its admins are the person's to change on
+the app's page, `https://<instance>/admin/apps/<name>`. Settings,
 Email at `https://<instance>/admin/settings/email` chooses the default sender.
 
 ### Previews
@@ -363,7 +367,7 @@ The instance's own pages, for claude.ai and for anything only a person does:
 | Apps, and Add app | `https://<instance>/admin` |
 | One app: runs, settings, secrets, remove | `https://<instance>/admin/apps/<name>` |
 | Sources: adopt, update, remove | `https://<instance>/admin/sources` |
-| Settings: cloudflare, github, database, email, admins, agents | `https://<instance>/admin/settings/<category>` |
+| Settings: cloudflare, github, database, email, admins, addresses, agents | `https://<instance>/admin/settings/<category>` |
 
 ## API
 
@@ -377,7 +381,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
 | `GET apps/<name>` | One app and its runs |
 | `POST apps/<name>/deploy` | Deploy it again |
-| `POST apps/<name>/settings` `{address, takeOver, sendFrom, build}` | Change it |
+| `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
 | `GET sources` | Sources, with updates waiting |
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |

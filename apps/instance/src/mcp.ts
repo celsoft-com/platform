@@ -104,7 +104,7 @@ export const TOOLS: Record<string, Tool> = {
     page: (a) => appPage(a.name),
   },
   app_settings: {
-    description: "Change an app's address, sendFrom or build commands. An address another Worker serves is refused with takeOver, that Worker's name, and confirm, the app's page with the address filled in: the person saves it there and confirms taking it over, never you. A new address or sending domain queues a deploy. Its admins are changed by a platform admin on its page, never by a tool.",
+    description: "Change an app's address, sendFrom or build commands. An address a Worker outside the instance serves is refused with takeOver, that Worker's name, and confirm, the app's page with the address filled in: the super admin, signed in, saves it there and confirms taking it over, never you; nothing changes until they do. A new address or sending domain queues a deploy. Its admins are changed by a platform admin on its page, never by a tool.",
     input: z.object({ name, address: z.string().optional(), sendFrom: z.string().optional(), build: build.optional() }),
     roles: ALL,
     route: (a) => ["POST", `apps/${seg(a.name)}/settings`, without(a, "name")],

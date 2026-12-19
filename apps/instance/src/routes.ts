@@ -1,7 +1,7 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
+import { appDomains, appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
@@ -229,6 +229,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         database: { neonKey: "" },
         email: { resendKey: "", sender: record.sender?.app ?? "" },
         admins: { emails: record.admins ?? [] },
+        addresses: { domains: record.appDomains ?? [] },
         agents: {},
       },
       senders: await senders(ctx),
@@ -275,6 +276,8 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
           return attempt((done) => complete.resend(ctx, text(changes.resendKey), done));
         case "admins":
           return attempt((done) => complete.admins(ctx, (Array.isArray(changes.emails) ? changes.emails : []).map(String).join("\n"), done));
+        case "addresses":
+          return attempt((done) => appDomains(ctx, changes.domains, done));
       }
       return json({ done: [], error: "That setting cannot be changed here." } satisfies StepResult, 400);
     }

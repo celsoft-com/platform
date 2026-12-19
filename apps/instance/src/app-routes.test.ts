@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
+import { appDomains, appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import type { GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
@@ -253,16 +253,44 @@ describe("updating and moving", () => {
     expect(apps.queued).toEqual([expect.objectContaining({ kind: "deploy", target: { kind: "prod" } })]);
   });
 
-  test("moving to an address a Worker outside the instance serves asks first, then records the takeover; adding there is refused", async () => {
+  test("moving to an address a Worker outside the instance serves asks the super admin first, then records the takeover; adding there is refused", async () => {
     domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
     expect((await call(PLATFORM, "add", { source: "pages-deployed", name: "sean", address: "sean.acme.dev" })).body.error).toContain("served now by the Worker pages-sean");
     await apps.put(app("pages"));
-    const asked = await call(PLATFORM, "pages/settings", { address: "sean.acme.dev" });
+    const asked = await call(SUPER, "pages/settings", { address: "sean.acme.dev" });
     expect(asked.body).toMatchObject({ takeOver: "pages-sean", error: expect.stringContaining("takes the address over") });
     expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
     expect(apps.queued).toEqual([]);
-    expect((await call(PLATFORM, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).body.error).toBeUndefined();
+    expect((await call(SUPER, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).body.error).toBeUndefined();
     expect(apps.apps.get("pages")).toMatchObject({ address: "sean.acme.dev", takeOver: "pages-sean" });
+  });
+
+  test("a platform admin never takes an address over, nor any platform admin's agent", async () => {
+    domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
+    await apps.put(app("pages"));
+    const refused = await call(PLATFORM, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" });
+    expect(refused.status).toBe(403);
+    expect(refused.body.error).toContain("Only the super admin");
+    expect((await call({ ...PLATFORM, agent: "claude" }, "pages/settings", { address: "sean.acme.dev", takeOver: "pages-sean" })).status).toBe(403);
+    const asked = await call(PLATFORM, "pages/settings", { address: "sean.acme.dev" });
+    expect(asked.body.error).toContain("only the super admin can take it over");
+    expect(asked.body.takeOver).toBeUndefined();
+    expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
+    expect(apps.queued).toEqual([]);
+  });
+
+  test("the super admin's agent is answered a link to confirm the takeover on the app's page, and nothing changes", async () => {
+    domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
+    await apps.put(app("pages"));
+    const link = "https://platform.acme.workers.dev/admin/apps/pages?address=sean.acme.dev";
+    for (const body of [{ address: "sean.acme.dev", build: { test: "true" } }, { address: "sean.acme.dev", takeOver: "pages-sean" }]) {
+      const asked = await call({ ...SUPER, agent: "claude" }, "pages/settings", body);
+      expect(asked.status).toBe(400);
+      expect(asked.body).toMatchObject({ takeOver: "pages-sean", confirm: link, error: expect.stringContaining(`Nothing changed: the super admin, signed in, saves the address at ${link} and confirms taking it over there.`) });
+    }
+    expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev", build: {} });
+    expect(apps.apps.get("pages")!.takeOver).toBeUndefined();
+    expect(apps.queued).toEqual([]);
   });
 
   test("Deploy is refused while the app's Source is not cloned yet", async () => {
@@ -285,10 +313,39 @@ describe("updating and moving", () => {
     await apps.put(app("pages"));
     await apps.put(app("blog", { address: "blog.acme.dev", moved: [{ address: "old.acme.dev", zone: { id: "z1", name: "acme.dev" } }] }));
     domains.push({ hostname: "admin.acme.dev", service: "platform" }, { hostname: "x.acme.dev", service: "blog--pr-3" });
-    expect((await call(PLATFORM, "pages/settings", { address: "admin.acme.dev", takeOver: "platform" })).body.error).toContain("this instance itself");
-    expect((await call(PLATFORM, "pages/settings", { address: "x.acme.dev", takeOver: "blog--pr-3" })).body.error).toContain("the app blog");
+    expect((await call(SUPER, "pages/settings", { address: "admin.acme.dev", takeOver: "platform" })).body.error).toContain("this instance itself");
+    expect((await call(SUPER, "pages/settings", { address: "x.acme.dev", takeOver: "blog--pr-3" })).body.error).toContain("the app blog");
     expect((await call(PLATFORM, "pages/settings", { address: "old.acme.dev" })).body.error).toContain("which blog is moving away from");
     expect(apps.apps.get("pages")).toMatchObject({ address: "pages.acme.dev" });
+  });
+});
+
+describe("the domains apps may use", () => {
+  const add = { source: "pages-deployed", name: "pages", address: "pages.acme.dev" };
+
+  test("a new address off the super admin's list is refused, for adding and moving alike", async () => {
+    const done: string[] = [];
+    await appDomains(ctx(), [" Apps.acme.dev ", "*.tools.acme.dev"], done);
+    expect(record.appDomains).toEqual(["apps.acme.dev", "tools.acme.dev"]);
+    expect(done).toEqual(["New app addresses must be under apps.acme.dev, tools.acme.dev."]);
+    expect((await call(PLATFORM, "inspect", { source: "pages-deployed" })).body.zones).toEqual(["apps.acme.dev", "tools.acme.dev"]);
+    expect((await call(SUPER, "add", add)).body.error).toContain("pages.acme.dev is not under a domain apps may use: apps.acme.dev, tools.acme.dev");
+    expect(apps.apps.size).toBe(0);
+    expect((await call(PLATFORM, "add", { ...add, address: "pages.apps.acme.dev" })).body.error).toBeUndefined();
+    expect((await call(PLATFORM, "pages/settings", { address: "login.acme.dev" })).body.error).toContain("not under a domain apps may use");
+    expect((await call(PLATFORM, "pages/settings", { address: "tools.acme.dev" })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")).toMatchObject({ address: "tools.acme.dev" });
+  });
+
+  test("lists only the account's domains, and an empty list lets apps use any of them", async () => {
+    await expect(appDomains(ctx(), ["apps.acme.dev", "elsewhere.com", "not a domain"], [])).rejects.toThrow("Not in any of this account's domains: elsewhere.com, not a domain.");
+    expect(record.appDomains).toBeUndefined();
+    await appDomains(ctx(), ["apps.acme.dev"], []);
+    const done: string[] = [];
+    await appDomains(ctx(), [], done);
+    expect(record.appDomains).toBeUndefined();
+    expect(done).toEqual(["Apps may use any of the account's domains."]);
+    expect((await call(PLATFORM, "add", add)).body.error).toBeUndefined();
   });
 });
 
