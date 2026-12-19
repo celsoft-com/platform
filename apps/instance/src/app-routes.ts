@@ -275,6 +275,13 @@ async function ownerRoute(ctx: AppContext, record: InstanceRecord, app: App, who
   return { run: run.id };
 }
 
+// The app's folder in its repo, never a path that climbs out of it.
+export function folder(value: unknown): string {
+  const dir = text(value).replace(/^\/+|\/+$/g, "");
+  if (dir && dir.split("/").some((part) => part === "" || part === "." || part === ".." || part.includes("\\"))) throw new SetupError("Name the app's folder as a path inside its repo, such as apps/web, without . or .. parts.");
+  return dir;
+}
+
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
@@ -297,7 +304,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
   if (route === "inspect" && post) {
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
-    return attempt(async () => inspect(ctx, record, text(body.source), text(body.dir)));
+    return attempt(async () => inspect(ctx, record, text(body.source), folder(body.dir)));
   }
 
   if (route === "add" && post) {
@@ -636,7 +643,7 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const address = text(body.address).toLowerCase();
   const admins = emails(body.admins);
   const owner = ownerAddress(text(body.owner) || who.email);
-  const dir = text(body.dir).replace(/^\/+|\/+$/g, "");
+  const dir = folder(body.dir);
   const source = await addable(ctx, text(body.source));
 
   if (await ctx.apps.get(name)) throw new SetupError(`There is already an app named ${name}.`);

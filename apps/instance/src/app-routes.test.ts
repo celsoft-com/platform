@@ -187,6 +187,14 @@ describe("adding an app", () => {
     expect(apps.apps.get("pages")?.owner).toBe("kim@example.com");
   });
 
+  test("refuses a folder that climbs out of the repo", async () => {
+    for (const dir of ["..", "../other", "apps/../../x", "apps/./web", "apps//web", "apps\\..\\x"]) {
+      expect((await call(PLATFORM, "add", { ...add, dir })).body.error).toBe("Name the app's folder as a path inside its repo, such as apps/web, without . or .. parts.");
+      expect((await call(PLATFORM, "inspect", { source: "pages-deployed", dir })).body.error).toBe("Name the app's folder as a path inside its repo, such as apps/web, without . or .. parts.");
+    }
+    expect(apps.apps.get("pages")).toBeUndefined();
+  });
+
   test("refuses with no such Source, or one not cloned yet", async () => {
     expect((await call(PLATFORM, "add", { ...add, source: "" })).body.error).toContain("Pick the Source");
     expect((await call(PLATFORM, "add", { ...add, source: "shop-deployed" })).body.error).toContain("There is no Source named shop-deployed");
