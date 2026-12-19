@@ -63,7 +63,7 @@ Every `https://<instance>` below is the instance's address, such as
 | Cloudflare Zero Trust Free | free, up to 50 people | Signs admins in to the instance (Access). Reserving switches it on. |
 | GitHub Free | free | An account or org holding `platform-deployed`, the instance's clone of the repo, and one private Source per app upstream, such as `pages-deployed`. |
 | Neon Free, optional | free to start | Gives apps their databases. |
-| Resend Free, optional | free to start | Sends apps' email. Resend Free covers one sending domain, which is enough for every app: they all send from the first app's address, each under its own name. An app that sends from its own address needs a Resend plan with room for another domain; one that sends from a domain Resend already holds and has verified, under one of your domains, needs none. |
+| Resend Free, optional | free to start | Sends apps' email, through the instance, which alone holds the key and sets each app's from-address. Resend Free covers one sending domain, which is enough for every app: they all send from the first app's address, each under its own name. An app that sends from its own address needs a Resend plan with room for another domain; one that sends from a domain Resend already holds and has verified, under one of your domains, needs none. |
 
 ### Steps
 
@@ -289,7 +289,10 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
 3. **No build machine:** `api GET state` answers `machine` with the cause and fix.
 4. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
    it and the fix.
-5. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
+5. **Framework too old to send email:** an app that sends email needs `@celsoft/platform` 0.61.0 or
+   later, which sends through the instance; `error` names the version to install, and its live
+   Worker keeps sending until it deploys on it.
+6. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
    makes a new one with **Create token** and pastes it there.
 
 ### Updates

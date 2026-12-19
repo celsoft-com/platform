@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
-import { deploy, cleanup, namespaceId, pendingMigrations, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run, type Wrangler } from "./deploy.ts";
+import { deploy, cleanup, namespaceId, older, pendingMigrations, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run, type Wrangler } from "./deploy.ts";
 import { finishAll } from "./emptying.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { Neon } from "./neon.ts";
@@ -87,6 +87,11 @@ class World {
       if (path === "/client/v4/accounts/acct/workers/durable_objects/namespaces") return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
       if (path === "/client/v4/accounts/acct/containers/applications") return ok(this.containerApps);
       if (path === "/client/v4/accounts/acct/workers/scripts" && method === "GET") return ok([...this.scripts].map(([id, s]) => ({ id, migration_tag: s.migration_tag })));
+      if ((m = /\/workers\/scripts\/([^/]+)\/secrets\/([^/]+)$/.exec(path)) && method === "DELETE") {
+        const script = this.scripts.get(decodeURIComponent(m[1]!));
+        if (script) script.secrets = script.secrets.filter((s) => s !== decodeURIComponent(m![2]!));
+        return ok({});
+      }
       if ((m = /\/workers\/scripts\/([^/]+)\/secrets$/.exec(path))) return ok(this.scripts.get(decodeURIComponent(m[1]!))?.secrets.map((name) => ({ name })) ?? []);
       if ((m = /\/workers\/scripts\/([^/]+)\/assets-upload-session$/.exec(path))) return ok({ jwt: "session-jwt", buckets: [["h1"]] });
       if ((m = /\/workers\/scripts\/([^/]+)\/subdomain$/.exec(path))) return ok({});
@@ -231,6 +236,7 @@ class FakeBuilder implements Builder {
   // Whether Cloudflare, not the machine, answers when it is shut down.
   gone = false;
   upToDate = true;
+  framework = "0.61.0";
   wrangler: Wrangler = WRANGLER;
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
 
@@ -247,7 +253,7 @@ class FakeBuilder implements Builder {
       return Response.json({ error: "the machine is shutting down: `npm ci` was stopped by SIGTERM", stopped: true, log: ["$ npm ci", "npm error signal SIGTERM"] }, { status: 503 });
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
-    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
+    if (path === "/build") return Response.json({ framework: this.framework, manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});
@@ -278,6 +284,7 @@ const APP: Placed = {
 
 const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   account: "acct",
+  script: "platform",
   host: "platform.acme.workers.dev",
   cf: new Cloudflare("wide", world.fetch, true),
   neon: new Neon("neon", world.fetch),
@@ -341,7 +348,10 @@ describe("deploying to prod", () => {
     // A Durable Object binding into another Worker, such as the instance's own state, is never taken.
     expect(binding("durable_object_namespace")).toEqual([{ type: "durable_object_namespace", name: "LIVE", class_name: "LiveRoom" }]);
     expect(binding("ratelimit").map((b: { namespace_id: string }) => b.namespace_id)).toEqual([await namespaceId("pages"), await namespaceId("pages:api")]);
-    expect(binding("secret_text").map((b: { name: string }) => b.name).sort()).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+    // No app holds a Resend key: it sends through the instance's Mailer, which fixes its from-address.
+    expect(binding("secret_text").map((b: { name: string }) => b.name)).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(binding("service")).toEqual([{ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "noreply@pages.acme.dev" } }]);
+    expect(world.keys).toEqual([]);
     const vars = Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
     expect(vars).toMatchObject({ APP_NAME: "pages", APP_URL: "https://pages.acme.dev", EMAIL_MODE: "send", EMAIL_FROM: "noreply@pages.acme.dev", DEPLOY_COMMIT: COMMIT, DEPLOY_TARGET: "production" });
     expect(vars["bad name"]).toBeUndefined();
@@ -534,7 +544,7 @@ describe("steps across alarms", () => {
     const { progress, steps } = await alarms(APP, r);
     expect(steps).toEqual([0, 1, 2, 3, 4, 5]);
     expect(progress.patch).toMatchObject({ resources: { neonProject: "proj-1" }, deployed: { commit: COMMIT } });
-    expect(binding("secret_text").map((b: { name: string }) => b.name).sort()).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+    expect(binding("secret_text").map((b: { name: string }) => b.name)).toEqual(["BETTER_AUTH_SECRET"]);
     expect(binding("hyperdrive")).toEqual([{ type: "hyperdrive", name: "DB", id: "h-pages" }]);
     expect(builder.received["/migrate"]).toEqual({ uri: DB_URI, forgetKeys: true });
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
@@ -767,13 +777,20 @@ describe("moving an app", () => {
     expect(world.domains.map((d) => d.hostname)).toEqual(["pages.acme.dev"]);
     expect(world.records.map((r) => r.name)).not.toContain("resend._domainkey.old.acme.dev");
     expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
-    expect(world.keys.map((k) => k.name)).toEqual(["platform pages.acme.dev from pages.acme.dev"]);
+    expect(world.keys).toEqual([]);
     expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
     expect(patch.sending).toBe("pages.acme.dev");
-    // The new sending domain needs its own key, though the Worker had one.
-    expect(binding("secret_text").map((b: { name: string }) => b.name)).toEqual(["EMAIL_API_KEY"]);
+    expect(binding("service")).toEqual([{ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "noreply@pages.acme.dev" } }]);
     expect("moved" in patch && patch.moved === undefined).toBe(true);
   });
+});
+
+test("older compares framework versions, a prerelease before its release", () => {
+  expect(older("0.60.9", "0.61.0")).toBe(true);
+  expect(older("0.61.0-rc.1", "0.61.0")).toBe(true);
+  expect(older("0.61.0", "0.61.0")).toBe(false);
+  expect(older("0.61.2", "0.61.0")).toBe(false);
+  expect(older("1.0.0", "0.61.0")).toBe(false);
 });
 
 describe("sending email", () => {
@@ -792,6 +809,40 @@ describe("sending email", () => {
     expect(world.upload).toBeUndefined();
   };
 
+  test("a Worker an earlier instance gave a key loses its secret and its Resend key once it sends through the Mailer", async () => {
+    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    world.keys.push({ id: "kp", name: "platform pages.acme.dev from pages.acme.dev" }, { id: "kb", name: "platform blog.acme.dev from pages.acme.dev" });
+    const r = run();
+    await deploy(env(), APP, r, async () => {});
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    // Only this Worker's own key goes; another app's stays until that app deploys.
+    expect(world.keys.map((k) => k.name)).toEqual(["platform blog.acme.dev from pages.acme.dev"]);
+    expect(r.done.join("\n")).toContain("Deleted the Worker's own Resend key; it sends email through the instance now.");
+  });
+
+  test("a preview that captures everything gets no Mailer binding", async () => {
+    await deploy(env(), APP, run({ target: { kind: "preview", pr: 4 }, ref: "feature", commit: PR_COMMIT }), async () => {});
+    expect(binding("service")).toEqual([]);
+    expect(vars()).toMatchObject({ EMAIL_MODE: "capture" });
+  });
+
+  test("an app on a framework older than the Mailer is stopped before its Worker changes, naming the version to take", async () => {
+    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
+    world.keys.push({ id: "kp", name: "platform pages.acme.dev from pages.acme.dev" });
+    builder.framework = "0.60.0";
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("Upgrade the app to @celsoft/platform 0.61.0 or later (`npm install @celsoft/platform@^0.61.0`)");
+    expect(world.upload).toBeUndefined();
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+    expect(world.keys.map((k) => k.name)).toEqual(["platform pages.acme.dev from pages.acme.dev"]);
+  });
+
+  test("an app without email deploys on any framework", async () => {
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), email: false, auth: false, mcp: false, access: false });
+    builder.framework = "0.50.0";
+    await deploy(env(), APP, run(), async () => {});
+    expect(binding("service")).toEqual([]);
+  });
+
   test("the first app to deploy with email becomes the default sender, its address the sending domain", async () => {
     const { patch } = await deploy(env(), APP, run(), async () => {});
     expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
@@ -806,7 +857,7 @@ describe("sending email", () => {
     expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
     expect(world.records.map((rec) => rec.name).filter((n) => n.includes("blog"))).toEqual([]);
     expect(vars()).toMatchObject({ EMAIL_MODE: "send", EMAIL_FROM: "blog <noreply@pages.acme.dev>" });
-    expect(world.keys.map((k) => k.name)).toContain("platform blog.acme.dev from pages.acme.dev");
+expect(binding("service")).toEqual([{ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "blog <noreply@pages.acme.dev>" } }]);
     expect(patch.sending).toBe("pages.acme.dev");
     expect(sender).toEqual({ app: "pages", domain: "pages.acme.dev" });
     expect(r.done.join("\n")).toContain("Email sends from noreply@pages.acme.dev as blog, through pages's sending domain.");
@@ -817,7 +868,7 @@ describe("sending email", () => {
     world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: ["*@acme.dev"] } });
     await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT }), async () => {});
     expect(vars()).toMatchObject({ EMAIL_MODE: "capture", EMAIL_FROM: "blog <noreply@pages.acme.dev>", EMAIL_SEND_TO: "*@acme.dev" });
-    expect(world.keys.map((k) => k.name)).toContain("platform pr-2.blog.acme.dev from pages.acme.dev");
+expect(binding("service")).toEqual([{ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "blog <noreply@pages.acme.dev>", sendTo: ["*@acme.dev"] } }]);
   });
 
   test("an app already sending from a domain at its address becomes the default sender over a newer one", async () => {
@@ -924,7 +975,7 @@ describe("sending email", () => {
     expect(world.mailDomains.map((d) => d.name)).toEqual(["sean.acme.dev"]);
     expect(world.records.map((rec) => rec.name).filter((n) => n.includes("sean"))).toEqual([]);
     expect(vars()).toMatchObject({ EMAIL_MODE: "send", EMAIL_FROM: "noreply@sean.acme.dev" });
-    expect(world.keys.map((k) => k.name)).toEqual(["platform new-sean.acme.dev from sean.acme.dev"]);
+expect(binding("service")).toEqual([{ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "noreply@sean.acme.dev" } }]);
     expect(patch.sending).toBe("sean.acme.dev");
     // It counts as the app's own domain: the first to send, it is the default sender, sharing sean.acme.dev.
     expect(sender).toEqual({ app: "sean", domain: "sean.acme.dev" });

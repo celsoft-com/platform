@@ -19,10 +19,10 @@ export const InstanceSettings = z.object({
     .meta({ title: "Database", icon: "database", description: "Where apps' databases live." }),
   email: z
     .object({
-      resendKey: secret("Resend API key", "A key with Full access; the instance adds sending domains and each app's sending key with it.", "Paste a Resend API key"),
+      resendKey: secret("Resend API key", "A key with Full access. Only the instance holds it: it adds sending domains, and every app sends through the instance, which sets the app's from-address, so no app can send as another.", "Paste a Resend API key"),
       sender: z.string().default("").meta({ title: "Default sender", description: "Every app sends email from this app's address, under its own name, unless it is set to send from its own." }),
     })
-    .meta({ title: "Email", icon: "mail", description: "How apps send email." }),
+    .meta({ title: "Email", icon: "mail", description: "How apps send email. Resend Free holds one sending domain, so apps share the default sender's, each under its own name; an app sends from its own address only on a Resend plan with room for another domain." }),
   admins: z
     .object({
       emails: z

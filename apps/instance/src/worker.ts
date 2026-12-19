@@ -2,13 +2,14 @@
 // built pages, and the request handler routes.ts defines.
 
 import { Container, getContainer } from "@cloudflare/containers";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import { Cloudflare } from "./cloudflare.ts";
 import { secureAccessApp, type Secrets } from "./complete.ts";
 import { runStep, type Run } from "./deploy.ts";
 import { finishAll, type Emptying } from "./emptying.ts";
+import { relay, type MailerProps, type RelayedMessage } from "./mailer.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { checkUpdates } from "./source-routes.ts";
@@ -237,6 +238,14 @@ function context(env: Env, host: string): AppContext {
       return { fetch: (request) => machine.fetch(request), destroy: () => machine.destroy() };
     },
   };
+}
+
+// Every app's Worker sends email through its EMAIL binding to this entrypoint, with the props the
+// instance gave it at deploy; mailer.ts says why.
+export class Mailer extends WorkerEntrypoint<Env, MailerProps> {
+  send(message: RelayedMessage): Promise<void> {
+    return relay(this.env.RESEND_API_KEY, this.ctx.props, message);
+  }
 }
 
 export default {

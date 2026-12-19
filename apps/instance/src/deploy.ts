@@ -9,6 +9,7 @@ import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
+import type { MailerProps } from "./mailer.ts";
 
 export interface Run {
   id: string;
@@ -69,8 +70,7 @@ export const UNGENERATED = "The app's schema has changes with no migration. Run 
 
 export const dnsComment = (app: string) => `managed by @celsoft/platform for ${app}`;
 const DNS_COMMENT = dnsComment("");
-// A sending key sends only from its own domain, so its name says which.
-const sendKeyName = (hostname: string, domain: string) => `platform ${hostname} from ${domain}`;
+// Sending keys earlier instances gave each Worker, named after its hostname, which deploys now delete.
 const keyFor = (name: string, hostname: string) => name === `platform ${hostname}` || name.startsWith(`platform ${hostname} from `);
 const ownedDomain = (name: string) => `maildomain:${name}`;
 
@@ -108,7 +108,8 @@ export interface Carry {
   features?: Features;
   config?: string;
   generated?: Record<string, string>;
-  email?: { vars: Record<string, string>; sending?: string | undefined };
+  // relay: what the Worker's EMAIL binding to the instance's Mailer carries, when it really emails.
+  email?: { vars: Record<string, string>; sending?: string | undefined; relay?: MailerProps | undefined };
   database?: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
   built?: Built;
 }
@@ -222,9 +223,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
 
   // Email first: a sending domain Resend has no room for stops the run before anything changes.
-  const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
-  Object.assign(generated, email.generated);
-  carry.email = { vars: email.vars, sending: "sending" in email ? email.sending : undefined };
+  if (f.email) carry.email = await prepareEmail(env, app, f, target, say);
   carry.generated = generated;
 
   if (f.database) {
@@ -248,6 +247,7 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
   const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, ...app.build }));
   await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
   if (!built.upToDate) throw new SetupError(UNGENERATED);
+  if (carry.features?.email && older(built.framework, RELAY_FRAMEWORK)) throw new SetupError(oldFramework(built.framework));
   carry.built = built;
 }
 
@@ -297,9 +297,11 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     assetsJwt,
     migrationTag: (await cf.script(account, n.worker))?.migration_tag,
     placement: carry.database?.placement,
+    email: carry.email?.relay && { script: mailerScript(env), props: carry.email.relay },
   });
   await cf.uploadScript(account, n.worker, form);
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
+  if (f.email) await forgetSendingKeys(env, n.worker, hostname, say);
   await builder.destroy().catch(() => undefined);
 }
 
@@ -431,6 +433,7 @@ export async function scriptForm(input: {
   assetsJwt?: string | undefined;
   migrationTag?: string | undefined;
   placement?: string | undefined;
+  email?: { script: string; props: MailerProps } | undefined;
 }): Promise<FormData> {
   const { wrangler: w, bundle } = input;
   const plain = Object.entries({ ...(w.vars ?? {}), ...input.vars }).filter(([name, value]) => VAR.test(name) && typeof value === "string");
@@ -440,6 +443,7 @@ export async function scriptForm(input: {
     { type: "version_metadata", name: "CF_VERSION_METADATA" },
     ...(input.hyperdrive ? [{ type: "hyperdrive", name: "DB", id: input.hyperdrive }] : []),
     ...(input.bucket ? [{ type: "r2_bucket", name: "FILES", bucket_name: input.bucket }] : []),
+    ...(input.email ? [{ type: "service", name: "EMAIL", service: input.email.script, entrypoint: "Mailer", props: input.email.props }] : []),
     ...objects.map((b) => ({ type: "durable_object_namespace", name: b.name, class_name: b.class_name })),
     ...(await Promise.all((w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:api`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
@@ -594,33 +598,63 @@ async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, sa
 
 // Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
 // a domain Resend holds it chose) when it is the default sender or set to send from its own; a preview emails only the addresses
-// platform.jsonc lists, from prod's domain, and captures the rest.
-async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Reporter): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
+// platform.jsonc lists, from prod's domain, and captures the rest. Either sends through the instance's
+// Mailer, which alone holds a Resend key and fixes the from-address, so no app can send as another.
+async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, say: Reporter): Promise<NonNullable<Carry["email"]>> {
   if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
   const resend = env.resend;
-  const generated: Record<string, string> = {};
+  mailerScript(env);
   if (target.kind === "prod") {
     const sender = (await env.sender.get()) ?? (await firstSender(env, app));
     const next = sender.app === app.name ? { app: app.name, domain: ownMail(app) } : sender;
     const own = next.domain === ownMail(app) || app.ownDomain === true || app.mailDomain !== undefined;
     const name = own ? ownMail(app) : next.domain;
-    const domain = !own ? await sharedDomain(env, app, next, say) : app.mailDomain ? await heldDomain(resend, app.mailDomain, say) : await ensureMailDomain(env, app, sender, say);
+    if (!own) await sharedDomain(env, app, next, say);
+    else if (app.mailDomain) await heldDomain(resend, app.mailDomain, say);
+    else await ensureMailDomain(env, app, sender, say);
     if (JSON.stringify(next) !== JSON.stringify(await env.sender.get())) await env.sender.set(next);
-    await sendingKey(resend, hostname, domain, workerSecrets, generated);
-    return { vars: { EMAIL_MODE: "send", EMAIL_FROM: fromAddress(app, name) }, generated, sending: name };
+    const from = fromAddress(app, name);
+    return { vars: { EMAIL_MODE: "send", EMAIL_FROM: from }, sending: name, relay: { from } };
   }
   const name = app.sending ?? ownMail(app);
-  const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: fromAddress(app, name) };
+  const from = fromAddress(app, name);
+  const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: from };
   const allowed = f.previews.sendEmailTo;
-  if (allowed.length) {
-    const domain = await resend.findDomain(name);
-    if (!domain) await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${name}.`);
-    else {
-      vars.EMAIL_SEND_TO = allowed.join(",");
-      await sendingKey(resend, hostname, domain, workerSecrets, generated);
-    }
+  if (!allowed.length) return { vars };
+  if (!(await resend.findDomain(name))) {
+    await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${name}.`);
+    return { vars };
   }
-  return { vars, generated };
+  vars.EMAIL_SEND_TO = allowed.join(",");
+  return { vars, relay: { from, sendTo: allowed } };
+}
+
+// The first framework that sends through the instance's Mailer instead of a key of the app's own.
+export const RELAY_FRAMEWORK = "0.61.0";
+
+export const oldFramework = (version: string) =>
+  `This app sends email, and @celsoft/platform ${version} sends it with a Resend key of the app's own, which this instance no longer gives, since any app could send with it as another. Upgrade the app to @celsoft/platform ${RELAY_FRAMEWORK} or later (\`npm install @celsoft/platform@^${RELAY_FRAMEWORK}\`), commit the lockfile, and deploy again; the live Worker was not changed and still sends as before.`;
+
+export function older(version: string, than: string): boolean {
+  const parts = (v: string) => v.split("-")[0]!.split(".").map(Number);
+  const [a, b] = [parts(version), parts(than)];
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  return version.includes("-");
+}
+
+// The instance's own Worker, which an app's EMAIL binding reaches.
+function mailerScript(env: DeployEnv): string {
+  if (!env.script) throw new SetupError("The app sends email through this instance, and the instance does not know its own Worker's name; open Settings, Cloudflare and save the token again, then deploy again.");
+  return env.script;
+}
+
+// A Worker that sends through the Mailer has no use for a key of its own: the secret an earlier
+// instance gave it goes, and so does the Resend key behind it.
+async function forgetSendingKeys(env: DeployEnv, worker: string, hostname: string, say: Reporter): Promise<void> {
+  if ((await env.cf.secrets(env.account, worker)).some((s) => s.name === "EMAIL_API_KEY")) await env.cf.deleteSecret(env.account, worker, "EMAIL_API_KEY");
+  const keys = (await env.resend!.keys()).filter((k) => keyFor(k.name, hostname));
+  for (const k of keys) await env.resend!.deleteKey(k.id);
+  if (keys.length) await say.done(`Deleted the Worker's own Resend key; it sends email through the instance now.`);
 }
 
 // An app sending from another app's domain sends under its own name.
@@ -642,15 +676,6 @@ async function heldDomain(resend: Resend, name: string, say: Reporter): Promise<
   if (domain?.status !== "verified") throw new SetupError(`The app is set to send from ${name}, and Resend ${domain ? "has not verified it" : "no longer holds it"}; ${domain ? "finish its verification in Resend, Domains (https://resend.com/domains)" : "add it back in Resend"}, or choose another sending domain in the app's settings, then deploy again; nothing was changed.`);
   await say.done(`Email sends from noreply@${name}, a sending domain Resend already holds.`);
   return domain;
-}
-
-// A key of the Worker's own for the domain it sends from, made again only when that domain changes.
-async function sendingKey(resend: Resend, hostname: string, domain: MailDomain, workerSecrets: string[], generated: Record<string, string>): Promise<void> {
-  const name = sendKeyName(hostname, domain.name);
-  const keys = (await resend.keys()).filter((k) => keyFor(k.name, hostname));
-  if (workerSecrets.includes("EMAIL_API_KEY") && keys.some((k) => k.name === name)) return;
-  for (const k of keys) await resend.deleteKey(k.id);
-  generated.EMAIL_API_KEY = await resend.sendingKey(name, domain.id);
 }
 
 async function dropKeys(resend: Resend, hostnames: string[]): Promise<void> {
