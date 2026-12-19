@@ -201,6 +201,18 @@ describe("live routes", () => {
     expect(await (await app.fetch(new Request("https://x/api/live/note:1", upgrade), env, ctx)).text()).toBe("room");
   });
 
+  it("refuses a join from another site's page, which could otherwise join as its visitor", async () => {
+    const app = defineApp(() => new Response("app"), { live: { canJoin: () => true } });
+    const join = (headers: Record<string, string>) => app.fetch(new Request("https://x/api/live/note:1", { headers: { upgrade: "websocket", ...headers } }), env, ctx);
+    const close = vi.spyOn(FakeSocket.prototype, "close");
+    for (const origin of ["https://sibling.x", "null"]) {
+      expect(await (await join({ origin, cookie: "s=1" })).text()).not.toBe("room");
+      expect(close).toHaveBeenLastCalledWith(4403, "not allowed to join from another site");
+    }
+    close.mockRestore();
+    expect(await (await join({ origin: "https://x", cookie: "s=1" })).text()).toBe("room");
+  });
+
   it("leaves /api/live to the app when live rooms are off", async () => {
     const response = await defineApp(() => new Response("app")).fetch(new Request("https://x/api/live/client.js"), { ...env, LIVE_ROOMS: "off" }, ctx);
     expect(await response.text()).toBe("app");

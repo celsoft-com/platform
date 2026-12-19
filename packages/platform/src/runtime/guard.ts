@@ -3,23 +3,32 @@ import { AUTH_PATH } from "./auth.js";
 
 export const PUBLIC_API = "/api/public/";
 
-const FORM_TYPES = ["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
 const UNSAFE = ["POST", "PUT", "PATCH", "DELETE"];
 
-// OAuth endpoints AI clients post forms to directly; they prove themselves with a code or token,
-// never a cookie, so a forged browser form gains nothing.
-const OAUTH_FORM_PATHS = ["/oauth2/token", "/oauth2/revoke", "/oauth2/introspect"].map((p) => `${AUTH_PATH}${p}`);
+// OAuth endpoints AI clients post to directly; they prove themselves with a code or token, or
+// (register) ask for nothing a cookie grants, so a forged browser request gains nothing.
+const OAUTH_CLIENT_PATHS = ["/oauth2/token", "/oauth2/revoke", "/oauth2/introspect", "/oauth2/register"].map((p) => `${AUTH_PATH}${p}`);
 
-// A browser sends any site's form to any other without asking, cookies included; it always
-// sends an Origin with it, so a missing or foreign one is refused.
-export function isCrossSiteForm(request: Request, url: URL): boolean {
+// Whether a request comes from the app's own pages. A browser sends an Origin with every unsafe
+// request and every WebSocket, and Sec-Fetch-Site where it withholds one; a page on another
+// host of the same site, which can send the app's Lax cookies along, gives itself away by both.
+// A client sending neither is no browser, and with no cookie carries nothing to forge.
+export function fromOwnPage(request: Request, url: URL): boolean {
+  const origin = request.headers.get("origin");
+  if (origin !== null) return origin === url.origin;
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null) return site === "same-origin" || site === "none";
+  return !request.headers.has("cookie");
+}
+
+// A change made by another site's page through the visitor's browser, whatever its content
+// type: a typeless body needs no preflight and still reads as JSON.
+export function isForged(request: Request, url: URL): boolean {
   if (!UNSAFE.includes(request.method)) return false;
-  if (OAUTH_FORM_PATHS.includes(url.pathname)) return false;
-  // A form cannot set Authorization, so a script uploading with an API token is never a forged one.
+  if (OAUTH_CLIENT_PATHS.includes(url.pathname)) return false;
+  // A page cannot make a browser send Authorization to another origin without asking it first.
   if (request.headers.has("authorization")) return false;
-  const type = request.headers.get("content-type")?.split(";", 1)[0]!.trim().toLowerCase() ?? "";
-  if (!FORM_TYPES.includes(type)) return false;
-  return request.headers.get("origin") !== url.origin;
+  return !fromOwnPage(request, url);
 }
 
 // Every /api route needs a signed-in user unless its path says otherwise.

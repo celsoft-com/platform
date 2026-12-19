@@ -247,6 +247,22 @@ describe("Wiring with auth", () => {
     );
     expect(form.status).toBe(403);
   });
+
+  it("a signed-in person's cookie is __Host-, and a sibling host's typeless post with it is refused", async () => {
+    const cookie = await signUp();
+    expect(cookie).toMatch(/^__Host-better-auth\.session_token=/);
+    const typeless = (origin: string) =>
+      app.fetch(new Request("https://app.test/api/platform/organizations", { method: "POST", headers: { cookie, origin }, body: JSON.stringify({ name: "Forged" }) }), env, ctx);
+    expect((await typeless("https://pr-1.app.test")).status).toBe(403);
+    expect((await typeless("https://app.test")).status).toBe(201);
+  });
+
+  it("a session kept under its old __Secure- name keeps working, renamed to __Host-", async () => {
+    const legacy = (await signUp()).replaceAll("__Host-", "__Secure-");
+    const response = await app.fetch(new Request("https://app.test/api/platform/organizations", { headers: { cookie: legacy, origin: "https://app.test" } }), env, ctx);
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().some((c) => c.startsWith("__Host-better-auth.session_token=") && !c.includes("Max-Age=0"))).toBe(true);
+  });
 });
 
 describe("The API document with auth and organizations on", () => {

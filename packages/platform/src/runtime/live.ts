@@ -1,5 +1,6 @@
 import { live as client } from "./live-client.js";
 import type { LivePeer } from "./live-client.js";
+import { fromOwnPage } from "./guard.js";
 
 // Live rooms: one Durable Object per room name, holding the open sockets, a numbered window of
 // recent messages for catching up, and who is connected. Rooms carry messages only; what they
@@ -85,6 +86,8 @@ export interface JoinDecision {
 // the Worker can reach it.
 export async function joinRoom(request: Request, url: URL, namespace: LiveNamespace, decide: (room: string) => Promise<JoinDecision>): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected a WebSocket", { status: 426 });
+  // A WebSocket is not bound by CORS, so another site's page could otherwise join as its visitor.
+  if (!fromOwnPage(request, url)) return refuse(4403, "not allowed to join from another site");
   const room = decodeURIComponent(url.pathname.slice(LIVE_PATH.length));
   if (!ROOM_NAME.test(room)) return refuse(4404, "no such room");
   const { user, canJoin, canSend } = await decide(room);
