@@ -64,9 +64,15 @@ export async function attempt(step: (done: string[]) => Promise<unknown>): Promi
     return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
     if (error instanceof SetupError) return json({ done, error: error.message, ...(error instanceof TakeOver ? { takeOver: error.worker } : {}) }, 400);
-    console.error(error);
-    return json({ done, error: `Something went wrong that the instance did not expect: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` }, 400);
+    return json({ done, error: unexpected(error) }, 400);
   }
+}
+
+// A failure no step expected: its detail goes to the instance's logs under a reference, never to the caller.
+export function unexpected(error: unknown): string {
+  const reference = random(4);
+  console.error(`unexpected failure ${reference}:`, error);
+  return `Something went wrong that the instance did not expect (reference ${reference}). Try again; if it keeps happening, report it with that reference, which the instance's Worker logs show with the detail.`;
 }
 
 export const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");

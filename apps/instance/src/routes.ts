@@ -1,7 +1,7 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
+import { appRoute, githubEvent, nominate, senders, unexpected, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
@@ -41,8 +41,7 @@ async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Resp
     return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
     if (error instanceof SetupError) return json({ done, error: error.message } satisfies StepResult, 400);
-    console.error(error);
-    return json({ done, error: `Something went wrong that setup did not expect: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` } satisfies StepResult, 400);
+    return json({ done, error: unexpected(error) } satisfies StepResult, 400);
   }
 }
 

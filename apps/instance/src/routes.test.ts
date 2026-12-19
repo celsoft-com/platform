@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
@@ -263,11 +263,17 @@ describe("refused tokens", () => {
     expect(store.record).toBeUndefined();
   });
 
-  test("an unexpected failure is reported as one", async () => {
+  test("an unexpected failure is reported as one, its detail logged under the reference it answers", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const broken: typeof fetch = async (input, init) => (String(input).includes("/deployments") ? Response.json({ success: true, result: null }) : cf.fetch(input, init));
     const response = await handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ fetcher: broken }));
     expect(response.status).toBe(400);
-    expect((await answer(response)).error).toContain("Something went wrong that setup did not expect: TypeError");
+    const { error } = await answer(response);
+    const reference = /reference ([0-9a-f]{8})/.exec(error!)?.[1];
+    expect(error).toContain("Something went wrong that the instance did not expect");
+    expect(error).not.toContain("TypeError");
+    expect(logged).toHaveBeenCalledWith(`unexpected failure ${reference}:`, expect.any(TypeError));
+    logged.mockRestore();
   });
 
   test("an invalid email", async () => {
