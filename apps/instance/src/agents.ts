@@ -45,7 +45,8 @@ export interface AgentRequest {
 
 export const AGENT_PATH = "/agent/api/";
 const WAIT = 15 * 60 * 1000;
-const MAX_WAITING = 10;
+const MAX_WAITING = 20;
+const MAX_WAITING_FROM = 3;
 const USED_EVERY = 60 * 60 * 1000;
 // No 0/O or 1/I, so a code read aloud is never ambiguous.
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -74,6 +75,18 @@ const ahead = (at: string | undefined, now: number) => at !== undefined && Date.
 const live = (agents: Agent[] | undefined, now: number) => (agents ?? []).filter((a) => !a.connector || ahead(a.renewBy, now));
 const bare = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+const fromSame = (requests: AgentRequest[], request: AgentRequest) => requests.filter((r) => network(r.from?.ip) === network(request.from?.ip)).length;
+
+// One IPv6 customer holds a whole /64, so its addresses count as one.
+function network(address = ""): string {
+  if (!address.includes(":")) return address;
+  const [head, tail] = address.split("::");
+  const groups = head ? head.split(":") : [];
+  const end = tail ? tail.split(":") : [];
+  if (tail !== undefined) while (groups.length + end.length < 8) groups.push("0");
+  return [...groups, ...end].slice(0, 4).join(":");
+}
+
 // The changes to agents and their requests, applied to the stored record in one step (record.ts).
 export type AgentChange =
   | { kind: "request"; request: AgentRequest; now: number }
@@ -81,6 +94,7 @@ export type AgentChange =
   | { kind: "renew"; client: string; refresh: string; to: Pick<Agent, "hash" | "refresh" | "expires" | "renewBy">; now: number }
   | { kind: "approve"; id: string; by: string; code: string; now: number }
   | { kind: "refuse"; id: string; now: number }
+  | { kind: "clear" }
   | { kind: "revoke"; id: string }
   | { kind: "touch"; id: string; now: number };
 
@@ -89,7 +103,7 @@ export function changeAgents(record: InstanceRecord, change: AgentChange): Insta
   switch (change.kind) {
     case "request": {
       const requests = waiting(record, change.now);
-      return requests.length >= MAX_WAITING ? record : { ...record, agentRequests: [...requests, change.request] };
+      return requests.length >= MAX_WAITING || fromSame(requests, change.request) >= MAX_WAITING_FROM ? record : { ...record, agentRequests: [...requests, change.request] };
     }
     case "connect":
       return { ...record, agents: [...live(agents, change.now), change.agent] };
@@ -110,6 +124,8 @@ export function changeAgents(record: InstanceRecord, change: AgentChange): Insta
     }
     case "refuse":
       return { ...record, agentRequests: waiting(record, change.now).filter((r) => r.id !== change.id) };
+    case "clear":
+      return { ...record, agentRequests: [] };
     case "revoke":
       return { ...record, agents: agents.filter((a) => a.id !== change.id) };
     case "touch":
@@ -125,7 +141,10 @@ export async function requestAccess(store: Store, host: string, name: string, fr
   const key = `pia_${base64url(bytes(32))}`;
   const request: AgentRequest = { id: base64url(bytes(12)), name, hash: await hash(key), code: code(), at: new Date(now).toISOString(), from };
   const next = await store.change({ kind: "request", request, now });
-  if (!next?.agentRequests?.some((r) => r.id === request.id)) throw new SetupError("Too many agents are waiting for approval; try again in 15 minutes.");
+  if (!next?.agentRequests?.some((r) => r.id === request.id)) {
+    if (next && fromSame(waiting(next, now), request) >= MAX_WAITING_FROM) throw new SetupError(`${MAX_WAITING_FROM} agents from this address are waiting for approval already; have an admin approve, refuse or clear them, or try again in 15 minutes.`);
+    throw new SetupError("Too many agents are waiting for approval; an admin can clear them in Settings, Agents, or try again in 15 minutes.");
+  }
   return { key, code: request.code, approve: `https://${host}${ADMIN_PATH}/agents/${request.id}`, expires: new Date(now + WAIT).toISOString() };
 }
 
@@ -198,6 +217,15 @@ export async function refuse(store: Store, id: string, done: string[], now = Dat
   await store.change({ kind: "refuse", id, now });
   done.push("Refused; that agent's key will never work.");
 }
+
+// Drops every request still waiting, so a queue someone filled frees up at once.
+export async function clearWaiting(store: Store, done: string[], now = Date.now()) {
+  const count = waitingCount((await store.get())!, now);
+  await store.change({ kind: "clear" });
+  done.push(count ? `Cleared ${count} waiting request${count === 1 ? "" : "s"}; their keys will never work.` : "No requests were waiting.");
+}
+
+export const waitingCount = (record: InstanceRecord, now = Date.now()) => waiting(record, now).length;
 
 export async function revoke(store: Store, who: Viewer, id: string, done: string[]) {
   const record = (await store.get())!;

@@ -9,7 +9,7 @@ import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
 import { callbacks, challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, saveCallbacks, token, TOKEN_PATH } from "./connector.ts";
 import { INSTANCE_RUNS, startInstanceRun } from "./instance-runs.ts";
-import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke, type From } from "./agents.ts";
+import { AGENT_PATH, agentViewer, approve, clearWaiting, listed, pending, refuse, requestAccess, revoke, waitingCount, type From } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
 import { notices } from "./notices.ts";
@@ -237,7 +237,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   const record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who, notices: await notices(ctx, record, who), ...(who.role !== "app" ? { agents: listed(record, who), ...(await machine(ctx, record)) } : {}) };
+    const base = { build: build(ctx), viewer: who, notices: await notices(ctx, record, who), ...(who.role !== "app" ? { agents: listed(record, who), waiting: waitingCount(record), ...(await machine(ctx, record)) } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
@@ -366,6 +366,8 @@ async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Co
       return attempt((done) => refuse(ctx.store, id, done));
     case "revoke":
       return attempt((done) => revoke(ctx.store, who, id, done));
+    case "clear":
+      return attempt((done) => clearWaiting(ctx.store, done));
   }
   return json({ error: "Not found." }, 404);
 }

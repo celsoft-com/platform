@@ -614,7 +614,7 @@ describe("setup and settings", () => {
     expect((await state()).settings?.admins).toEqual({ emails: ["bob@example.com"] });
 
     const bob = await jwt(cf.keys!, { email: "bob@example.com" });
-    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" }, notices: [], agents: [] });
+    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" }, notices: [], agents: [], waiting: 0 });
     for (const route of ["token", "github/start", "settings"]) expect((await request(`/admin/api/${route}`, { jwt: bob, json: {} })).status).toBe(403);
 
     await submit("ann@new.example", TOKEN, "/api/reset");
@@ -654,7 +654,8 @@ describe("agents", () => {
   const admin = (route: string, json?: unknown, jwtFor = ann) => request(`/admin/api/${route}`, { jwt: jwtFor, ...(json !== undefined ? { json } : {}) });
   const as = (key: string, route: string, json?: unknown) => request(`/agent/api/${route}`, { headers: { authorization: `Bearer ${key}` }, ...(json !== undefined ? { json } : {}) });
   type Asked = { key: string; code: string; approve: string; expires: string; error?: string };
-  const ask = (name = "claude on mac-mini") => answer<Asked>(request("/agent/api/request", { json: { name } }));
+  let addresses = 0;
+  const ask = (name = "claude on mac-mini", from = `203.0.113.${++addresses}`) => answer<Asked>(request("/agent/api/request", { json: { name }, headers: { "cf-connecting-ip": from } }));
   const idOf = (asked: Asked) => asked.approve.split("/").at(-1)!;
 
   beforeEach(async () => {
@@ -671,7 +672,7 @@ describe("agents", () => {
     expect((await as(asked.key, "state")).status).toBe(401);
 
     const page = await answer<Record<string, unknown>>(admin(`agents/${idOf(asked)}`));
-    expect(page).toEqual({ name: "claude on mac-mini", at: expect.any(String), from: {}, expires: asked.expires });
+    expect(page).toEqual({ name: "claude on mac-mini", at: expect.any(String), from: { ip: expect.any(String) }, expires: asked.expires });
     expect(JSON.stringify(page)).not.toContain(asked.code);
     expect((await answer(admin("agents/approve", { id: idOf(asked), code: asked.code }))).done.join()).toContain("may now act as you, ann@example.com");
 
@@ -749,7 +750,7 @@ describe("agents", () => {
     store.record = { ...store.record!, admins: [] };
     const carol = await jwt(cf.keys!, { email: "carol@example.com" });
     expect((await admin("agents/approve", { id: idOf(asked), code: asked.code }, carol)).status).toBe(401);
-    for (let i = 0; i < 9; i++) await ask(`agent ${i}`);
+    for (let i = 0; i < 19; i++) await ask(`agent ${i}`);
     expect((await ask("one too many")).error).toContain("Too many agents");
     expect((await answer<Asked>(request("/agent/api/request", { json: { name: "<script>" } }))).error).toContain("Name the agent");
   });
@@ -772,6 +773,33 @@ describe("agents", () => {
   test("the approval page shows when and from where the agent asked", async () => {
     const asked = await answer<Asked>(request("/agent/api/request", { json: { name: "far away" }, headers: { "cf-connecting-ip": "203.0.113.9" } }));
     expect(await answer(admin(`agents/${idOf(asked)}`))).toMatchObject({ name: "far away", from: { ip: "203.0.113.9" } });
+  });
+
+  test("one address may keep only three requests waiting", async () => {
+    for (let i = 0; i < 3; i++) expect((await ask(`agent ${i}`, "198.51.100.7")).error).toBeUndefined();
+    expect((await ask("a fourth", "198.51.100.7")).error).toBe("3 agents from this address are waiting for approval already; have an admin approve, refuse or clear them, or try again in 15 minutes.");
+    expect((await ask("from elsewhere", "198.51.100.8")).error).toBeUndefined();
+  });
+
+  test("the addresses of one IPv6 network count as one", async () => {
+    for (const from of ["2001:db8::1", "2001:db8:0:0:a::2", "2001:db8:0:0:1:2:3:4"]) expect((await ask("agent", from)).error).toBeUndefined();
+    expect((await ask("a fourth", "2001:db8::5")).error).toContain("3 agents from this address");
+    expect((await ask("from elsewhere", "2001:db8:0:1::1")).error).toBeUndefined();
+  });
+
+  test("an admin clears every waiting request, and their keys never work", async () => {
+    const asked = await ask();
+    for (let i = 0; i < 19; i++) await ask(`agent ${i}`);
+    expect((await answer<{ waiting: number }>(admin("state"))).waiting).toBe(20);
+    expect((await answer(admin("agents/clear", {}))).done).toEqual(["Cleared 20 waiting requests; their keys will never work."]);
+    expect((await answer<{ waiting: number }>(admin("state"))).waiting).toBe(0);
+    expect((await admin("agents/approve", { id: idOf(asked), code: asked.code })).status).toBe(400);
+    expect((await as(asked.key, "state")).status).toBe(401);
+    expect((await ask("room again")).error).toBeUndefined();
+
+    const approved = await ask("approved");
+    await admin("agents/approve", { id: idOf(approved), code: approved.code });
+    expect((await as(approved.key, "agents/clear", {})).status).toBe(403);
   });
 
   test("a page elsewhere cannot approve its own agent: changes are taken only as JSON from this instance's origin", async () => {

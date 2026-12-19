@@ -35,6 +35,8 @@
     // The Sources the GitHub App manages, for Settings, GitHub.
     sources?: SourceRow[];
     agents?: Agent[];
+    // Agents' requests still waiting for approval.
+    waiting?: number;
     // Why apps cannot be built here, when the instance has no build machine.
     machine?: string;
   }
@@ -113,6 +115,10 @@
   }
   async function revokeAgent(id: string) {
     report = await post('/admin/api/agents/revoke', { id });
+    await load();
+  }
+  async function clearWaiting() {
+    report = await post('/admin/api/agents/clear', {});
     await load();
   }
 
@@ -491,6 +497,15 @@
 {/snippet}
 
 {#snippet agentsPage(_page: SettingsPage)}
+  {#if state?.waiting}
+    <div class="sd-setting">
+      <div class="sd-setting-text">
+        <span class="sd-setting-label">{state.waiting} waiting for approval</span>
+        <span class="sd-setting-desc">Requests lapse after 15 minutes. Clearing them makes their keys never work, and frees the queue for an agent of yours.</span>
+      </div>
+      <div class="sd-setting-control key"><Button size="sm" variant="danger" icon="trash-2" onclick={() => clearWaiting()}>Clear</Button></div>
+    </div>
+  {/if}
   {#each state?.agents ?? [] as a (a.id)}
     <div class="sd-setting">
       <div class="sd-setting-text">
