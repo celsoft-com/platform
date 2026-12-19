@@ -46,6 +46,9 @@ export interface StoredFile extends StoredObject {
 }
 
 export const LIST_LIMIT = 1000;
+// A stored file's type is whatever its writer said, so `response` shows only these in the browser
+// and downloads the rest; HTML, SVG and XML would run script on the app's own origin.
+export const INLINE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "text/plain", "application/json", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm"];
 // A query reads and parses the whole file each time, so a larger one belongs in app.db.
 export const QUERY_FILE_LIMIT = 25 * 1024 * 1024;
 
@@ -115,7 +118,16 @@ export function createFiles(env: FilesBindings): Files {
     async response(path) {
       const object = await files.get(path);
       if (!object) return new Response("not found", { status: 404 });
-      return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
+      const type = object.httpMetadata?.contentType ?? "application/octet-stream";
+      return new Response(object.body, {
+        headers: {
+          "content-type": type,
+          "content-length": String(object.size),
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "sandbox; default-src 'none'",
+          "content-disposition": `${INLINE_TYPES.includes(type.split(";", 1)[0]!.trim().toLowerCase()) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(clean(path).split("/").pop()!).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+        },
+      });
     },
   };
   return files;

@@ -33,8 +33,23 @@ describe("createFiles", () => {
     await files.put("a.txt", "hello", "text/plain");
     const response = await files.response("a.txt");
     expect(response.headers.get("content-type")).toBe("text/plain");
+    expect(response.headers.get("content-disposition")).toBe("inline; filename*=UTF-8''a.txt");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await response.text()).toBe("hello");
     expect((await files.response("missing")).status).toBe(404);
+  });
+
+  it("downloads a stored HTML, SVG or XML file instead of showing it, sandboxed and never sniffed", async () => {
+    const files = createFiles({ FILES: memoryBucket() });
+    for (const [name, type] of [["page.html", "text/html; charset=utf-8"], ["logo.svg", "image/svg+xml"], ["feed.xml", "application/xml"], ["it's (1).bin", undefined]] as const) {
+      await files.put(`up/${name}`, "<script>alert(1)</script>", type);
+      const response = await files.response(`up/${name}`);
+      expect(response.headers.get("content-disposition")).toBe(`attachment; filename*=UTF-8''${name === "it's (1).bin" ? "it%27s%20%281%29.bin" : name}`);
+      expect(response.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+    await files.put("up/photo.png", "png", "IMAGE/PNG");
+    expect((await files.response("up/photo.png")).headers.get("content-disposition")).toMatch(/^inline;/);
   });
 
   it("keeps metadata with a file and returns it", async () => {
