@@ -1,6 +1,6 @@
 import { conflict, notFound, readJsonBody, rows, UUID, type Db } from "./shared.js";
 import { sql, type SQL } from "drizzle-orm";
-import { createAccess, forgetting, organizationPoint, teamPoint, type Access, type Caller } from "./access.js";
+import { createAccess, forgetting, organizationPoint, requireCap, teamPoint, type Access, type Caller, type Level } from "./access.js";
 import type { EmailMessage, Mail } from "./email.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
 
@@ -130,9 +130,12 @@ export function invitationMessage(notice: InvitationNotice, appName: string, ori
 export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?: Mail, memo?: Map<string, number>): Organizations {
   const access: Access = createAccess(db, caller);
 
-  async function me(): Promise<string> {
-    const { userId } = await caller();
+  // Who is calling; `needs` is the level an API token must be capped at for a change no point
+  // checks, such as making an organization or joining one.
+  async function me(needs?: Level): Promise<string> {
+    const { userId, cap } = await caller();
     if (!userId || !UUID.test(userId)) throw new EndpointError(401, "sign in first");
+    if (needs) requireCap(cap, needs);
     return userId;
   }
 
@@ -175,7 +178,7 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
 
   const api: Organizations = {
     async create(input) {
-      const creator = await me();
+      const creator = await me("create");
       const orgName = name(input?.name);
       const slug = slugOf(input?.slug, orgName);
       return db.transaction(async (raw) => {
@@ -242,8 +245,10 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
       const leaving = uuid(userId);
       const self = (await me()) === leaving;
       // Anyone may leave; removing someone else needs `manage` on the organization.
-      if (self) await access.check(organizationPoint(orgId));
-      else await access.require(organizationPoint(orgId), "manage");
+      if (self) {
+        await me("delete");
+        await access.check(organizationPoint(orgId));
+      } else await access.require(organizationPoint(orgId), "manage");
       await db.transaction(async (raw) => {
         const tx = raw as unknown as Db;
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`@celsoft/platform admins ${orgId}`}))`);
@@ -291,7 +296,7 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
     },
 
     async accept(invitationId) {
-      const userId = await me();
+      const userId = await me("create");
       const invitationKey = uuid(invitationId);
       return db.transaction(async (raw) => {
         const tx = raw as unknown as Db;
@@ -324,7 +329,7 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
     },
 
     async decline(invitationId) {
-      const userId = await me();
+      const userId = await me("delete");
       const [row] = await rows(
         db,
         sql`delete from invitation i using "user" u where i.id = ${uuid(invitationId)}::uuid and u.id = ${userId}::uuid and u.email_verified and lower(u.email) = i.email returning i.id`,
@@ -381,8 +386,10 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
     async removeFromTeam(teamId, userId) {
       const team = uuid(teamId);
       const leaving = uuid(userId);
-      if ((await me()) === leaving) await access.check(teamPoint(team));
-      else await access.require(teamPoint(team), "manage");
+      if ((await me()) === leaving) {
+        await me("delete");
+        await access.check(teamPoint(team));
+      } else await access.require(teamPoint(team), "manage");
       const { organizationId, admins } = await teamOrganization(db, team);
       await db.transaction(async (raw) => {
         const tx = raw as unknown as Db;

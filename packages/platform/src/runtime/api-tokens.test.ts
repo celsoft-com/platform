@@ -318,5 +318,49 @@ describe("API tokens", () => {
     await pool.query(`update "user" set ban_expires = now() - interval '1 minute' where id = $1`, [p.id]);
     expect(await send("/api/me", { token: key })).toMatchObject({ status: 200, body: { id: p.id } });
   });
+
+  it("T18: an admin's token invites to sign up, or revokes an invitation, only when capped at manage", async () => {
+    const p = await person();
+    await pool.query(`update "user" set role = 'admin' where id = $1`, [p.id]);
+    const create = (await token(p.cookie, { metadata: { cap: "create" } })).key;
+    const read = (await token(p.cookie, { metadata: { cap: "read" } })).key;
+    const manage = (await token(p.cookie, { metadata: { cap: "manage" } })).key;
+    const address = `${uid()}@example.com`;
+    expect(await send("/api/platform/invites", { token: create, body: { email: address } })).toMatchObject({ status: 403, body: { error: "this API token is capped at create; this needs manage" } });
+    expect((await pool.query(`select 1 from signup_invite where email = $1`, [address])).rows).toHaveLength(0);
+    const invited = await send("/api/platform/invites", { token: manage, body: { email: address } });
+    expect(invited.status).toBe(201);
+    expect((await send("/api/platform/invites", { token: read })).status).toBe(200);
+    expect((await send(`/api/platform/invites/${invited.body.id}`, { token: create, method: "DELETE" })).status).toBe(403);
+    expect((await send(`/api/platform/invites/${invited.body.id}`, { token: manage, method: "DELETE" })).status).toBe(200);
+  });
+
+  it("T19: organization self-service holds a token to its cap: making or joining one needs create, declining or leaving needs delete", async () => {
+    const p = await person();
+    const create = (await token(p.cookie, { metadata: { cap: "create" } })).key;
+    const write = (await token(p.cookie, { metadata: { cap: "write" } })).key;
+    const org = await send("/api/platform/organizations", { token: create, body: { name: "Org" } });
+    expect(org.status).toBe(201);
+    const team = (await send(`/api/platform/organizations/${org.body.id}/teams`, { cookie: p.cookie, body: { name: "Team" } })).body;
+    const capped = { status: 403, body: { error: "this API token is capped at write; this needs delete" } };
+    expect(await send(`/api/platform/organizations/${org.body.id}/members/${p.id}`, { token: write, method: "DELETE" })).toMatchObject(capped);
+    expect(await send(`/api/platform/teams/${team.id}/members/${p.id}`, { token: write, method: "DELETE" })).toMatchObject(capped);
+    expect(await send(`/api/platform/invitations/${uid()}`, { token: write, method: "DELETE" })).toMatchObject(capped);
+    const read = (await token(p.cookie, { metadata: { cap: "read" } })).key;
+    expect((await send("/api/platform/organizations", { token: read, body: { name: "Other" } })).status).toBe(403);
+    expect((await send(`/api/platform/invitations/${uid()}/accept`, { token: create, body: {} })).status).toBe(404);
+  });
+
+  it("T20: a hand-written route holds a token to the level its method needs", async () => {
+    const p = await person();
+    const handled: string[] = [];
+    const own = defineApp((request) => (handled.push(request.method), new Response("ok")));
+    const call = async (method: string, key: string) => (await own.fetch(new Request("https://app.test/api/things", { method, headers: { authorization: `Bearer ${key}`, origin: "https://app.test" } }), env() as never, ctx)).status;
+    const create = (await token(p.cookie, { metadata: { cap: "create" } })).key;
+    const write = (await token(p.cookie, { metadata: { cap: "write" } })).key;
+    expect([await call("GET", create), await call("POST", create), await call("PUT", create), await call("DELETE", create)]).toEqual([200, 200, 403, 403]);
+    expect([await call("PATCH", write), await call("DELETE", write)]).toEqual([200, 403]);
+    expect(handled).toEqual(["GET", "POST", "PATCH"]);
+  });
 });
 

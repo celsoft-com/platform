@@ -238,6 +238,9 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T15 | `/tokens` | The tokens screen |
 | T16 | A token request | One query reads the key and its owner; the last use is written at most hourly |
 | T17 | A disabled token, or a banned owner | 401; a ban that has lapsed is not a refusal |
+| T18 | Sign-up invitations | Inviting or revoking needs a token capped at `manage`; below it, a 403 and nothing is invited |
+| T19 | Organization self-service | Making or joining an organization needs `create`; declining an invitation or leaving an organization or team needs `delete`; below it, a 403 |
+| T20 | A hand-written route | Held to its method: GET, HEAD and OPTIONS `read`, POST `create`, PUT and PATCH `write`, DELETE `delete`, any other `manage`; below it, a 403 and the handler never runs |
 
 ## Stored chains
 

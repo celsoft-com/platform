@@ -139,6 +139,11 @@ export function rank(level: Level): number {
   return n + 1;
 }
 
+// Refuses an API token capped below `level`; a caller that is no token has no cap.
+export function requireCap(cap: Level | null | undefined, level: Level): void {
+  if (cap && rank(cap) < rank(level)) throw new EndpointError(403, `this API token is capped at ${cap}; this needs ${level}`);
+}
+
 const named = (n: number): Level | null => (n >= READ ? LEVELS[n - 1]! : null);
 
 export function checkPointId(id: unknown): asserts id is string {

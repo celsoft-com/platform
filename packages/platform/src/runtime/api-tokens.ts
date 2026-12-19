@@ -12,6 +12,15 @@ import type { Session } from "./types.js";
 
 export const READ_METHODS = ["GET", "HEAD", "OPTIONS"];
 
+// The level a request's method needs from an API token on a route that declares none.
+export function methodLevel(method: string): Level {
+  if (READ_METHODS.includes(method)) return "read";
+  if (method === "POST") return "create";
+  if (method === "PUT" || method === "PATCH") return "write";
+  if (method === "DELETE") return "delete";
+  return "manage";
+}
+
 export const tooMany = () => Response.json({ error: "too many requests; slow down" }, { status: 429, headers: { "retry-after": "60" } });
 
 export const callerAddress = (request: Request) => `address ${request.headers.get("cf-connecting-ip") ?? "unknown"}`;

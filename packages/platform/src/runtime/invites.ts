@@ -2,6 +2,7 @@ import { EMAIL, readJsonBody, type Db } from "./shared.js";
 import { sql } from "drizzle-orm";
 import type { Email } from "./email.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
+import { requireCap, type Level } from "./access.js";
 
 // Invite-only sign-up: once an app has its first account, a new address may sign up only with an
 // invitation from the owner or an admin, an open organization invitation, or a share to that
@@ -51,18 +52,21 @@ interface Caller {
   id: string;
 }
 
-export function createInvites(db: Db, caller: () => Promise<Caller>, email: Email, appUrl: string, appName: string): Invites {
+// `cap` is the level the caller's API token is capped at, when it is one: inviting and revoking
+// need `manage`, as inviting to an organization does.
+export function createInvites(db: Db, caller: () => Promise<Caller>, email: Email, appUrl: string, appName: string, cap?: Level): Invites {
   // Read from the table, not the session's cached copy, so a new owner may invite at once and a
   // removed admin may not.
-  async function inviter(): Promise<Caller> {
+  async function inviter(needs: Level): Promise<Caller> {
     const me = await caller();
+    requireCap(cap, needs);
     const [row] = (await db.execute(sql`select role from "user" where id = ${me.id}::uuid`)).rows as { role: string | null }[];
     if (!INVITER_ROLES.includes(row?.role ?? "")) throw new EndpointError(403, "only the owner and admins may invite people");
     return me;
   }
   return {
     async create(raw) {
-      const me = await inviter();
+      const me = await inviter("manage");
       const address = raw.trim().toLowerCase();
       if (!EMAIL.test(address)) throw new EndpointError(400, "that is not an email address");
       const [existing] = (await db.execute(sql`select 1 from "user" where email = ${address}`)).rows;
@@ -78,12 +82,12 @@ export function createInvites(db: Db, caller: () => Promise<Caller>, email: Emai
       return { id: row!.id, email: row!.email, expiresAt: new Date(row!.expires_at), createdAt: new Date(row!.created_at) };
     },
     async list() {
-      await inviter();
+      await inviter("read");
       const rows = (await db.execute(sql`select id, email, expires_at, created_at from signup_invite where expires_at > now() order by created_at desc`)).rows as { id: string; email: string; expires_at: Date; created_at: Date }[];
       return rows.map((r) => ({ id: r.id, email: r.email, expiresAt: new Date(r.expires_at), createdAt: new Date(r.created_at) }));
     },
     async revoke(id) {
-      await inviter();
+      await inviter("manage");
       if (!/^[0-9a-f-]{36}$/i.test(id)) throw new EndpointError(404, "not found");
       const gone = await db.execute(sql`delete from signup_invite where id = ${id}::uuid`);
       if (gone.rowCount === 0) throw new EndpointError(404, "not found");

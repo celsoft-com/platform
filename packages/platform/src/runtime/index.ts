@@ -2,7 +2,7 @@ import { readJsonBody, type Db } from "./shared.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { createAccess, hashToken, LINK_HEADER, linkTarget, MAX_LINKS, type Access, type Level, type StaticPoint } from "./access.js";
+import { createAccess, hashToken, LINK_HEADER, linkTarget, MAX_LINKS, requireCap, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
 import { AUTH_PATH, createAuth, type Auth } from "./auth.js";
 import { createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
@@ -13,7 +13,7 @@ import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings } from "./files.js";
 import { isCrossSiteForm, needsSession, rateLimited, type RateLimiter } from "./guard.js";
-import { callerAddress, guardTokenRoutes, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
+import { callerAddress, guardTokenRoutes, methodLevel, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
 import { anyMessage, CLIENT_PATH, clientScript, createLive, joinRoom, LIVE_PATH, liveRoom, type Live, type LiveNamespace, type MessageCheck } from "./live.js";
 import type { LivePeer } from "./live-client.js";
@@ -236,6 +236,8 @@ export function defineApp<
         }
         return notFoundPage(url, Boolean(env.BETTER_AUTH_SECRET) && !(await current.session().catch(() => null)));
       }
+      // A hand-written route checks no level of its own, so a token's cap is held to its method.
+      requireCap(current.cap, methodLevel(request.method));
       return await handle(request, current);
     } catch (thrown) {
       // A thrown Response, such as requireUser's sign-in redirect, is the answer as it stands.
@@ -444,7 +446,7 @@ function asCaller<Env extends PlatformBindings, Schema extends Record<string, un
     cap,
     get invites() {
       if (!env.BETTER_AUTH_SECRET) throw new Error("this app has no auth; set `auth: true` in platform.jsonc");
-      return (invites ??= createInvites(db(), () => app.requireUser(), resources.email, origin, appName));
+      return (invites ??= createInvites(db(), () => app.requireUser(), resources.email, origin, appName, cap));
     },
     get access() {
       if (env.ACCESS !== "on") throw new Error("this app has no access; set `access: true` in platform.jsonc");
