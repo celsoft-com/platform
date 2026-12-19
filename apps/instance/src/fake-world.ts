@@ -43,7 +43,7 @@ type Call = { method: string; url: URL; body: unknown };
 
 export class World {
   calls: Call[] = [];
-  scripts = new Map<string, { migration_tag?: string; secrets: string[]; bindings?: Binding[]; workersDev?: boolean }>();
+  scripts = new Map<string, { migration_tag?: string; secrets: string[]; bindings?: Binding[]; workersDev?: boolean; previewsDev?: boolean }>();
   // Calls refused, by "<METHOD> <end of the path>", with what the provider says.
   refuse = new Map<string, { status: number; message: string }>();
   // Whether Resend verifies a domain it is asked to.
@@ -106,8 +106,11 @@ export class World {
       if ((m = /\/workers\/scripts\/([^/]+)\/assets-upload-session$/.exec(path))) return ok({ jwt: "session-jwt", buckets: [["h1"]] });
       if ((m = /\/workers\/scripts\/([^/]+)\/subdomain$/.exec(path))) {
         const script = this.scripts.get(decodeURIComponent(m[1]!))!;
-        if (method === "POST") script.workersDev = (body as { enabled: boolean }).enabled;
-        return ok({ enabled: script.workersDev ?? false, previews_enabled: false });
+        if (method === "POST") {
+          const asked = body as { enabled: boolean; previews_enabled?: boolean };
+          Object.assign(script, { workersDev: asked.enabled, previewsDev: asked.previews_enabled ?? script.previewsDev });
+        }
+        return ok({ enabled: script.workersDev ?? false, previews_enabled: script.previewsDev ?? false });
       }
       if ((m = /\/workers\/scripts\/([^/?]+)$/.exec(path))) {
         const name = decodeURIComponent(m[1]!);
@@ -120,7 +123,7 @@ export class World {
         this.upload = upload;
         const secrets = upload.metadata.bindings.filter((b: any) => b.type === "secret_text").map((b: any) => b.name);
         const before = this.scripts.get(name);
-        this.scripts.set(name, { migration_tag: upload.metadata.migrations?.new_tag ?? before?.migration_tag, secrets: [...new Set([...(before?.secrets ?? []), ...secrets])], bindings: upload.metadata.bindings.filter((b: any) => b.type !== "secret_text"), workersDev: before?.workersDev ?? true });
+        this.scripts.set(name, { migration_tag: upload.metadata.migrations?.new_tag ?? before?.migration_tag, secrets: [...new Set([...(before?.secrets ?? []), ...secrets])], bindings: upload.metadata.bindings.filter((b: any) => b.type !== "secret_text"), workersDev: before?.workersDev ?? true, previewsDev: before?.previewsDev ?? true });
         return ok({ id: name });
       }
       if (path.endsWith("/workers/domains") && method === "GET") return ok(this.domains.filter((d) => d.hostname === url.searchParams.get("hostname")));

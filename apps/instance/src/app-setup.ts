@@ -262,7 +262,11 @@ async function lookAddress(env: DeployEnv, app: App, target: Target, worker: str
       },
     });
   }
-  if ((await cf.workersDev(account, worker)).enabled) problems.push({ what: `the Worker ${worker} is served at a workers.dev address too`, by: "now", fix: async () => (await cf.setWorkersDev(account, worker, false), `Took ${worker} off its workers.dev address; only ${hostname} serves it.`) });
+  const dev = await cf.workersDev(account, worker);
+  if (dev.enabled || dev.previews_enabled) {
+    const [what, off] = dev.enabled ? ["a workers.dev address", "its workers.dev address"] : ["its versions' workers.dev addresses", "its versions' workers.dev addresses"];
+    problems.push({ what: `the Worker ${worker} is served at ${what} too`, by: "now", fix: async () => (await cf.setWorkersDev(account, worker, false), `Took ${worker} off ${off}; only ${hostname} serves it.`) });
+  }
 }
 
 async function lookSending(env: DeployEnv, app: App, setup: Setup, facts: Facts, held: boolean, problems: Problem[]): Promise<void> {

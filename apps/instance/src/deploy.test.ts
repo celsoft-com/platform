@@ -108,6 +108,12 @@ describe("deploying to prod", () => {
     expect(builder.destroyed).toBe(true);
   });
 
+  test("turns off the Worker's workers.dev address and its versions' preview addresses", async () => {
+    await deploy(env(), APP, run(), async () => {});
+    const subdomain = world.calls.filter((c) => c.method === "POST" && c.url.pathname.endsWith("/workers/scripts/pages/subdomain"));
+    expect(subdomain.map((c) => c.body)).toEqual([{ enabled: false, previews_enabled: false }]);
+  });
+
   test("the build machine gets the source, the instance's reading of platform.jsonc and the app's own database, nothing else", async () => {
     await deploy(env(), APP, run(), async () => {});
     expect(builder.received["/source"]).toBe("tarball-bytes");
