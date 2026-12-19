@@ -3,7 +3,7 @@ import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import { MemoryApps } from "./memory-apps.ts";
-import { handle } from "./routes.ts";
+import { CONTENT_SECURITY_POLICY, handle } from "./routes.ts";
 import { ADMIN_PATH, TOKEN_SECRET, type InstanceRecord, type Self, type Store } from "./setup.ts";
 
 // Tokens with every permission the instance uses.
@@ -219,8 +219,20 @@ describe("unclaimed", () => {
     const pages = { fetch: async (r: Request) => new Response(`page ${new URL(r.url).pathname}`) };
     const settings = await handle(new Request(`https://${HOST}/admin/settings`), context({ assets: pages }));
     expect(await settings.text()).toBe("page /admin/settings");
-    expect(settings.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
     expect((await request("/api/nothing")).status).toBe(404);
+  });
+
+  test("every answer, page or JSON, carries the security headers", async () => {
+    const pages = { fetch: async () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) };
+    for (const response of [await handle(new Request(`https://${HOST}/`), context({ assets: pages })), await handle(new Request(`https://${HOST}/admin/settings`), context({ assets: pages })), await request("/api/state"), await request("/api/nothing")]) {
+      expect(response.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(response.headers.get("strict-transport-security")).toContain("max-age=");
+    }
+    for (const directive of ["frame-ancestors 'none'", "script-src 'self'", "connect-src 'self'", "form-action 'self' https://github.com", "base-uri 'none'", "object-src 'none'"]) expect(CONTENT_SECURITY_POLICY).toContain(directive);
+    expect(CONTENT_SECURITY_POLICY).not.toMatch(/script-src[^;]*unsafe/);
   });
 });
 
