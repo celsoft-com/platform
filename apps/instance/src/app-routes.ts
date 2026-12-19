@@ -78,6 +78,13 @@ function emails(value: unknown): string[] {
   return [...new Set(list)];
 }
 
+// The app's folder in its repo, never a path that climbs out of it.
+export function folder(value: unknown): string {
+  const dir = text(value).replace(/^\/+|\/+$/g, "");
+  if (dir && dir.split("/").some((part) => part === "" || part === "." || part === ".." || part.includes("\\"))) throw new SetupError("Name the app's folder as a path inside its repo, such as apps/web, without . or .. parts.");
+  return dir;
+}
+
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
@@ -99,7 +106,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
   if (route === "inspect" && post) {
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
-    return attempt(async () => inspect(ctx, record, text(body.source), text(body.dir)));
+    return attempt(async () => inspect(ctx, record, text(body.source), folder(body.dir)));
   }
 
   if (route === "add" && post) {
@@ -345,7 +352,7 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (!APP_NAME.test(name)) throw new SetupError("The name must be 3 to 50 characters of a-z, 0-9 and single hyphens, starting with a letter.");
   const address = text(body.address).toLowerCase();
   const admins = emails(body.admins);
-  const dir = text(body.dir).replace(/^\/+|\/+$/g, "");
+  const dir = folder(body.dir);
   const source = await addable(ctx, text(body.source));
 
   if (await ctx.apps.get(name)) throw new SetupError(`There is already an app named ${name}.`);
