@@ -9,6 +9,10 @@ export const LIVE_PATH = "/api/live/";
 export const CLIENT_PATH = `${LIVE_PATH}client.js`;
 export const MAX_MESSAGE = 64 * 1024;
 export const KEPT_MESSAGES = 500;
+// The most messages one socket may send in a window; past it, each is dropped until the window
+// ends, and the first one dropped tells the browser why.
+export const SOCKET_MESSAGES = 30;
+export const SOCKET_WINDOW_MS = 10_000;
 const ROOM_NAME = /^[A-Za-z0-9:_.-]{1,200}$/;
 
 // The subset of Cloudflare's Durable Object types the runtime uses, so it needs no Workers types.
@@ -118,6 +122,8 @@ export const anyMessage: MessageCheck = (value) => ({ ok: true, value });
 export function liveRoom(onMessage: (env: unknown) => OnMessage | undefined, check: MessageCheck = anyMessage): LiveRoomClass {
   return class LiveRoom {
     readonly state: RoomState;
+    // Each socket's sending in its current window; kept in memory, so a room that hibernates starts afresh.
+    readonly sent = new WeakMap<RoomSocket, { since: number; count: number }>();
 
     constructor(
       state: unknown,
@@ -150,6 +156,13 @@ export function liveRoom(onMessage: (env: unknown) => OnMessage | undefined, che
       const attachment = socket.deserializeAttachment() as Attachment;
       if (expired(socket)) return;
       if (!attachment.canSend) return socket.send(JSON.stringify({ type: "error", error: "not allowed to send to this room" }));
+      const now = Date.now();
+      let window = this.sent.get(socket);
+      if (!window || now - window.since >= SOCKET_WINDOW_MS) this.sent.set(socket, (window = { since: now, count: 0 }));
+      if (++window.count > SOCKET_MESSAGES) {
+        if (window.count === SOCKET_MESSAGES + 1) socket.send(JSON.stringify({ type: "error", error: `too many messages; at most ${SOCKET_MESSAGES} every ${SOCKET_WINDOW_MS / 1000} seconds` }));
+        return;
+      }
       if (typeof raw !== "string" || raw.length > MAX_MESSAGE) return socket.send(JSON.stringify({ type: "error", error: `messages are text up to ${MAX_MESSAGE} bytes` }));
       let data: unknown;
       try {

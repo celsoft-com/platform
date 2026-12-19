@@ -63,6 +63,17 @@ describe("endpoints over the API", () => {
     expect(response.body.error).toMatch(/^id: /);
   });
 
+  it("refuses a body over 1 MB on an endpoint without files, whether or not it says its length", async () => {
+    const big = JSON.stringify({ body: "x".repeat(1024 * 1024) });
+    const told = await app.fetch(new Request("https://x/api/public/folders/inbox/notes", { method: "POST", headers: { "content-type": "application/json" }, body: big }), {}, ctx);
+    expect(told.status).toBe(413);
+    const stream = new ReadableStream({ start: (c) => (c.enqueue(new TextEncoder().encode(big)), c.close()) });
+    const untold = await app.fetch(new Request("https://x/api/public/folders/inbox/notes", { method: "POST", headers: { "content-type": "application/json" }, body: stream, duplex: "half" } as RequestInit), {}, ctx);
+    expect(untold.status).toBe(413);
+    const handled = await app.fetch(new Request("https://x/api/public/elsewhere", { method: "POST", headers: { "content-type": "application/json" }, body: big }), {}, ctx);
+    expect(await handled.text()).toBe("handler");
+  });
+
   it("turns EndpointError into its status and message", async () => {
     expect(await call("/api/public/notes/404")).toMatchObject({ status: 404, body: { error: "note not found" } });
   });

@@ -114,6 +114,13 @@ describe("with auth", () => {
     expect(response.status).toBe(404);
   });
 
+  it("refuses a body over 64 KB on the platform's own routes", async () => {
+    const body = JSON.stringify({ email: "a@b.com", password: "x".repeat(64 * 1024) });
+    const response = await call("/api/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body });
+    expect(response.status).toBe(413);
+    expect((await call("/api/platform/invites", { method: "POST", headers: { "content-type": "application/json" }, body })).status).toBe(413);
+  });
+
   it("answers 429 once the rate limit is spent", async () => {
     const keys: string[] = [];
     const AUTH_LIMIT = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: false }) };

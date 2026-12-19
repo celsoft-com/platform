@@ -7,6 +7,7 @@ import { rank, requireCap, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
 import { bodyLimit, uploadFields } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
+import { limitBody, MAX_BODY } from "./guard.js";
 import type { AnyApp } from "./types.js";
 
 export type { AnyApp };
@@ -252,10 +253,11 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
   const routes = apiRoutes(endpoints);
   const names = Object.keys(routes);
   if (names.length === 0) return undefined;
-  // Endpoints taking files refuse a body over their files' limits before reading it.
-  const limits = names.flatMap((name) => {
+  // Each endpoint refuses a body over its limit before reading it: its files' limits for one taking
+  // files, else MAX_BODY.
+  const limits = names.map((name) => {
     const fields = uploadFields(endpoints[name]!.input);
-    return Object.keys(fields).length === 0 ? [] : [{ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: bodyLimit(fields) }];
+    return { method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: Object.keys(fields).length === 0 ? MAX_BODY : bodyLimit(fields) };
   });
 
   const router = apiRouter(endpoints, routes);
@@ -276,7 +278,6 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
 
   return {
     async handle(request, app) {
-      const length = Number(request.headers.get("content-length") ?? 0);
       const pathname = new URL(request.url).pathname;
       if (pathname === OPENAPI_PATH && (request.method === "GET" || request.method === "HEAD")) {
         const current = app as { env?: { APP_NAME?: string; APP_URL?: string; DEPLOY_COMMIT?: string; BETTER_AUTH_SECRET?: string }; session?: () => Promise<unknown> };
@@ -287,7 +288,11 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
         return Response.json(await document);
       }
       const limit = limits.find((l) => l.method === request.method && l.pattern.test(pathname));
-      if (limit && length > limit.bytes) return Response.json({ error: `the request is ${length} bytes; this endpoint takes at most ${limit.bytes}` }, { status: 413 });
+      if (limit) {
+        const limited = await limitBody(request, limit.bytes);
+        if (limited instanceof Response) return limited;
+        request = limited;
+      }
       const { matched, response } = await handler.handle(request, { context: { app } });
       if (!matched || !response) return undefined;
       if (response.ok) return response;

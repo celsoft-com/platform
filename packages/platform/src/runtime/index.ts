@@ -12,7 +12,7 @@ import { apiHandler, getMatcher, OPENAPI_PATH, requireDeclaredAccess, withInvali
 import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings } from "./files.js";
-import { isCrossSiteForm, needsSession, rateLimited, type RateLimiter } from "./guard.js";
+import { isCrossSiteForm, limitBody, MAX_PLATFORM_BODY, needsSession, rateLimited, type RateLimiter } from "./guard.js";
 import { callerAddress, guardTokenRoutes, methodLevel, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
 import { anyMessage, CLIENT_PATH, clientScript, createLive, joinRoom, LIVE_PATH, liveRoom, type Live, type LiveNamespace, type MessageCheck } from "./live.js";
@@ -593,6 +593,12 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (await rateLimited(request, path, env.AUTH_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
+  // The platform's own routes take small JSON bodies only.
+  if (path.startsWith(`${AUTH_PATH}/`) || (path.startsWith(PLATFORM_API) && path !== OPENAPI_PATH)) {
+    const limited = await limitBody(request, MAX_PLATFORM_BODY);
+    if (limited instanceof Response) return limited;
+    request = limited;
+  }
   if (path === LINK_EXCHANGE_PATH) {
     if (env.ACCESS !== "on") return json({ error: "not found" }, 404);
     return exchangeLink(request, url, app.db as NodePgDatabase<Record<string, unknown>>);

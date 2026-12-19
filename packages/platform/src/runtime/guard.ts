@@ -51,3 +51,38 @@ export async function rateLimited(request: Request, pathname: string, limiter: R
   }
   return !(await limiter.limit({ key: `${pathname}:${subject}` })).success;
 }
+
+// The largest body an endpoint without uploads takes, and one of the platform's own routes.
+export const MAX_BODY = 1024 * 1024;
+export const MAX_PLATFORM_BODY = 64 * 1024;
+
+// The request with a body of at most `bytes`, or a 413. A body sent without a length is read up to
+// the limit, so leaving the length out gets no more through.
+export async function limitBody(request: Request, bytes: number): Promise<Request | Response> {
+  if (!request.body) return request;
+  const tooBig = () => Response.json({ error: `the request body is over ${bytes} bytes, the most this route takes` }, { status: 413 });
+  const length = request.headers.get("content-length");
+  if (length !== null) return Number(length) > bytes ? tooBig() : request;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > bytes) {
+      await reader.cancel();
+      return tooBig();
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  const headers = new Headers(request.headers);
+  headers.set("content-length", String(size));
+  return new Request(request.url, { method: request.method, headers, body, signal: request.signal });
+}
