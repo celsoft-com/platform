@@ -34,6 +34,8 @@
   let sendFrom = $state('default');
   let sentFrom = 'default';
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // What a link from Claude asks the person to confirm here: ?remove, ?address=<new address>, ?retire=<old Worker>.
+  const asked = new URLSearchParams(location.search);
 
   async function load(first = false) {
     const answer = await get<Page>(`/admin/api/apps/${name}`);
@@ -46,6 +48,15 @@
       address = answer.app.address;
       admins = answer.admins.join(', ');
       sentFrom = sendFrom = answer.email.held ?? (answer.email.own || answer.email.sender ? 'own' : 'default');
+      const moveTo = asked.get('address')?.trim();
+      if (answer.canManage && moveTo) {
+        address = moveTo;
+        report = { done: [`Filled in the address ${moveTo}; Save moves ${name} there once you confirm taking it over.`] };
+      }
+      if (answer.canManage && asked.has('remove')) removing = true;
+      const worker = asked.get('retire');
+      if (worker) await askRetire(worker);
+      if (location.search) history.replaceState(history.state, '', location.pathname);
     }
     // While a run is queued or running, its steps appear as they happen.
     clearTimeout(timer);
@@ -94,6 +105,21 @@
     if (answer.error) return answer.error;
     removing = false;
     go('/admin');
+  }
+
+  // A Worker this app took its address from: the super admin reads what retiring it deletes and keeps, then retires it.
+  let retiring = $state<{ worker: string; done: string[] }>();
+  async function askRetire(worker: string) {
+    const answer = await post('/admin/api/retire', { worker });
+    if (answer.error) return void (report = answer);
+    retiring = { worker, done: answer.done.filter((d) => !d.startsWith('Nothing was deleted;')) };
+  }
+  async function submitRetire(): Promise<string | void> {
+    const answer = await post('/admin/api/retire', { worker: retiring!.worker, dryRun: false });
+    if (answer.error) return answer.error;
+    report = answer;
+    retiring = undefined;
+    await load();
   }
 
   const rows = $derived.by(() => {
@@ -229,6 +255,16 @@
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (removing = false)}>Cancel</Button>
       <Button variant="danger" type="submit">Remove</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
+{#if retiring}
+  <Dialog open title={`Retire ${retiring.worker}`} description="Deletes for good what it would delete below, and keeps the rest." icon="trash-2" onclose={() => (retiring = undefined)} onsubmit={submitRetire}>
+    <Report done={retiring.done} />
+    {#snippet footer()}
+      <Button variant="quiet" onclick={() => (retiring = undefined)}>Cancel</Button>
+      <Button variant="danger" type="submit">Retire</Button>
     {/snippet}
   </Dialog>
 {/if}

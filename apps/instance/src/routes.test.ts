@@ -865,15 +865,17 @@ describe("connector", () => {
 
     await apps.put({ name: "notes", admins: ["carol@example.com"] } as App);
     const carol = await connected(await jwt(cf.keys!, { email: "carol@example.com" }));
-    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_settings", "apps", "state"]);
+    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_log", "app_settings", "apps", "state"]);
     expect(await rpc(carol, "tools/call", { name: "sources", arguments: {} })).toMatchObject({ result: { isError: true } });
   });
 
-  test("destructive tools need the same confirmation the pages ask for", async () => {
+  test("source_remove needs the name typed again, and app_remove only links the page where the person removes it", async () => {
     const key = await connected();
     const refused = await tool(key, "source_remove", { name: "pages-deployed", confirm: "pages" });
     expect(refused).toEqual({ isError: true, answer: { done: [], error: "Type pages-deployed as confirm to remove it." } });
-    expect((await tool(key, "app_remove", { name: "notes", confirm: "notes" })).isError).toBe(true);
+    await apps.put({ name: "notes", admins: [] } as unknown as App);
+    expect(await tool(key, "app_remove", { name: "notes", confirm: "notes", data: true })).toEqual({ isError: false, answer: { done: [], confirm: `https://${HOST}/admin/apps/notes?remove` } });
+    expect(apps.apps.get("notes")).toBeDefined();
   });
 
   test("connecting again replaces the earlier key, and revoking or the admin leaving stops it", async () => {
