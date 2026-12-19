@@ -6,8 +6,8 @@
 //   node instance.mjs with-tokens [--in <dir>] [--minutes <n>] NAME=<worker>[:<cap>][@<owner from>] ... -- <command> [args]
 //
 // access asks the instance for an agent key and keeps it, never printed, in the key file: $PLATFORM_INSTANCE_FILE,
-// or ~/.config/celsoft-platform/instance.env, readable only by you. It prints the code and the link an admin
-// opens to approve it. The key does nothing until then, and the request lapses after 15 minutes.
+// or ~/.config/celsoft-platform/instance.env, readable only by you. It prints the code an admin types, and the
+// link they open to approve it. The key does nothing until then, and the request lapses after 15 minutes.
 //
 // api calls /agent/api/<route> with the key and prints the instance's JSON answer.
 //
@@ -77,7 +77,7 @@ async function access([address, name]) {
   chmodSync(file, 0o600);
 
   console.log(`Asked ${base} for access as "${who}"; the key is in ${file} and works once approved.`);
-  console.log(`Code: ${answer.code}`);
+  console.log(`Code: ${answer.code} (the admin types it on the approval page, which never shows it)`);
   console.log(`Approve: ${answer.approve}`);
   console.log(`The link lapses at ${answer.expires}.`);
 }

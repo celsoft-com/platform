@@ -119,15 +119,21 @@ The instance serves MCP at `https://<instance>/mcp`, signed in through its own a
    **Add custom connector**, names it (such as `Platform`), pastes `https://<instance>/mcp`, then
    **Connect**. On a Team or Enterprise plan an owner adds it for the org, and each person connects.
 2. **Sign in and approve:** the instance's sign-in opens; the person signs in with the code
-   Cloudflare emails them, checks the page names the app they are connecting, and clicks **Approve**.
+   Cloudflare emails them, checks the page names the app they are connecting and the address it
+   sends them back to, and clicks **Approve**. The instance sends a sign-in back only to a callback
+   the super admin lists at `https://<instance>/admin/settings/connectors`: claude.ai's and
+   claude.com's, and any program on the person's own machine (localhost), unless they change it.
+   Any other is refused with a page naming it.
 3. **Check:** the `state` tool answers `viewer`, the admin you act as and their role.
 4. **What it may do:** whatever that admin may, in their role, while they are an admin: the super
    admin everything below, a platform admin apps and Sources, an app admin only their apps. It never
    changes the instance's keys, its agents, or who signs in (the instance's admins and each app's),
    never updates the instance's own code, and no tool takes or shows a secret. Its key works only at
    `/mcp`, never on the agent API.
-5. **Revoking:** connecting again replaces the earlier connection; the super admin revokes any at
-   `https://<instance>/admin/settings/agents`.
+5. **Lasting and revoking:** its key lasts an hour and the client renews it on its own; unused for
+   30 days, it lapses and the person connects again. Connecting again adds a second connector beside
+   the first, marked New, and never replaces it: the person revokes the one they no longer use, or
+   do not know, at `https://<instance>/admin/settings/agents`, where the super admin revokes any.
 
 Claude Code can use the same connector, `claude mcp add --transport http --scope user platform https://<instance>/mcp`,
 but the script below also runs migrations, so Claude Code uses the script.
@@ -141,8 +147,9 @@ node scripts/instance.mjs access <instance> ["agent name"]
 1. **Ask:** it prints a code such as `QF7-K2M` and an approval link under `/admin/agents/`. The key
    is kept in `~/.config/celsoft-platform/instance.env` (or `$PLATFORM_INSTANCE_FILE`), readable only
    by the person, never printed; it does nothing until approved.
-2. **Approve:** send the person the link and the code. They sign in, check the code matches, and
-   approve. The request lapses after 15 minutes; ask again if it did.
+2. **Approve:** show the person the code here and send them the link. They sign in, see when and
+   from where the request came, type the code, and approve; the page never shows it. Five wrong
+   codes end the request. It lapses after 15 minutes; ask again if it did.
 3. **Check:** `node scripts/instance.mjs api GET state` answers `viewer`, the admin you act as.
 4. **What it may do:** whatever the approving admin may, while they are an admin; approved by the
    super admin, everything below. It never changes the instance's keys, its agents, or who signs in
@@ -363,7 +370,7 @@ The instance's own pages, for claude.ai and for anything only a person does:
 | Apps, and Add app | `https://<instance>/admin` |
 | One app: runs, settings, secrets, remove | `https://<instance>/admin/apps/<name>` |
 | Sources: adopt, update, remove | `https://<instance>/admin/sources` |
-| Settings: cloudflare, github, database, email, admins, agents | `https://<instance>/admin/settings/<category>` |
+| Settings: cloudflare, github, database, email, admins, agents, connectors | `https://<instance>/admin/settings/<category>` |
 
 ## API
 
