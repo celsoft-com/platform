@@ -88,7 +88,12 @@ export async function joinRoom(request: Request, url: URL, namespace: LiveNamesp
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected a WebSocket", { status: 426 });
   // A WebSocket is not bound by CORS, so another site's page could otherwise join as its visitor.
   if (!fromOwnPage(request, url)) return refuse(4403, "not allowed to join from another site");
-  const room = decodeURIComponent(url.pathname.slice(LIVE_PATH.length));
+  let room: string;
+  try {
+    room = decodeURIComponent(url.pathname.slice(LIVE_PATH.length));
+  } catch {
+    return new Response("that room name is not valid", { status: 400 });
+  }
   if (!ROOM_NAME.test(room)) return refuse(4404, "no such room");
   const { user, canJoin, canSend } = await decide(room);
   if (!canJoin) return refuse(4403, "not allowed to join");

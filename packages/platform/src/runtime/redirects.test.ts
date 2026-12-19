@@ -102,6 +102,11 @@ describe("redirects", () => {
     expect((await get("/ext/@evil.example")).location).toBe("https://video.example/@evil.example");
   });
 
+  it("answer a path that cannot be decoded with a 400, inside a page claim or out", async () => {
+    expect((await get("/old%E0%A4%A")).status).toBe(400);
+    expect((await get("/p/moved%E0%A4%A")).status).toBe(400);
+  });
+
   it("treat % and _ in a prefix literally", async () => {
     await redirects.set("/a_b", "/p/x", { prefix: true });
     expect((await get("/aXb/c")).status).toBe(404);
