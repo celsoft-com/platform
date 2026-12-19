@@ -185,7 +185,7 @@ const file = await app.files.get("assets/7f3a.png");      // null when missing
 file?.metadata.name;                                     // "Logo.PNG"
 await app.files.putJson("collections/products/42.json", { title: "Hat" });
 await app.files.getJson<{ title: string }>("collections/products/42.json");
-return app.files.response("assets/7f3a.png");            // streams it, with its content type; 404 when missing
+return app.files.response("assets/7f3a.png");            // streams it, with its content type; 404 when missing; HTML, SVG and XML download
 await app.files.query("collections/books.json", "$[?@.stars == 4]", { limit: 50 });
 // { items: [{ path: "$[1]", value: { title: "Emma", stars: 4 } }], total: 1 }; null when missing
 ```
@@ -251,7 +251,7 @@ With `"auth": { "organizations": true }`, the platform keeps organizations, team
 
 With `"auth": { "apiTokens": true }`, people make personal tokens for scripts:
 
-1. **Screen:** `/tokens` lists, makes and revokes the signed-in person's tokens; link to it from the app's settings.
+1. **Screen:** `/tokens` lists, makes and revokes the signed-in person's tokens; link to it from the app's settings. Making one needs the person's password, sent as `password` with `/api/auth/api-key/create`; without it the answer is a 403.
 2. **Sending:** `Authorization: Bearer <token>` on `/api/` outside `/api/auth/`, and on page reads; `requireUser()` returns the token's owner. A script sends its own `User-Agent`, such as `my-app-script/1`: Cloudflare's browser check refuses some default clients, Python's `urllib` among them, with its own 403 (error 1010) before the app sees the request.
 3. **Cap:** each token has a level cap, `read` to `manage`; `app.access` checks give it at most that, an endpoint declared `{ level }` refuses a token capped below it with a 403, and a `read` token gets a 403 on anything but GET. Send structured reads as GET in bracket notation so read tokens reach them. On a point, a cap too low answers the same 404 as a missing point.
 4. **Who:** `GET /api/platform/caller` answers `{ user: { id, email, name, role }, cap }`, `cap` null for a session, so a script can tell a token capped too low from a resource that is not there.
@@ -304,7 +304,7 @@ it("lists items to the signed-in person", async () => {
 1. **Database:** each `testApp` gets a database of its own, copied from one migrated with `drizzle/`, static points included. One `testApp` per file, as above, shares that database across the file's tests; for a clean database per test, create it in `beforeEach` and `close()` it in `afterEach`. It stops when the schema has changes with no migration, in `src/schema.ts` or, after an upgrade, in the platform's own tables: run `db generate`.
 2. **Postgres:** from the app's `embedded-postgres` dev dependency, which `new` and `upgrade` add and npm installs for each machine, or else Postgres 18 or later on the `PATH`. With pnpm, allow its binaries' install script under `allowBuilds` in `pnpm-workspace.yaml`. npm 11 skips dependencies' install scripts until approved and lists them, such as `esbuild`, `workerd` and the `@embedded-postgres` binaries; tests and deploys run without them, so `npm install-scripts deny --all` records that and ends the notice. One server serves every test process of the app, however many run in parallel: the first starts it, the rest connect, and it stops within a second of the last ending, keeping its data for the next run. The migrated template is shared and kept too, made once per change to `src/schema.ts`, the files it imports, or `drizzle/`; each test's database is dropped when it closes.
 3. **Calls:** `t.call(name, input)` signed out, `t.as(caller).call(...)` as a person, `t.as({ token })` with an API token; refusals throw `EndpointError` from `@celsoft/platform/client` with its `status` and the server's `message`, so `rejects.toThrow("only the owner may publish")` checks what it says. `t.fetch(path, init)` and `t.as(caller).fetch(...)` reach pages, hand-written routes and `/api/auth/*`.
-4. **People:** `t.signUp(email)` signs up through the app's own sign-up, inviting the address first when sign-up is invite-only.
+4. **People:** `t.signUp(email)` signs up through the app's own sign-up, inviting the address first when sign-up is invite-only; the person it returns carries `password`, for the calls that ask for it again.
    - **MCP:** `t.as(person).mcp(method, params)` sends one JSON-RPC request to `/mcp` as that person, signing in first through the app's own OAuth flow as an AI client would: `mcp("initialize", {...})` shows `instructions`, `mcp("tools/list")` the tools, and `mcp("tools/call", { name, arguments })` runs one.
 5. **Seen:** `t.db` and `t.files` are the app's own, for seeding and checking; `t.emails` holds every email sent, and `t.published` every live room message, `{ room, message }`. Browsers cannot join live rooms in a test.
 6. **As deployed:** `t.fetch(path)` gets a frontend file before the Worker, as a deploy serves it, unless a page or platform path claims it, and with `spa` a page request no file answers gets `index.html`; cached page routes keep their copy and answer `platform-cache: hit` or `miss`, and endpoints empty them as in a deploy.

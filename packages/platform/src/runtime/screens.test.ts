@@ -29,12 +29,13 @@ describe("screens", () => {
     }
   });
 
-  it("consent posts Allow and Deny to the OAuth server, keeping the signed query", async () => {
+  it("consent posts Allow with the password, and Deny, to the OAuth server, keeping the signed query", async () => {
     const query = "?client_id=abc&scope=openid&sig=s1&ba_param=client_id";
     const allow = await open("/consent", query);
+    (allow.document.querySelector('[name="password"]') as unknown as { value: string }).value = "a-long-password-1";
     allow.document.querySelector("form")!.dispatchEvent(new allow.window.Event("submit", { cancelable: true }));
     await allow.window.happyDOM.waitUntilComplete();
-    expect(allow.posts.find((p) => p.url.endsWith("/api/auth/oauth2/consent"))?.body).toMatchObject({ accept: true });
+    expect(allow.posts.find((p) => p.url.endsWith("/api/auth/oauth2/consent"))?.body).toMatchObject({ accept: true, password: "a-long-password-1" });
     const deny = await open("/consent", query);
     (deny.document.querySelector('[data-action="deny"]') as unknown as { click(): void }).click();
     await deny.window.happyDOM.waitUntilComplete();

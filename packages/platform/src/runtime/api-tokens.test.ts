@@ -70,13 +70,15 @@ async function send(path: string, init: { method?: string; body?: unknown; cooki
   return { status: response.status, body: body as any, cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
 }
 
+const PASSWORD = "a-long-password-1";
+
 async function person() {
-  const signed = await send("/api/auth/sign-up/email", { body: { name: "Pat", email: `${uid()}@example.com`, password: "a-long-password-1" } });
+  const signed = await send("/api/auth/sign-up/email", { body: { name: "Pat", email: `${uid()}@example.com`, password: PASSWORD } });
   return { cookie: signed.cookie, id: signed.body.user.id as string };
 }
 
 async function token(cookie: string, body: Record<string, unknown> = {}) {
-  const made = await send("/api/auth/api-key/create", { cookie, body: { name: "script", ...body } });
+  const made = await send("/api/auth/api-key/create", { cookie, body: { name: "script", password: PASSWORD, ...body } });
   expect(made.status, JSON.stringify(made.body)).toBe(200);
   return made.body as { id: string; key: string; expiresAt: string };
 }
@@ -182,7 +184,7 @@ describe("API tokens", () => {
     const p = await person();
     const { key } = await token(p.cookie);
     expect((await send("/api/auth/get-session", { token: key })).body).toBe(null);
-    expect((await send("/api/auth/api-key/create", { token: key, body: { name: "more" } })).status).toBe(401);
+    expect((await send("/api/auth/api-key/create", { token: key, body: { name: "more", password: PASSWORD } })).status).toBe(401);
     expect((await send("/api/auth/api-key/list", { token: key })).status).toBe(401);
     expect((await send("/api/auth/change-password", { token: key, body: { currentPassword: "a-long-password-1", newPassword: "another-password-2" } })).status).toBe(401);
     expect((await send("/api/auth/update-user", { token: key, body: { name: "Owned" } })).status).toBe(401);
@@ -208,7 +210,7 @@ describe("API tokens", () => {
     const off = { AUTH_API_TOKENS: "off" };
     expect((await send("/api/me", { token: key, env: off })).status).toBe(401);
     expect((await send("/api/me", { token: key, cookie: p.cookie, env: off })).body).toEqual({ id: p.id });
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x" }, env: off })).status).toBe(404);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", password: PASSWORD }, env: off })).status).toBe(404);
     expect((await send("/api/auth/api-key/list", { cookie: p.cookie, env: off })).status).toBe(404);
     expect((await send("/tokens", { env: off })).status).toBe(404);
   });
@@ -220,8 +222,8 @@ describe("API tokens", () => {
     expect(days((await token(p.cookie, { expiresIn: null })).expiresAt)).toBeCloseTo(90, 0);
     expect(days((await token(p.cookie, { expiresIn: 7 * 86400 })).expiresAt)).toBeCloseTo(7, 0);
     expect(days((await token(p.cookie, { expiresIn: 365 * 86400 })).expiresAt)).toBeCloseTo(365, 0);
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", expiresIn: 366 * 86400 } })).status).toBe(400);
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", expiresIn: "forever" } })).status).toBe(400);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", password: PASSWORD, expiresIn: 366 * 86400 } })).status).toBe(400);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", password: PASSWORD, expiresIn: "forever" } })).status).toBe(400);
     expect((await send("/api/auth/api-key/update", { cookie: p.cookie, body: { keyId: uid(), expiresIn: null } })).status).toBe(404);
     expect(Number((await pool.query(`select count(*) from apikey where expires_at is null`)).rows[0].count)).toBe(0);
   });
@@ -235,10 +237,10 @@ describe("API tokens", () => {
     expect(row.permissions).toBe(null);
     expect(row.remaining).toBe(null);
     expect(JSON.parse(row.metadata)).toEqual({ cap: "read" });
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", metadata: { cap: "owner" } } })).status).toBe(400);
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: "[]" })).status).toBe(400);
-    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: {} })).status).toBe(400);
-    expect((await send("/api/auth/api-key/create", { body: { name: "x" } })).status).toBe(401);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", password: PASSWORD, metadata: { cap: "owner" } } })).status).toBe(400);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: "[]" })).status).toBe(403);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { password: PASSWORD } })).status).toBe(400);
+    expect((await send("/api/auth/api-key/create", { body: { name: "x", password: PASSWORD } })).status).toBe(401);
   });
 
   it("T11: people see and revoke only their own tokens", async () => {
@@ -317,6 +319,20 @@ describe("API tokens", () => {
     expect((await send("/api/me", { token: key })).status).toBe(401);
     await pool.query(`update "user" set ban_expires = now() - interval '1 minute' where id = $1`, [p.id]);
     expect(await send("/api/me", { token: key })).toMatchObject({ status: 200, body: { id: p.id } });
+  });
+
+  it("T18: a session cookie alone makes no token, allows no AI client and reaches no admin route", async () => {
+    const p = await person();
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x" } })).status).toBe(403);
+    expect((await send("/api/auth/api-key/create", { cookie: p.cookie, body: { name: "x", password: "not-the-password" } })).status).toBe(403);
+    expect(Number((await pool.query(`select count(*) from apikey where reference_id = $1`, [p.id])).rows[0].count)).toBe(0);
+    expect((await send("/api/auth/oauth2/consent", { cookie: p.cookie, body: { accept: true, oauth_query: "client_id=x" } })).status).toBe(403);
+    expect((await send("/api/auth/oauth2/consent", { cookie: p.cookie, body: { accept: true, password: "not-the-password", oauth_query: "client_id=x" } })).status).toBe(403);
+    expect((await send("/api/auth/oauth2/consent", { cookie: p.cookie, body: { accept: true, password: PASSWORD, oauth_query: "client_id=x" } })).status).not.toBe(403);
+    for (const [route, body] of [["set-user-password", { userId: p.id, newPassword: "taken-over-123" }], ["impersonate-user", { userId: p.id }], ["create-user", { email: `${uid()}@example.com`, password: "x-long-password", name: "X" }], ["set-role", { userId: p.id, role: "owner" }], ["list-users", undefined]] as const) {
+      expect((await send(`/api/auth/admin/${route}`, { cookie: p.cookie, ...(body && { body }) })).status, route).toBe(404);
+    }
+    expect((await send("/api/auth/sign-in/email", { body: { email: (await pool.query(`select email from "user" where id = $1`, [p.id])).rows[0].email, password: PASSWORD } })).status).toBe(200);
   });
 });
 

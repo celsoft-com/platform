@@ -10,6 +10,7 @@ import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { sql } from "drizzle-orm";
 import { useInvite } from "./invites.js";
+import { readJsonBody } from "./shared.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
@@ -116,3 +117,23 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
 }
 
 export type Auth = ReturnType<typeof createAuth>;
+
+// Routes that hand out lasting power over the account take its password with the request, so a
+// script running on the app's own origin, holding the session cookie, cannot call them alone.
+const PASSWORD_PATHS = ["/api-key/create", "/oauth2/consent"].map((p) => `${AUTH_PATH}${p}`);
+
+// A refusal when a request to one of those routes lacks the signed-in person's password, else
+// undefined. Denying an AI client gives it nothing, so a consent that does not accept needs none.
+export async function passwordRefusal(request: Request, path: string, auth: Auth): Promise<Response | undefined> {
+  if (request.method !== "POST" || !PASSWORD_PATHS.includes(path)) return undefined;
+  const body = await readJsonBody<{ password?: unknown; accept?: unknown }>(request, { clone: true });
+  if (path.endsWith("/consent") && body?.accept !== true) return undefined;
+  if (typeof body?.password !== "string" || !body.password) return Response.json({ error: "enter your password to do this" }, { status: 403 });
+  try {
+    await auth.api.verifyPassword({ body: { password: body.password }, headers: request.headers });
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode === 401) return Response.json({ error: "sign in first" }, { status: 401 });
+    return Response.json({ error: "that password is not right" }, { status: 403 });
+  }
+  return undefined;
+}

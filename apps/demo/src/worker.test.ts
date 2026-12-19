@@ -95,7 +95,7 @@ describe("demo", () => {
 
   it("holds an API token to its cap", async () => {
     const person = await t.signUp("scripter@example.com");
-    const made = await t.as(person).fetch("/api/auth/api-key/create", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "script", metadata: { cap: "read" } }) });
+    const made = await t.as(person).fetch("/api/auth/api-key/create", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "script", password: person.password, metadata: { cap: "read" } }) });
     const { key } = (await made.json()) as { key: string };
     expect(await t.as({ token: key }).call("listMyOrganizations", {})).toEqual([]);
     const refused = await t.as({ token: key }).call("createOrganization", { name: "Nope" }).catch((e: unknown) => e);

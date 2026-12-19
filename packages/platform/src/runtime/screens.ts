@@ -54,7 +54,8 @@ const SCREENS: Record<ScreenPath, Screen> = {
   "/consent": {
     title: "Allow access",
     intro: "An AI app wants to use this app as you.",
-    fields: [],
+    // Asked again, so a script running on the app's own pages cannot allow a client by itself.
+    fields: [password("current-password", "Your password")],
     button: "Allow",
     links: [["#deny", "Deny"]],
   },
@@ -172,7 +173,7 @@ const actions = {
   },
   forgot: async v => { await post("/api/auth/request-password-reset", { email: v.email, redirectTo: "/reset?email=" + encodeURIComponent(v.email) }); say("If that address has an account, a reset link is on its way."); },
   reset: async v => { await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token") }); say("Your password is changed. Sign in with it now."); },
-  consent: async () => { follow(await post("/api/auth/oauth2/consent", { accept: true, oauth_query: oauthQuery })); },
+  consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, password: v.password, oauth_query: oauthQuery })); },
 };
 
 if (page === "consent") {
@@ -231,6 +232,7 @@ export function renderTokensScreen(appName: string, stylesheet: string | undefin
 <label class="platform-field"><span class="platform-label">Level</span><select class="platform-input" name="cap">
 <option value="read">read: look, never change</option><option value="create">create</option><option value="write">write</option><option value="delete">delete</option><option value="manage" selected>manage: all you can do</option></select></label>
 <label class="platform-field"><span class="platform-label">Expires after (days, 1 to 365)</span><input class="platform-input" name="days" type="number" min="1" max="365" value="90" required></label>
+<label class="platform-field"><span class="platform-label">Your password</span><input class="platform-input" name="password" type="password" autocomplete="current-password" required></label>
 <p class="platform-error" role="alert" hidden></p>
 <button class="platform-button" type="submit">Make a token</button></form>
 <div class="platform-message" role="status" hidden></div>
@@ -297,7 +299,7 @@ form.addEventListener("submit", async e => {
   if (!form.reportValidity()) return;
   const v = Object.fromEntries(new FormData(form));
   try {
-    const made = await post("/api/auth/api-key/create", { name: v.name, expiresIn: Number(v.days) * 86400, metadata: { cap: v.cap } });
+    const made = await post("/api/auth/api-key/create", { name: v.name, expiresIn: Number(v.days) * 86400, metadata: { cap: v.cap }, password: v.password });
     const note = document.createElement("p");
     note.textContent = "Copy it now; it is never shown again.";
     const code = document.createElement("p");

@@ -483,7 +483,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
   it("P36: an API token reads pages as its owner, capped, and a bad one is a 401", async () => {
     const owner = await signUp();
     const id = await point(owner);
-    const made = await send("/api/auth/api-key/create", { method: "POST", cookie: owner, body: { name: "pages", metadata: { cap: "read" } } });
+    const made = await send("/api/auth/api-key/create", { method: "POST", cookie: owner, body: { name: "pages", password: "a-long-password-1", metadata: { cap: "read" } } });
     const key = JSON.parse(made.text).key as string;
     const bearer = (k: string) => ({ headers: { authorization: `Bearer ${k}` } });
     expect(await send(`/doc/${id}`, bearer(key))).toMatchObject({ status: 200, text: `<h1>${id}</h1>` });
@@ -495,7 +495,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
 
   it("P37: an API token is only looked at on the API and pages, never on other paths", async () => {
     const owner = await signUp();
-    const made = await send("/api/auth/api-key/create", { method: "POST", cookie: owner, body: { name: "elsewhere" } });
+    const made = await send("/api/auth/api-key/create", { method: "POST", cookie: owner, body: { name: "elsewhere", password: "a-long-password-1" } });
     const key = JSON.parse(made.text).key as string;
     for (const path of ["/login", "/elsewhere"]) {
       const answer = await wired.fetch(new Request(`https://app.test${path}`, { headers: { authorization: `Bearer ${key}x` } }), env, ctx);
@@ -549,7 +549,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
     const session = await wired.fetch(new Request("https://app.test/api/auth/get-session", { headers: { cookie } }), env, ctx);
     const { user } = (await session.json()) as { user: { id: string } };
     await wired.fetch(new Request("https://app.test/doc/open/door", { headers: { cookie } }), { ...env, API_LIMIT }, ctx);
-    const made = await send("/api/auth/api-key/create", { method: "POST", cookie, body: { name: "limited" } });
+    const made = await send("/api/auth/api-key/create", { method: "POST", cookie, body: { name: "limited", password: "a-long-password-1" } });
     const key = JSON.parse(made.text).key as string;
     await wired.fetch(new Request("https://app.test/api/public/check?id=x", { headers: { authorization: `Bearer ${key}` } }), { ...env, API_LIMIT }, ctx);
     expect(keys[0]).toBe(user.id);

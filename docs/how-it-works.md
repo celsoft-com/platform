@@ -144,7 +144,7 @@ flowchart LR
 ### API tokens
 
 1. **On:** `"auth": { "apiTokens": true }` in `platform.jsonc`.
-2. **Making:** people make, list and revoke their own at `/tokens`, choosing a name, a lifetime of up to 365 days (90 by default) and a level cap.
+2. **Making:** people make, list and revoke their own at `/tokens`, choosing a name, a lifetime of up to 365 days (90 by default) and a level cap, and entering their password, which making one always needs.
 3. **Using:** scripts send `Authorization: Bearer <token>` to `/api/`; the request runs as the token's owner, with every access check capped at the token's level, an endpoint declared `{ level }` refusing a token capped below it, and a `read` token only reads.
 4. **Never on auth:** tokens are ignored on `/api/auth/*` and refused on `/mcp`.
 5. **Limits:** each token has its own allowance of `rateLimit` requests a minute, spent before it is looked up; a bad token also spends from its sender's address, so fake tokens cannot each get a fresh allowance.
@@ -153,7 +153,7 @@ flowchart LR
 
 1. **On:** `"mcp": true` in `platform.jsonc`, with auth on.
 2. **Tools:** each endpoint with `serve: ["mcp"]` or `serve: ["api", "mcp"]` is a tool named after the endpoint, described by its `description` and input schema.
-3. **Connecting:** an AI client such as Claude is given `https://<hostname>/mcp`; it registers itself, sends the person to `/login` and `/consent`, and gets a token.
+3. **Connecting:** an AI client such as Claude is given `https://<hostname>/mcp`; it registers itself, sends the person to `/login` and `/consent`, where they allow it with their password, and gets a token.
 4. **As the user:** every call runs with `app.requireUser()` returning the person who approved the client, and gets the same control point checks the API does.
 5. **Errors:** bad input, `EndpointError` and other failures come back as tool errors with a message, so the AI can correct itself.
 

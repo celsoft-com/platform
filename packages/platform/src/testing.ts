@@ -43,6 +43,8 @@ export interface Caller {
   id: string;
   email: string;
   cookie: string;
+  // Sent again where the app asks for it, such as making an API token or allowing an AI client.
+  password: string;
 }
 
 export interface Acting<App> {
@@ -135,7 +137,7 @@ export async function testApp<App extends TestableApp>(app: App, options: { dir?
   }
 
   const routes = Object.fromEntries(Object.entries(apiRoutes(app.endpoints)).map(([name, r]) => [name, [r.method, r.path] as const]));
-  const acting = (headers: Record<string, string>): Acting<App> => {
+  const acting = (headers: Record<string, string>, password?: string): Acting<App> => {
     const fetchAs = (path: string, init: RequestInit = {}) => send(withHeaders(new Request(new URL(path, TEST_URL), init), headers));
     let token: Promise<string> | undefined;
     let id = 0;
@@ -144,7 +146,7 @@ export async function testApp<App extends TestableApp>(app: App, options: { dir?
       fetch: fetchAs,
       async mcp(method, params = {}) {
         if (!headers.cookie) throw new Error("mcp needs a signed-in person: t.as(await t.signUp(email)).mcp(...)");
-        token ??= mcpToken(fetchAs);
+        token ??= mcpToken(fetchAs, password ?? "");
         const response = await fetchAs(MCP_PATH, {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${await token}` },
@@ -175,10 +177,10 @@ export async function testApp<App extends TestableApp>(app: App, options: { dir?
       const body = (await response.json()) as { user?: { id: string }; message?: string };
       if (!response.ok || !body.user) throw new Error(`sign-up of ${email} failed: ${response.status} ${body.message ?? JSON.stringify(body)}`);
       const cookie = response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
-      return { id: body.user.id, email, cookie };
+      return { id: body.user.id, email, cookie, password };
     },
     // A browser sends its page's origin with every form it posts, such as an upload.
-    as: (who) => acting("token" in who ? { authorization: `Bearer ${who.token}` } : { cookie: who.cookie, origin: TEST_URL }),
+    as: (who) => ("token" in who ? acting({ authorization: `Bearer ${who.token}` }) : acting({ cookie: who.cookie, origin: TEST_URL }, who.password)),
     // Ends the app's connections and drops the test's database, so a kept server holds none.
     async close() {
       await pool?.end();
@@ -271,7 +273,7 @@ const databaseUrl = (base: string, name: string) => base.replace("/postgres?", `
 
 // An access token for /mcp, got the way an AI client gets one: it registers, the signed-in person
 // authorizes and consents, and it trades the code for a token with PKCE.
-async function mcpToken(fetchAs: (path: string, init?: RequestInit) => Promise<Response>): Promise<string> {
+async function mcpToken(fetchAs: (path: string, init?: RequestInit) => Promise<Response>, password: string): Promise<string> {
   const json = { "content-type": "application/json" };
   const redirect = "http://localhost:1/callback";
   const resource = `${TEST_URL}${MCP_PATH}`;
@@ -290,7 +292,7 @@ async function mcpToken(fetchAs: (path: string, init?: RequestInit) => Promise<R
   const query = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope: "openid", state: "testApp", code_challenge: challenge, code_challenge_method: "S256", resource });
   const authorized = await step("authorize", await fetchAs(`/api/auth/oauth2/authorize?${query}`, { redirect: "manual" }));
   const consentAt = new URL(authorized.headers.get("location") ?? "", TEST_URL);
-  const consented = await step("consent", await fetchAs("/api/auth/oauth2/consent", { method: "POST", headers: json, body: JSON.stringify({ accept: true, oauth_query: consentAt.search.slice(1) }) }));
+  const consented = await step("consent", await fetchAs("/api/auth/oauth2/consent", { method: "POST", headers: json, body: JSON.stringify({ accept: true, password, oauth_query: consentAt.search.slice(1) }) }));
   const { url } = (await consented.json()) as { url: string };
   const code = new URL(url).searchParams.get("code");
   if (!code) throw new Error(`MCP sign-in got no code from consent: ${url}`);

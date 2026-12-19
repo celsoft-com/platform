@@ -33,9 +33,12 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-// Guessing passwords is limited per account, signing up per address.
+// Guessing passwords is limited per account, signing up per address; the routes that take the
+// signed-in person's password again are limited per address too.
 const LIMITED: Record<string, "email" | "ip"> = {
   [`${AUTH_PATH}/sign-in/email`]: "email",
+  [`${AUTH_PATH}/api-key/create`]: "ip",
+  [`${AUTH_PATH}/oauth2/consent`]: "ip",
   [`${AUTH_PATH}/request-password-reset`]: "email",
   [`${AUTH_PATH}/reset-password`]: "ip",
   [`${AUTH_PATH}/sign-up/email`]: "ip",

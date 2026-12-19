@@ -230,7 +230,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T7 | Unknown, altered, expired or revoked token | 401, even with a good cookie beside it |
 | T8 | Tokens off | A token is ignored; the token routes and screen answer 404 |
 | T9 | Lifetime | 90 days unless set; at most 365; never forever; updating a token is refused |
-| T10 | Making a token with other fields | Only name, lifetime and cap are kept; an unknown cap is a 400; signed out is a 401 |
+| T10 | Making a token with other fields | Only name, lifetime and cap are kept, besides the password it needs; an unknown cap is a 400; signed out is a 401 |
 | T11 | Someone else's tokens, or a token id that is no UUID | Not listed; cannot be read or revoked; a 404, never a server error |
 | T12 | Owner deleted, or cap changed in the table to no level | 401 |
 | T13 | Token on `/mcp` | 401; MCP takes only OAuth tokens |
@@ -238,6 +238,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T15 | `/tokens` | The tokens screen |
 | T16 | A token request | One query reads the key and its owner; the last use is written at most hourly |
 | T17 | A disabled token, or a banned owner | 401; a ban that has lapsed is not a refusal |
+| T18 | A session cookie alone, as a script on the app's own pages has | Making a token or allowing an AI client is a 403 without the person's password; every `/api/auth/admin/*` route is a 404 |
 
 ## Stored chains
 
