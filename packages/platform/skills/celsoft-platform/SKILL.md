@@ -253,7 +253,7 @@ With `"auth": { "organizations": true }`, the platform keeps organizations, team
 2. **From browsers:** the same under `/api/platform/`: `organizations`, `organizations/:id`, `organizations/:id/members`, `organizations/:id/invitations`, `invitations` (the caller's own), `invitations/:id/accept`, `invitations/:id` (decline), `organizations/:id/teams`, `teams/:id` and `teams/:id/members`.
 3. **Who may:** reading needs `read` on the organization's point, renaming `write`, deleting `delete`, inviting and removing others `manage`, creating teams `create`; a team's members need `manage` on its point. Anyone may leave, except the last admin.
 4. **Admins:** the creator is the first member of the Admins team; add others with `addToTeam(adminsTeamId, userId)`.
-5. **Invitations:** emailed with a link to `/login?invitation=<id>`, accepted by whoever signs in with that confirmed address; an invitation can name a team. Inviting an address again while its invitation is open renews it without another email, and one person sends at most 10 invitations a minute (429 over it).
+5. **Invitations:** emailed with a link to `/login?invitation=<id>`, accepted by whoever signs in with that confirmed address and then says Join there; an invitation can name a team. Inviting an address again while its invitation is open renews it without another email, and one person sends at most 10 invitations a minute (429 over it).
 6. **Leaving:** leaving or being removed deletes every grant to that person themselves on a point under the organization, so they also lose `manage` on what they created there.
 
 ## API tokens
