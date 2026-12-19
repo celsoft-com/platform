@@ -81,8 +81,11 @@ export async function findRedirect(db: Db, url: URL): Promise<Response | undefin
     order by (from_path = ${path}) desc, length(from_path) desc limit 1`);
   const found = (rows as { from_path: string; to_url: string; status: number; prefix: boolean }[])[0];
   if (!found) return undefined;
-  const rest = path.slice(found.from_path.length);
-  const target = new URL(found.to_url.replace(/\/$/, "") + rest || "/", url);
+  // The rest joins the target's path, which can never change its host, however it is spelled:
+  // /old/%2Fevil.example with a target of / stays on this site.
+  const target = new URL(found.to_url, url);
+  target.pathname = target.pathname.replace(/\/$/, "") + path.slice(found.from_path.length);
   if (url.search && !target.search) target.search = url.search;
-  return new Response(null, { status: Number(found.status), headers: { location: target.origin === url.origin ? target.pathname + target.search : target.href } });
+  // A browser reads a location starting // as another host.
+  return new Response(null, { status: Number(found.status), headers: { location: target.origin === url.origin ? `/${target.pathname.replace(/^\/+/, "")}${target.search}` : target.href } });
 }

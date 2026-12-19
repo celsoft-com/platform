@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createEmail } from "./email.js";
+import { cappedEmail, createEmail } from "./email.js";
 
 const message = { to: "a@example.com", subject: "Hi", text: "Hello" };
 
@@ -42,5 +42,21 @@ describe("createEmail", () => {
 
   it("explains a missing email setup", async () => {
     await expect(createEmail({}).send(message)).rejects.toThrow(/platform\.jsonc/);
+  });
+});
+
+describe("cappedEmail", () => {
+  it("drops mail to an address over its limit, whatever the spelling, and logs it", async () => {
+    const sent: string[] = [];
+    const keys: string[] = [];
+    const email = cappedEmail({ send: async (m) => void sent.push(m.to) }, { limit: async ({ key }) => (keys.push(key), { success: keys.filter((k) => k === key).length <= 1 }) });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await email.send(message);
+    await email.send({ ...message, to: " A@Example.com " });
+    await email.send({ ...message, to: "b@example.com" });
+    expect(sent).toEqual(["a@example.com", "b@example.com"]);
+    expect(keys).toEqual(["mail to a@example.com", "mail to a@example.com", "mail to b@example.com"]);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/dropped/);
+    warn.mockRestore();
   });
 });

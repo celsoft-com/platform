@@ -119,7 +119,7 @@ describe("with auth", () => {
     const AUTH_LIMIT = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: false }) };
     const response = await call("/api/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "A@B.com", password: "x" }) }, { AUTH_LIMIT });
     expect(response.status).toBe(429);
-    expect(keys).toEqual(["/api/auth/sign-in/email:a@b.com"]);
+    expect(keys).toEqual(["/api/auth/sign-in/email:a@b.com unknown"]);
   });
 });
 

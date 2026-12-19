@@ -36,6 +36,8 @@ const WRANGLER: Wrangler = {
   migrations: [{ tag: "live-rooms-v1", new_sqlite_classes: ["LiveRoom"] }],
   ratelimits: [
     { name: "AUTH_LIMIT", simple: { limit: 10, period: 60 } },
+    { name: "AUTH_CLIENT_LIMIT", simple: { limit: 100, period: 60 } },
+    { name: "constructor", simple: { limit: 1, period: 60 } },
     { name: "API_LIMIT", simple: { limit: 1200, period: 60 } },
   ],
 };
@@ -340,7 +342,7 @@ describe("deploying to prod", () => {
     expect(binding("r2_bucket")).toEqual([{ type: "r2_bucket", name: "FILES", bucket_name: "pages--files" }]);
     // A Durable Object binding into another Worker, such as the instance's own state, is never taken.
     expect(binding("durable_object_namespace")).toEqual([{ type: "durable_object_namespace", name: "LIVE", class_name: "LiveRoom" }]);
-    expect(binding("ratelimit").map((b: { namespace_id: string }) => b.namespace_id)).toEqual([await namespaceId("pages"), await namespaceId("pages:api")]);
+    expect(binding("ratelimit").map((b: { namespace_id: string }) => b.namespace_id)).toEqual([await namespaceId("pages"), await namespaceId("pages:auth-client"), await namespaceId("pages:api")]);
     expect(binding("secret_text").map((b: { name: string }) => b.name).sort()).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
     const vars = Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
     expect(vars).toMatchObject({ APP_NAME: "pages", APP_URL: "https://pages.acme.dev", EMAIL_MODE: "send", EMAIL_FROM: "noreply@pages.acme.dev", DEPLOY_COMMIT: COMMIT, DEPLOY_TARGET: "production" });

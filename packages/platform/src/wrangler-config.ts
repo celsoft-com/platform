@@ -27,6 +27,8 @@ export function placementRegion(neonRegion: string): string | undefined {
 }
 
 export const AUTH_LIMIT = { limit: 10, period: 60 } as const;
+// One client's ceiling across every account it signs in to or resets.
+export const AUTH_CLIENT_LIMIT = { limit: 100, period: 60 } as const;
 
 // Wrangler deploys this generated module, which exports the app's handler and the live room
 // class, so the app's own worker file never has to export platform code. It and the Wrangler
@@ -85,7 +87,12 @@ export function wranglerConfig({ config, worker, hostname, accountId, hyperdrive
     durable_objects: { bindings: [{ name: "LIVE", class_name: "LiveRoom" }] },
     migrations: [{ tag: "live-rooms-v1", new_sqlite_classes: ["LiveRoom"] }],
     ratelimits: [
-      ...(auth ? [{ name: "AUTH_LIMIT", namespace_id: namespaceId(worker), simple: AUTH_LIMIT }] : []),
+      ...(auth
+        ? [
+            { name: "AUTH_LIMIT", namespace_id: namespaceId(worker), simple: AUTH_LIMIT },
+            { name: "AUTH_CLIENT_LIMIT", namespace_id: namespaceId(`${worker}:auth-client`), simple: AUTH_CLIENT_LIMIT },
+          ]
+        : []),
       { name: "API_LIMIT", namespace_id: namespaceId(`${worker}:api`), simple: { limit: config.rateLimit, period: 60 } },
     ],
   };

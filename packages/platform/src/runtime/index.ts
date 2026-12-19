@@ -4,8 +4,8 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { createAccess, hashToken, LINK_HEADER, linkTarget, MAX_LINKS, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
-import { AUTH_PATH, createAuth, type Auth } from "./auth.js";
-import { createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
+import { AUTH_PATH, createAuth, pinResetRedirect, touchesOwner, type Auth } from "./auth.js";
+import { cappedEmail, createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
 import { apiHandler, getMatcher, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
@@ -63,6 +63,8 @@ export interface PlatformBindings extends EmailBindings, FilesBindings {
   // "open" lets anyone sign up; otherwise sign-up needs an invitation once the app has an account.
   AUTH_SIGNUP?: string;
   AUTH_LIMIT?: RateLimiter;
+  // The ceiling on one client across every limited auth route.
+  AUTH_CLIENT_LIMIT?: RateLimiter;
   API_LIMIT?: RateLimiter;
   LIVE?: LiveNamespace;
   LIVE_ROOMS?: string;
@@ -350,7 +352,7 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
       return (db ??= drizzle((pool ??= trace ? trace.wrap(openPool(env.DB.connectionString)) : openPool(env.DB.connectionString)), { schema: options.schema ?? ({} as Schema) }));
     },
     get email() {
-      return (email ??= createEmail(env));
+      return (email ??= cappedEmail(createEmail(env), env.AUTH_LIMIT));
     },
     get files() {
       return (files ??= createFiles(env));
@@ -413,6 +415,7 @@ function asCaller<Env extends PlatformBindings, Schema extends Record<string, un
     origin,
     appName,
     waitUntil: (promise) => resources.waitUntil(promise),
+    limiter: env.AUTH_LIMIT,
   };
 
   const app: AppContext<Env, Schema> = {
@@ -590,7 +593,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   if (request.method === "GET" && isScreen(path)) return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
-  if (await rateLimited(request, path, env.AUTH_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
+  if (await rateLimited(request, path, env.AUTH_LIMIT, env.AUTH_CLIENT_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
   if (path === LINK_EXCHANGE_PATH) {
     if (env.ACCESS !== "on") return json({ error: "not found" }, 404);
     return exchangeLink(request, url, app.db as NodePgDatabase<Record<string, unknown>>);
@@ -623,6 +626,10 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   if (env.MCP !== "on" && MCP_AUTH_PATHS.some((p) => path.startsWith(`${AUTH_PATH}${p}`))) return json({ error: "not found" }, 404);
   const guarded = await guardTokenRoutes(request, path, env.AUTH_API_TOKENS === "on");
   if (guarded instanceof Response) return guarded;
+  if (path.startsWith(`${AUTH_PATH}/admin/`) && (await touchesOwner(request, path, app.db as unknown as NodePgDatabase<Record<string, unknown>>, (await app.session())?.user.id))) {
+    return json({ error: "only an owner may act on an owner's account or make someone an owner" }, 403);
+  }
+  if (path === `${AUTH_PATH}/request-password-reset` && request.method === "POST") return app.auth.handler(await pinResetRedirect(request));
   if (path.startsWith(`${AUTH_PATH}/`)) return app.auth.handler(guarded ?? request);
 
   if (needsSession(path)) await app.requireUser();

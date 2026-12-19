@@ -420,6 +420,9 @@ interface Bundle {
 
 const VAR = /^[A-Z][A-Z0-9_]*$/;
 
+// The rate limits a framework asks for, each in a namespace of its own named from the Worker's.
+const RATE_LIMITS: Record<string, string> = { AUTH_LIMIT: "", AUTH_CLIENT_LIMIT: ":auth-client", API_LIMIT: ":api" };
+
 export async function scriptForm(input: {
   worker: string;
   wrangler: Wrangler;
@@ -441,7 +444,7 @@ export async function scriptForm(input: {
     ...(input.hyperdrive ? [{ type: "hyperdrive", name: "DB", id: input.hyperdrive }] : []),
     ...(input.bucket ? [{ type: "r2_bucket", name: "FILES", bucket_name: input.bucket }] : []),
     ...objects.map((b) => ({ type: "durable_object_namespace", name: b.name, class_name: b.class_name })),
-    ...(await Promise.all((w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:api`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
+    ...(await Promise.all((w.ratelimits ?? []).filter((r) => Object.hasOwn(RATE_LIMITS, r.name)).map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(`${input.worker}${RATE_LIMITS[r.name]}`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
   ];
   const steps = pendingMigrations(w.migrations ?? [], input.migrationTag);

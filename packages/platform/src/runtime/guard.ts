@@ -33,21 +33,27 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-// Guessing passwords is limited per account, signing up per address.
-const LIMITED: Record<string, "email" | "ip"> = {
-  [`${AUTH_PATH}/sign-in/email`]: "email",
-  [`${AUTH_PATH}/request-password-reset`]: "email",
+// Guessing passwords is limited per account from each address, so posts from elsewhere never lock
+// its owner out; asking for confirmation mail again, per address mailed; signing up and resetting,
+// per client. Every client also has one ceiling across all of them, so it cannot try a password
+// against every account.
+const LIMITED: Record<string, "email and ip" | "email" | "ip"> = {
+  [`${AUTH_PATH}/sign-in/email`]: "email and ip",
+  [`${AUTH_PATH}/request-password-reset`]: "email and ip",
+  [`${AUTH_PATH}/send-verification-email`]: "email",
   [`${AUTH_PATH}/reset-password`]: "ip",
   [`${AUTH_PATH}/sign-up/email`]: "ip",
 };
 
-export async function rateLimited(request: Request, pathname: string, limiter: RateLimiter | undefined): Promise<boolean> {
+export async function rateLimited(request: Request, pathname: string, limiter: RateLimiter | undefined, clientLimiter?: RateLimiter): Promise<boolean> {
   const by = LIMITED[pathname];
   if (!limiter || !by || request.method !== "POST") return false;
-  let subject = request.headers.get("cf-connecting-ip") ?? "unknown";
-  if (by === "email") {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (clientLimiter && !(await clientLimiter.limit({ key: `auth ${ip}` })).success) return true;
+  let subject = ip;
+  if (by !== "ip") {
     const body = await readJsonBody<{ email?: unknown }>(request, { clone: true });
-    if (typeof body?.email === "string") subject = body.email.trim().toLowerCase();
+    if (typeof body?.email === "string") subject = by === "email" ? body.email.trim().toLowerCase() : `${body.email.trim().toLowerCase()} ${ip}`;
   }
   return !(await limiter.limit({ key: `${pathname}:${subject}` })).success;
 }

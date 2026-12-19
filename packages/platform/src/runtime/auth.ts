@@ -11,6 +11,7 @@ import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { sql } from "drizzle-orm";
 import { useInvite } from "./invites.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { readJsonBody, UUID } from "./shared.js";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
 
@@ -116,3 +117,34 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
 }
 
 export type Auth = ReturnType<typeof createAuth>;
+
+const isOwner = (role: unknown) => typeof role === "string" && role.split(",").some((r) => r.trim() === OWNER_ROLE);
+
+// Better Auth lets every admin role act on any account. Only an owner may act on an owner's
+// account, its sessions included, or give anyone the owner role.
+export async function touchesOwner(request: Request, path: string, db: NodePgDatabase<Record<string, unknown>>, callerId: string | undefined): Promise<boolean> {
+  if (request.method !== "POST" || !callerId || !path.startsWith(`${AUTH_PATH}/admin/`) || path === `${AUTH_PATH}/admin/has-permission`) return false;
+  const body = await readJsonBody<{ userId?: unknown; sessionToken?: unknown; role?: unknown; data?: { role?: unknown } }>(request, { clone: true });
+  const target = typeof body?.userId === "string" && UUID.test(body.userId) ? body.userId : null;
+  const token = typeof body?.sessionToken === "string" ? body.sessionToken : null;
+  const [row] = (
+    await db.execute(sql`select (select role from "user" where id = ${callerId}::uuid) as caller,
+      (select role from "user" where id = ${target}::uuid) as target,
+      (select u.role from "session" s join "user" u on u.id = s.user_id where s.token = ${token}) as holder`)
+  ).rows as { caller: string | null; target: string | null; holder: string | null }[];
+  if (isOwner(row?.caller)) return false;
+  const granted = [body?.role, body?.data?.role].flat();
+  return isOwner(row?.target) || isOwner(row?.holder) || granted.some(isOwner);
+}
+
+export const RESET_SCREEN = "/reset";
+
+// The reset link always leads to the reset screen, so it can never carry its token anywhere else.
+export async function pinResetRedirect(request: Request): Promise<Request> {
+  const body = await readJsonBody<Record<string, unknown>>(request);
+  const email = typeof body?.email === "string" ? body.email : undefined;
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const redirectTo = email === undefined ? RESET_SCREEN : `${RESET_SCREEN}?email=${encodeURIComponent(email)}`;
+  return new Request(request.url, { method: "POST", headers, body: JSON.stringify({ ...body, redirectTo }) });
+}
