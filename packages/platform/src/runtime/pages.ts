@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { escape, htmlDocument } from "./html.js";
+import { escape, platformPage } from "./html.js";
 import { RESERVED } from "./routes.js";
 import { refusal } from "./endpoint-error.js";
 import { checkAccessDeclaration, requireAccess, type AnyApp, type EndpointAccess } from "./endpoints.js";
@@ -219,11 +219,11 @@ export function pageServer(pages: readonly Page[]): PageServer | undefined {
     async handle(request, url, app, canSignIn, cache, moved) {
       const claim = claimOf(url.pathname);
       if (!claim) return undefined;
-      if (request.method !== "GET" && request.method !== "HEAD") return html(errorPage(405, "This page can only be read."), 405, { allow: "GET, HEAD" });
+      if (request.method !== "GET" && request.method !== "HEAD") return errorPage(405, "This page can only be read.", { allow: "GET, HEAD" });
       // A missing page and a refused one get the same answer, so neither says which paths hold something.
       // A path that moved goes where it went, whether its route is missing or answers 404.
       const own = notFounds.get(claim);
-      const refuse = async () => (await moved?.(url)) ?? (own ? asNotFound(await own(request)) : html(refusedPage(url, canSignIn && !(await app.session().catch(() => null))), 404));
+      const refuse = async () => (await moved?.(url)) ?? (own ? asNotFound(await own(request)) : refusedPage(url, canSignIn && !(await app.session().catch(() => null))));
       const matched = routeOf(claim, url.pathname);
       if (!matched) return refuse();
       const { found, parts } = matched;
@@ -270,7 +270,7 @@ export function pageServer(pages: readonly Page[]): PageServer | undefined {
           console.log(`page ${url.pathname} not found: ${refused.message}`);
           return refuse();
         }
-        return html(errorPage(refused.status, refused.message), refused.status);
+        return errorPage(refused.status, refused.message);
       }
       const response = typeof answer === "string" ? html(answer, 200) : answer;
       if (key && response.status === 200 && !response.headers.has("set-cookie")) {
@@ -344,25 +344,26 @@ function withCacheState(response: Response, state: "hit" | "miss"): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function html(body: string, status: number, headers: Record<string, string> = {}): Response {
-  return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...headers } });
+// A page's own HTML: its scripts and framing are the app's to decide.
+function html(body: string, status: number): Response {
+  return new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 }
 
-function errorPage(status: number, message: string, extra = ""): string {
-  return htmlDocument({ title: String(status), body: `<h1>${status}</h1><p>${escape(message)}</p>${extra}<p><a href="/">Home</a></p>` });
+function errorPage(status: number, message: string, headers: Record<string, string> = {}, extra = "", script?: string): Response {
+  return platformPage({ title: String(status), body: `<h1>${status}</h1><p>${escape(message)}</p>${extra}<p><a href="/">Home</a></p>`, script }, status, headers);
 }
 
 // The one 404 page, for any path outside /api/ that nothing answers, as for a missing page.
-export const notFoundPage = (url: URL, signedOut: boolean) => html(refusedPage(url, signedOut), 404);
+export const notFoundPage = (url: URL, signedOut: boolean) => refusedPage(url, signedOut);
 
 // The one answer for a page that is missing or refused. A signed-out visitor is offered sign-in
 // and sign-up, which return here, and is never sent anywhere unasked. Its script takes a `link=`
 // token from the fragment, which never reaches the server, drops it from the address so a refused
 // link never loops, has the platform keep it as a cookie, then reloads.
-function refusedPage(url: URL, signedOut: boolean): string {
+function refusedPage(url: URL, signedOut: boolean): Response {
   const next = encodeURIComponent(url.pathname + url.search);
   const offer = signedOut ? `<p><a href="/login?next=${escape(next)}">Sign in</a> or <a href="/signup?next=${escape(next)}">sign up</a></p>` : "";
-  const script = `<script>
+  const script = `
 (() => {
   const parts = location.hash.replace(/^#/, "").split("&");
   const found = parts.find((p) => p.startsWith("link="));
@@ -372,6 +373,6 @@ function refusedPage(url: URL, signedOut: boolean): string {
   fetch(${JSON.stringify(LINK_EXCHANGE_PATH)}, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ link: found.slice(5) }) })
     .then((r) => { if (r.ok) location.reload(); }, () => {});
 })();
-</script>`;
-  return errorPage(404, "There is nothing here.", offer + script);
+`;
+  return errorPage(404, "There is nothing here.", {}, offer, script);
 }

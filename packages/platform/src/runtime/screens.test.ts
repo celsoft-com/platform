@@ -1,6 +1,6 @@
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
-import { renderScreen, SCREEN_PATHS } from "./screens.js";
+import { renderInvitesScreen, renderScreen, renderTokensScreen, SCREEN_PATHS } from "./screens.js";
 
 // Each screen rendered as the browser gets it, its own script run in a DOM, with the network
 // recorded instead of reached.
@@ -27,6 +27,24 @@ describe("screens", () => {
       for (const a of document.querySelectorAll("a[data-carry]")) expect(a.getAttribute("href"), path).toContain("next=%2Fadmin");
       await window.happyDOM.close();
     }
+  });
+
+  it("refuse framing, run only their own script, and send their address to no one", async () => {
+    const screens = [...SCREEN_PATHS.map((path) => renderScreen(path, "Notes", "https://cdn.example/app.css")), renderTokensScreen("Notes", undefined), renderInvitesScreen("Notes", undefined)];
+    for (const response of screens) {
+      const policy = response.headers.get("content-security-policy")!;
+      const nonce = /<script nonce="([^"]+)">/.exec(await response.text())?.[1];
+      expect(nonce).toBeTruthy();
+      expect(policy).toContain(`script-src 'nonce-${nonce}'`);
+      expect(policy).toContain("frame-ancestors 'none'");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    }
+    expect(screens[0]!.headers.get("content-security-policy")).toContain("style-src 'self' 'unsafe-inline' https://cdn.example;");
+    expect(screens.at(-1)!.headers.get("content-security-policy")).toContain("style-src 'self' 'unsafe-inline';");
+    const twice = [renderScreen("/login", "Notes", undefined), renderScreen("/login", "Notes", undefined)].map((r) => r.headers.get("content-security-policy"));
+    expect(twice[0]).not.toBe(twice[1]);
   });
 
   it("consent posts Allow and Deny to the OAuth server, keeping the signed query", async () => {

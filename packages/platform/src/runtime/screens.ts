@@ -1,5 +1,5 @@
 import type { ConsentClient } from "./connections.js";
-import { escape, htmlDocument } from "./html.js";
+import { escape, platformPage } from "./html.js";
 // Sign-in, sign-up and password screens every app with auth gets. Class names are part of the
 // public interface: an app restyles them with its own stylesheet, loaded after this one.
 
@@ -98,7 +98,7 @@ export function renderScreen(path: ScreenPath, appName: string, stylesheet: stri
     .join("");
   // A link to another screen carries the query along; an in-page action such as #deny is no link to carry.
   const links = screen.links.map(([href, text]) => (href.startsWith("#") ? `<a href="${href}" data-action="${href.slice(1)}">${text}</a>` : `<a href="${href}" data-carry>${text}</a>`)).join("");
-  const html = htmlDocument({
+  return platformPage({
     title: screen.title,
     appName,
     stylesheet,
@@ -116,7 +116,6 @@ ${intro ? `<p class="platform-intro">${intro}</p>` : ""}
 <nav class="platform-links">${links}</nav>
 </main>`,
   });
-  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
 const STYLE = `
@@ -247,7 +246,7 @@ if (page === "login" && !oauthQuery) fetch("/api/auth/get-session", { credential
 export const TOKENS_PATH = "/tokens";
 
 export function renderTokensScreen(appName: string, stylesheet: string | undefined): Response {
-  const html = htmlDocument({
+  return platformPage({
     title: "API tokens",
     appName,
     stylesheet,
@@ -270,7 +269,6 @@ export function renderTokensScreen(appName: string, stylesheet: string | undefin
 <nav class="platform-links"><a href="/">Back to the app</a></nav>
 </main>`,
   });
-  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
 const TOKENS_STYLE = `
@@ -347,7 +345,7 @@ load();
 
 // The invitations screen: the owner and admins invite an address to sign up, and revoke open ones.
 export function renderInvitesScreen(appName: string, stylesheet: string | undefined): Response {
-  const html = htmlDocument({
+  return platformPage({
     title: "Invitations",
     appName,
     stylesheet,
@@ -367,7 +365,6 @@ export function renderInvitesScreen(appName: string, stylesheet: string | undefi
 <nav class="platform-links"><a href="/">Back to the app</a></nav>
 </main>`,
   });
-  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
 const INVITES_SCRIPT = `
@@ -427,7 +424,7 @@ load().catch(fail);
 // The connected apps screen: each AI client the signed-in person allowed over MCP, where its access
 // goes and its level, and revoking it.
 export function renderConnectedAppsScreen(appName: string, stylesheet: string | undefined): Response {
-  const html = htmlDocument({
+  return platformPage({
     title: "Connected apps",
     appName,
     stylesheet,
@@ -444,7 +441,6 @@ export function renderConnectedAppsScreen(appName: string, stylesheet: string | 
 <nav class="platform-links"><a href="/">Back to the app</a></nav>
 </main>`,
   });
-  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
 const CONNECTED_APPS_SCRIPT = `
