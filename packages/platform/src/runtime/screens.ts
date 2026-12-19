@@ -157,8 +157,31 @@ function follow(data) {
 
 async function finish() {
   const invitation = params.get("invitation");
-  if (invitation) await post("/api/platform/invitations/" + encodeURIComponent(invitation) + "/accept", {}).catch(() => {});
+  if (invitation && await askToJoin(invitation)) return;
   location.assign(next);
+}
+
+// An invitation in the address joins an organization only once the person says so here, so a link
+// someone else sent never joins them unasked. False when it is not one of theirs.
+async function askToJoin(id) {
+  const mine = await fetch("/api/platform/invitations", { credentials: "same-origin" }).then(r => r.ok ? r.json() : []).catch(() => []);
+  const found = Array.isArray(mine) && mine.find(i => i && i.id === id);
+  if (!found) return false;
+  const join = Object.assign(document.createElement("button"), { type: "button", className: "platform-button", textContent: "Join " + found.organization });
+  const later = Object.assign(document.createElement("a"), { href: next, textContent: "Not now" });
+  const failed = Object.assign(document.createElement("p"), { className: "platform-error", role: "alert", hidden: true });
+  const links = Object.assign(document.createElement("nav"), { className: "platform-links" });
+  links.append(later);
+  join.addEventListener("click", async () => {
+    join.disabled = true;
+    failed.hidden = true;
+    try {
+      await post("/api/platform/invitations/" + encodeURIComponent(id) + "/accept", {});
+      location.assign(next);
+    } catch (err) { failed.textContent = err.message; failed.hidden = false; join.disabled = false; }
+  });
+  say((found.invitedBy || "Someone") + " invited you to join " + found.organization + (found.team ? ", in the team " + found.team : "") + ".", failed, join, links);
+  return true;
 }
 
 const actions = {
