@@ -6,7 +6,8 @@ import { z } from "zod";
 import { names, ownMail, type App, type Target } from "./apps.ts";
 import { CloudflareFailure, EXPIRY_RULE, MissingPermission, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv, Wrangler } from "./deploy.ts";
-import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, list, mailOwner, missingMailRecords, notOurs, sendingKey, sendKeyName, type Bucket } from "./resources.ts";
+import type { MailerProps } from "./mailer.ts";
+import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, keysOf, list, mailOwner, missingMailRecords, notOurs, type Bucket } from "./resources.ts";
 import type { Say, Wait } from "./runs.ts";
 
 // What an app's last deploy learned from its config and its build, kept on the app, from which its
@@ -28,7 +29,7 @@ const factsShape = z.object({
   limits: z.array(z.object({ name: z.string(), limit: z.number(), period: z.number() })),
   // The app's own secrets, by name.
   secrets: z.array(z.string()),
-  mail: z.object({ from: z.string(), to: z.array(z.string()), domain: z.string().optional(), key: z.string().optional() }).nullable(),
+  mail: z.object({ from: z.string(), to: z.array(z.string()), sends: z.boolean() }).nullable(),
 });
 export type Facts = z.output<typeof factsShape>;
 
@@ -65,6 +66,8 @@ type Binding =
   // Its connection's id is known only once that is made.
   | { type: "hyperdrive"; name: string }
   | { type: "r2_bucket"; name: string; bucket_name: string }
+  // To the instance's own Worker, whose name an upload adds.
+  | { type: "service"; name: string; entrypoint: "Mailer"; props: MailerProps }
   | { type: "durable_object_namespace"; name: string; class_name: string }
   | { type: "ratelimit"; name: string; namespace_id: string; simple: { limit: number; period: number } };
 
@@ -78,8 +81,8 @@ export interface Setup {
   bindings: Binding[];
   // By name: the platform's own, then the app's.
   secrets: string[];
-  // The key its Worker sends email with, and the domain that key sends from.
-  sending?: { key: string; domain: string };
+  // The domain its Worker sends email from, unless it only captures.
+  sending?: string;
   // Who signs in to the instance for it.
   admins: string[];
 }
@@ -90,6 +93,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
   const prod = target.kind === "prod";
   const buckets = bucketsOf(app.name, target, facts);
   const mail = facts.mail;
+  const from = mail && fromAddress(app, mail.from);
   const vars: Record<string, string> = {
     ...facts.vars,
     APP_URL: `https://${hostname}`,
@@ -98,7 +102,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
     DEPLOY_AT: facts.at,
     DEPLOY_COMMIT: facts.commit,
     DEPLOY_BRANCH: facts.ref,
-    ...(mail ? { EMAIL_MODE: prod ? "send" : "capture", EMAIL_FROM: fromAddress(app, mail.from), ...(!prod && mail.key ? { EMAIL_SEND_TO: mail.to.join(",") } : {}) } : {}),
+    ...(mail ? { EMAIL_MODE: prod ? "send" : "capture", EMAIL_FROM: from!, ...(!prod && mail.sends ? { EMAIL_SEND_TO: mail.to.join(",") } : {}) } : {}),
     ...(facts.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
   };
   return {
@@ -111,11 +115,12 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
       { type: "version_metadata", name: "CF_VERSION_METADATA" },
       ...(facts.database ? [{ type: "hyperdrive" as const, name: "DB" }] : []),
       ...buckets.map((b) => ({ type: "r2_bucket" as const, name: b.binding, bucket_name: b.name })),
+      ...(mail?.sends ? [{ type: "service" as const, name: "EMAIL", entrypoint: "Mailer" as const, props: { from: from!, ...(prod ? {} : { sendTo: mail.to }) } }] : []),
       ...facts.objects.map((o) => ({ type: "durable_object_namespace" as const, ...o })),
       ...(await Promise.all(facts.limits.map(async ({ name, ...simple }) => ({ type: "ratelimit" as const, name, namespace_id: await namespaceId(name === "AUTH_LIMIT" ? n.worker : `${n.worker}:api`), simple })))),
     ],
-    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(mail?.key ? ["EMAIL_API_KEY"] : []), ...facts.secrets],
-    ...(mail?.key ? { sending: { key: sendKeyName(hostname, mail.from), domain: mail.from } } : {}),
+    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...facts.secrets],
+    ...(mail?.sends ? { sending: mail.from } : {}),
     admins: prod ? app.admins : [],
   };
 }
@@ -141,8 +146,7 @@ export type Problem = { what: string } & (
 
 const quiet: Say = { doing: async () => {}, done: async () => {}, warn: async () => {} };
 
-// Reads the real setup back and compares it with the description, changing nothing. `facts` is changed
-// by a fix that makes a sending domain or key again, for the caller to keep.
+// Reads the real setup back and compares it with the description, changing nothing.
 export async function look(env: DeployEnv, app: App, target: Target, facts: Facts): Promise<Problem[]> {
   const setup = await describe(app, target, facts);
   const { cf, account } = env;
@@ -168,7 +172,7 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
       }
     }
     for (const name of setup.secrets) {
-      if (held.has(name) || name === "EMAIL_API_KEY") continue;
+      if (held.has(name)) continue;
       const what = `the Worker ${worker} has no secret ${name}`;
       if (facts.secrets.includes(name) && !env.appSecrets[name]) problems.push({ what, by: "person", todo: `Set ${name} under the app's Secrets, then deploy the app.` });
       else problems.push({ what, by: "deploy" });
@@ -176,8 +180,10 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
     await lookAddress(env, app, target, worker, hostname, problems);
     // A preview emails from the domain prod does, which may have changed, and gone, since its own deploy.
     const from = app.sending ?? ownMail(app);
-    if (target.kind === "preview" && setup.sending && facts.mail!.from !== from) problems.push({ what: `the Worker ${worker} sends email from ${facts.mail!.from}, and ${app.name} from ${from} now`, by: "deploy" });
-    else if (setup.sending) await lookSending(env, app, setup, facts, held.has("EMAIL_API_KEY"), problems);
+    if (target.kind === "preview" && setup.sending && setup.sending !== from) problems.push({ what: `the Worker ${worker} sends email from ${setup.sending}, and ${app.name} from ${from} now`, by: "deploy" });
+    else if (setup.sending) await lookSending(env, app, setup.sending, problems);
+    // The key of a Worker that lost its way to the Mailer goes once a deploy gave it that back.
+    if (!setup.sending || held.get("EMAIL")?.type === "service") await lookKeys(env, setup, facts, held.has("EMAIL_API_KEY"), problems);
   }
 
   if (setup.admins.length && env.access) {
@@ -256,9 +262,7 @@ async function lookAddress(env: DeployEnv, app: App, target: Target, worker: str
   if ((await cf.workersDev(account, worker)).enabled) problems.push({ what: `the Worker ${worker} is served at a workers.dev address too`, by: "now", fix: async () => (await cf.setWorkersDev(account, worker, false), `Took ${worker} off its workers.dev address; only ${hostname} serves it.`) });
 }
 
-async function lookSending(env: DeployEnv, app: App, setup: Setup, facts: Facts, held: boolean, problems: Problem[]): Promise<void> {
-  const { domain: name, key } = setup.sending!;
-  const mail = facts.mail!;
+async function lookSending(env: DeployEnv, app: App, name: string, problems: Problem[]): Promise<void> {
   if (!env.resend) return void problems.push({ what: `${app.name} cannot send email, since this instance has no Resend key`, by: "person", todo: "The super admin adds one in Settings, Email." });
   const resend = env.resend;
   const domain = await resend.findDomain(name);
@@ -279,23 +283,20 @@ async function lookSending(env: DeployEnv, app: App, setup: Setup, facts: Facts,
     if (owner) problems.push({ what, by: "waiting", ask: () => resend.verify(domain.id), todo: "It usually does within the hour, and this goes away by itself once it has; https://resend.com/domains shows which record it is waiting for." });
     else problems.push({ what, by: "person", todo: "Finish its verification in Resend, Domains (https://resend.com/domains)." });
   }
-  const real = (await resend.keys()).find((k) => k.id === mail.key);
-  if (held && real && mail.domain === domain.id) return;
+}
+
+// A key of the Worker's own, as instances before the Mailer gave, sends as any app: none keeps one.
+async function lookKeys(env: DeployEnv, { worker, hostname }: Setup, facts: Facts, held: boolean, problems: Problem[]): Promise<void> {
+  const secret = held && !facts.secrets.includes("EMAIL_API_KEY");
+  if (!facts.mail && !secret) return;
+  if (!secret && !(env.resend && (await keysOf(env.resend, [hostname])).length)) return;
   problems.push({
-    what: `${setup.worker}'s own key for sending email from ${name} is missing`,
+    what: `the Worker ${worker} still has a Resend key of its own, which could send as any app`,
     by: "now",
     fix: async () => {
-      const made = await sendingKey(resend, setup.hostname, domain, undefined);
-      try {
-        await env.cf.setSecret(env.account, setup.worker, "EMAIL_API_KEY", made.token!);
-      } catch (error) {
-        // A key no Worker holds would read as in place the next time.
-        await resend.deleteKey(made.key).catch(() => undefined);
-        throw error;
-      }
-      facts.mail = { ...mail, domain: domain.id, key: made.key };
-      await dropKeys(resend, [setup.hostname], made.key);
-      return `Made ${setup.worker} a new key for sending email from ${name} (${key}), since its own was missing.`;
+      if (env.resend) await dropKeys(env.resend, [hostname]);
+      if (secret) await env.cf.deleteSecret(env.account, worker, "EMAIL_API_KEY");
+      return `Deleted ${worker}'s own Resend key${facts.mail ? "; it sends email through the instance now" : ""}.`;
     },
   });
 }

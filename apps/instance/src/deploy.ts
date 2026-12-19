@@ -6,6 +6,7 @@ import { builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, settle, targ
 import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
 import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
+import { MAILER_FRAMEWORK, oldFramework, precedes } from "./mailer.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
@@ -42,8 +43,8 @@ export interface Builder {
 
 export interface DeployEnv {
   account: string;
-  // The instance's own Worker, whose build machine is checked before one is started.
-  script?: string;
+  // The instance's own Worker, whose build machine is checked before one is started, and which apps' email goes through.
+  script: string;
   // Where the instance answers, for the links it puts on commits.
   host: string;
   cf: Cloudflare;
@@ -165,8 +166,8 @@ export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run:
 }
 
 // Whether what earlier steps kept is from a version of the instance that kept less: going on from it
-// would take an app that sends email for one that sends none.
-const older = ({ step, carry }: Progress) => (step > 0 && carry.features?.email && !carry.mail) || (step >= MACHINE_DONE && !carry.facts);
+// would take an app that sends email for one that sends none, or give it a key instead of the Mailer.
+const older = ({ step, carry }: Progress) => (step > 0 && carry.features?.email && carry.mail?.sends === undefined) || (step >= MACHINE_DONE && !carry.facts);
 
 async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   const say = new Reporter(run, save, env.now);
@@ -242,7 +243,7 @@ async function checkStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run)
   return true;
 }
 
-// One look at the app's setup, as app-setup.ts says, keeping on the app what a fix learned.
+// One look at the app's setup, as app-setup.ts says, keeping its facts on the app.
 async function converge({ env, app, run, say, carry, patch }: Pick<Step, "env" | "app" | "run" | "say" | "carry" | "patch">, facts: Facts) {
   carry.facts = facts;
   const key = targetKey(run.target);
@@ -314,9 +315,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   // Email first: a sending domain Resend has no room for stops the run before anything changes.
   if (f.email) {
     await say.doing("Preparing its email");
-    const { mail, token } = await prepareEmail(env, app, f, target, workerSecrets.includes("EMAIL_API_KEY") ? factsOf({ ...app, ...patch }, target)?.mail ?? undefined : undefined, say);
-    carry.mail = mail;
-    if (token) generated.EMAIL_API_KEY = token;
+    carry.mail = await prepareEmail(env, app, f, target, say);
   }
   carry.generated = generated;
 
@@ -353,6 +352,7 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
   if (typeof built.uploads !== "boolean") throw new OldMachine();
   await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
   if (!built.upToDate) throw new SetupError(UNGENERATED);
+  if (carry.features!.email && precedes(built.framework, MAILER_FRAMEWORK)) throw new SetupError(oldFramework(built.framework));
   carry.built = built;
 }
 
@@ -364,7 +364,7 @@ async function migrate({ env, run, say, carry }: Step): Promise<void> {
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
 
-async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): Promise<void> {
+async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<void> {
   const { cf, account } = env;
   const builder = env.builder(run.id);
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
@@ -406,6 +406,7 @@ async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): 
     wrangler: built.wrangler,
     bundle,
     hyperdrive: carry.database?.hyperdrive,
+    mailer: env.script,
     secrets: { ...env.appSecrets, ...carry.generated },
     assetsJwt,
     migrationTag: (await cf.script(account, n.worker))?.migration_tag,
@@ -414,8 +415,6 @@ async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): 
   await cf.uploadScript(account, n.worker, form);
   patch.setups = { ...app.setups, [targetKey(run.target)]: facts };
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
-  // Only now that the Worker has its key is any before it needless.
-  if (facts.mail?.key) await dropKeys(env.resend!, [hostname], facts.mail.key).catch((error: Error) => say.warn(`Could not delete the app's sending keys from before: ${error.message}`));
   await builder.destroy().catch(() => undefined);
 }
 
@@ -467,14 +466,12 @@ async function takeAddress(env: DeployEnv, hostname: string, held: { id: string;
 // A machine can take minutes to start, more so just after the instance is deployed, when
 // Cloudflare is still placing its image: wait for it to answer before the first step.
 async function started(env: DeployEnv, machine: Builder, again: string): Promise<void> {
-  if (env.script) {
-    // Cloudflare's API failing for a moment says nothing of the machine, which starting it does.
-    const found = await machineProblem(env.cf, env.account, env.script).catch((error: unknown) => {
-      if (error instanceof CloudflareFailure && (error.status === 429 || error.status >= 500)) return undefined;
-      throw error;
-    });
-    if (found?.missing) throw new SetupError(found.problem);
-  }
+  // Cloudflare's API failing for a moment says nothing of the machine, which starting it does.
+  const found = await machineProblem(env.cf, env.account, env.script).catch((error: unknown) => {
+    if (error instanceof CloudflareFailure && (error.status === 429 || error.status >= 500)) return undefined;
+    throw error;
+  });
+  if (found?.missing) throw new SetupError(found.problem);
   const deadline = env.now().getTime() + 6 * 60_000;
   const unlessStopped = async () => {
     if (await env.stopping?.()) throw new SetupError("The run was stopped before its machine started.");
@@ -592,6 +589,7 @@ export function scriptForm(input: {
   wrangler: Wrangler;
   bundle: Bundle;
   hyperdrive?: string | undefined;
+  mailer: string;
   secrets: Record<string, string>;
   assetsJwt?: string | undefined;
   migrationTag?: string | undefined;
@@ -599,7 +597,7 @@ export function scriptForm(input: {
 }): FormData {
   const { wrangler: w, bundle } = input;
   const bindings: unknown[] = [
-    ...input.setup.bindings.map((b) => (b.type === "hyperdrive" ? { ...b, id: input.hyperdrive } : b)),
+    ...input.setup.bindings.map((b) => (b.type === "hyperdrive" ? { ...b, id: input.hyperdrive } : b.type === "service" ? { ...b, service: input.mailer } : b)),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
   ];
   const steps = pendingMigrations(w.migrations ?? [], input.migrationTag);

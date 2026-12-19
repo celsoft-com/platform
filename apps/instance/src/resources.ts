@@ -1,6 +1,6 @@
 // What an app is made of, each made or put back by one function that is safe to run again: its
-// address, database connection, buckets, sending domain, DNS records and sending key. A deploy makes
-// them with these, and app-setup.ts puts back with the same ones whatever is missing.
+// address, database connection, buckets, sending domain and DNS records. A deploy makes them with these,
+// and app-setup.ts puts back with the same ones whatever is missing.
 
 import { names, ownMail, previewAddress, type App, type Features, type Sender, type Target } from "./apps.ts";
 import { momentary, SetupError } from "./cloudflare.ts";
@@ -14,8 +14,7 @@ export const PREVIEW_FILES_DAYS = 14;
 export const UPLOADS_DAYS = 1;
 
 export const dnsComment = (app: string) => `managed by @celsoft/platform for ${app}`;
-// A sending key sends only from its own domain, so its name says which.
-export const sendKeyName = (hostname: string, domain: string) => `platform ${hostname} from ${domain}`;
+// Sending keys an instance from before the Mailer gave each Worker, named after its hostname.
 const keyFor = (name: string, hostname: string) => name === `platform ${hostname}` || name.startsWith(`platform ${hostname} from `);
 export const ownedDomain = (name: string) => `maildomain:${name}`;
 
@@ -85,42 +84,35 @@ export async function ensureBucket(env: DeployEnv, { name, days }: Pick<Bucket, 
   if (!exists) await say.done(`Made the file bucket ${name}${days ? `, whose files expire after ${expiry(days)}` : ""}.`);
 }
 
-// How a Worker sends email: the domain it sends from, and, unless it only captures, the ids Resend
-// gave that domain and the Worker's own key, so either made again since is noticed.
+// How a Worker sends email, through the instance's Mailer: the domain it sends from, and whether it sends
+// at all or only captures.
 export interface Mail {
   from: string;
   // The addresses a preview emails; it captures the rest.
   to: string[];
-  domain?: string;
-  key?: string;
+  sends: boolean;
 }
 
-// `held` is how the Worker sends now, when it is known to hold the key that names.
 // Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
 // a domain Resend holds it chose) when it is the default sender or set to send from its own; a preview emails only the addresses
 // platform.jsonc lists, from prod's domain, and captures the rest.
-export async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, held: Mail | undefined, say: Say): Promise<{ mail: Mail; token?: string }> {
+export async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, say: Say): Promise<Mail> {
   if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
-  const resend = env.resend;
-  const hostname = hostnameOf(app, target);
   if (target.kind === "prod") {
     const sender = (await env.sender.get()) ?? (await firstSender(env, app));
     const next = sender.app === app.name ? { app: app.name, domain: ownMail(app) } : sender;
     const own = next.domain === ownMail(app) || app.ownDomain === true || app.mailDomain !== undefined;
-    const domain = !own ? await sharedDomain(env, app, next, say) : app.mailDomain ? await heldDomain(resend, app.mailDomain, say) : await ensureMailDomain(env, app, sender, say);
+    if (!own) await sharedDomain(env, app, next, say);
+    else if (app.mailDomain) await heldDomain(env.resend, app.mailDomain, say);
+    else await ensureMailDomain(env, app, sender, say);
     if (JSON.stringify(next) !== JSON.stringify(await env.sender.get())) await env.sender.set(next);
-    const { key, token } = await sendingKey(resend, hostname, domain, held);
-    return { mail: { from: own ? ownMail(app) : next.domain, to: [], domain: domain.id, key }, ...(token ? { token } : {}) };
+    return { from: own ? ownMail(app) : next.domain, to: [], sends: true };
   }
-  const mail: Mail = { from: app.sending ?? ownMail(app), to: f.previews.sendEmailTo };
-  if (!mail.to.length) return { mail };
-  const domain = await resend.findDomain(mail.from);
-  if (!domain) {
-    await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${mail.from}.`);
-    return { mail };
-  }
-  const { key, token } = await sendingKey(resend, hostname, domain, held);
-  return { mail: { ...mail, domain: domain.id, key }, ...(token ? { token } : {}) };
+  const mail = { from: app.sending ?? ownMail(app), to: f.previews.sendEmailTo };
+  if (!mail.to.length) return { ...mail, sends: false };
+  const domain = await env.resend.findDomain(mail.from);
+  if (!domain) await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${mail.from}.`);
+  return { ...mail, sends: Boolean(domain) };
 }
 
 // An app sending from another app's domain sends under its own name.
@@ -137,38 +129,28 @@ async function firstSender(env: DeployEnv, app: App): Promise<Sender> {
 }
 
 // A sending domain Resend already holds, used as it is: the instance neither makes its records nor deletes it.
-async function heldDomain(resend: Resend, name: string, say: Say): Promise<MailDomain> {
+async function heldDomain(resend: Resend, name: string, say: Say): Promise<void> {
   const domain = await resend.findDomain(name);
   if (domain?.status !== "verified") throw new SetupError(`The app is set to send from ${name}, and Resend ${domain ? "has not verified it" : "no longer holds it"}; ${domain ? "finish its verification in Resend, Domains (https://resend.com/domains)" : "add it back in Resend"}, or choose another sending domain in the app's settings, then deploy again; nothing was changed.`);
   await say.done(`Email sends from noreply@${name}, a sending domain Resend already holds.`);
-  return domain;
 }
 
-// A key of the Worker's own for the domain it sends from, made again unless the Worker is known to hold
-// this very one: a key by the right name may be one whose token was lost with the run that made it. Its
-// token is given only when it is made, for the Worker to be handed; until it has it, the one before
-// still sends, so the caller drops that after.
-export async function sendingKey(resend: Resend, hostname: string, domain: MailDomain, held: Mail | undefined): Promise<{ key: string; token?: string }> {
-  if (held?.key && held.domain === domain.id && (await resend.keys()).some((k) => k.id === held.key)) return { key: held.key };
-  const made = await resend.sendingKey(sendKeyName(hostname, domain.name), domain.id);
-  return { key: made.id, token: made.token };
-}
+export const keysOf = async (resend: Resend, hostnames: string[]) => (await resend.keys()).filter((k) => hostnames.some((h) => keyFor(k.name, h)));
 
-// Deletes the keys of Workers by their hostnames, but for the one still used, answering how many.
-export async function dropKeys(resend: Resend, hostnames: string[], used?: string): Promise<number> {
-  const needless = (await resend.keys()).filter((k) => k.id !== used && hostnames.some((h) => keyFor(k.name, h)));
+// Deletes the keys of Workers by their hostnames, answering how many.
+export async function dropKeys(resend: Resend, hostnames: string[]): Promise<number> {
+  const needless = await keysOf(resend, hostnames);
   for (const k of needless) await resend.deleteKey(k.id);
   return needless.length;
 }
 
-async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
+async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<void> {
   const found = await env.resend!.findDomain(sender.domain);
   // Whichever app is deployed first puts back a domain they all send from, so no order matters.
   const owner = found ? undefined : await mailOwner(env, app, sender.domain);
-  const domain = found ?? (owner && (await ensureMailDomain(env, owner, sender, say)));
-  if (!domain) throw new SetupError(`${app.name} sends email from ${sender.domain}, the default sender ${sender.app}'s domain, and Resend no longer has it; deploy ${sender.app} to make it again, or choose another default sender in Settings, Email.`);
+  if (owner) await ensureMailDomain(env, owner, sender, say);
+  else if (!found) throw new SetupError(`${app.name} sends email from ${sender.domain}, the default sender ${sender.app}'s domain, and Resend no longer has it; deploy ${sender.app} to make it again, or choose another default sender in Settings, Email.`);
   await say.done(`Email sends from noreply@${sender.domain} as ${app.name}, through ${sender.app}'s sending domain.`);
-  return domain;
 }
 
 // The app whose address a sending domain is at, so the instance makes it and its records; none when
@@ -179,7 +161,7 @@ export async function mailOwner(env: DeployEnv, app: App, domain: string): Promi
 
 // Resend's records sit on names below the app's address, so the zone's own mail records are never
 // touched. A domain already in Resend is used as it is and never becomes the instance's to delete.
-export async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
+export async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<void> {
   const resend = env.resend!;
   const hostname = app.address;
   let domain = await resend.findDomain(hostname);
@@ -204,7 +186,6 @@ export async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender,
     });
     await say.done(`Email sends from noreply@${hostname}, once Resend has verified its DNS records, which it was asked to.`);
   }
-  return domain;
 }
 
 // The DNS records Resend asks for, each with those of its type at its name, when none of them is it.

@@ -19,6 +19,7 @@ let gh: GitHubApp;
 
 const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   account: "acct",
+  script: "platform",
   host: "platform.acme.workers.dev",
   cf: new Cloudflare("wide", (input, init) => world.fetch(input, init), true),
   neon: new Neon("neon", (input, init) => world.fetch(input, init)),
@@ -100,16 +101,15 @@ const EACH: { what: string; lose: () => void; says: string; back: () => unknown;
   { what: "the files bucket", lose: () => void world.buckets.delete("pages--files"), says: "Put back the file bucket pages--files, which was missing. It is empty: files it held went with it.", back: () => expect(world.buckets.has("pages--files")).toBe(true), call: "POST /r2/buckets" },
   { what: "the expiry rule", lose: () => void world.lifecycles.set("pages--uploads", []), says: "Put back the rule that expires the files in pages--uploads after a day, which was missing.", back: () => expect(world.lifecycles.get("pages--uploads")).toEqual([expect.objectContaining(RULE)]), call: "PUT /lifecycle" },
   { what: "a binding", lose: () => void (world.scripts.get("pages")!.bindings = world.scripts.get("pages")!.bindings!.filter((b) => b.name !== "UPLOADS")), says: "pages needs a new deploy: the Worker pages has no binding UPLOADS. This goes on with it.", back: () => expect(world.scripts.get("pages")!.bindings).toContainEqual({ type: "r2_bucket", name: "UPLOADS", bucket_name: "pages--uploads" }), call: "PUT /workers/scripts/pages", deploys: true },
-  { what: "a generated secret", lose: () => void (world.scripts.get("pages")!.secrets = ["EMAIL_API_KEY"]), says: "pages needs a new deploy: the Worker pages has no secret BETTER_AUTH_SECRET. This goes on with it.", back: () => expect(world.scripts.get("pages")!.secrets).toContain("BETTER_AUTH_SECRET"), call: "PUT /workers/scripts/pages", deploys: true },
+  { what: "a generated secret", lose: () => void (world.scripts.get("pages")!.secrets = []), says: "pages needs a new deploy: the Worker pages has no secret BETTER_AUTH_SECRET. This goes on with it.", back: () => expect(world.scripts.get("pages")!.secrets).toContain("BETTER_AUTH_SECRET"), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "the Worker", lose: () => void world.scripts.delete("pages"), says: "pages needs a new deploy: the Worker pages is missing. This goes on with it.", back: () => expect(world.scripts.has("pages")).toBe(true), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "the Hyperdrive connection", lose: () => void (world.hyperdrives = []), says: "Made the Hyperdrive connection pages.", back: () => expect(world.hyperdrives.map((h) => h.name)).toEqual(["pages"]), call: "POST /hyperdrive/configs", deploys: true },
   { what: "the connection's database", lose: () => void (world.hyperdrives[0]!.origin.host = "old.neon.tech"), says: "Pointed the Hyperdrive connection pages at the app's database again.", back: () => expect(world.hyperdrives[0]!.origin.host).toBe("ep-1.us-east-2.aws.neon.tech"), call: "PUT /hyperdrive/configs/h-pages" },
   { what: "the address", lose: () => void (world.domains = []), says: "Put back the address pages.acme.dev and its DNS record, which were missing.", back: () => expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]), call: "PUT /workers/domains" },
   { what: "workers.dev being off", lose: () => void (world.scripts.get("pages")!.workersDev = true), says: "Took pages off its workers.dev address; only pages.acme.dev serves it.", back: () => expect(world.scripts.get("pages")!.workersDev).toBe(false), call: "POST /workers/scripts/pages/subdomain" },
   { what: "a DNS record", lose: () => void (world.records = world.records.filter((r) => r.type !== "MX")), says: "Put back the DNS record send.pages.acme.dev (MX), which was missing.", back: () => expect(world.records.map((r) => r.name).sort()).toEqual(["resend._domainkey.pages.acme.dev", "send.pages.acme.dev"]), call: "POST /dns_records" },
-  { what: "the sending domain", lose: () => void (world.mailDomains = []), says: "Made the sending domain pages.acme.dev and its DNS records again in Resend, which no longer held it.", back: () => expect([world.mailDomains.map((d) => d.name), world.keys]).toEqual([["pages.acme.dev"], [{ id: app.setups!.prod!.mail!.key, name: "platform pages.acme.dev from pages.acme.dev" }]]), call: "POST /domains" },
-  { what: "the sending key", lose: () => void (world.keys = []), says: "Made pages a new key for sending email from pages.acme.dev (platform pages.acme.dev from pages.acme.dev), since its own was missing.", back: () => expect(world.keys.map((k) => k.id)).toEqual([app.setups!.prod!.mail!.key]), call: "POST /api-keys" },
-  { what: "the key on the Worker", lose: () => void (world.scripts.get("pages")!.secrets = ["BETTER_AUTH_SECRET"]), says: "Made pages a new key for sending email from pages.acme.dev (platform pages.acme.dev from pages.acme.dev), since its own was missing.", back: () => expect(world.scripts.get("pages")!.secrets).toContain("EMAIL_API_KEY"), call: "PUT /workers/scripts/pages/secrets" },
+  { what: "the sending domain", lose: () => void (world.mailDomains = []), says: "Made the sending domain pages.acme.dev and its DNS records again in Resend, which no longer held it.", back: () => expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]), call: "POST /domains" },
+  { what: "the way to the Mailer", lose: () => void (world.scripts.get("pages")!.bindings = world.scripts.get("pages")!.bindings!.filter((b) => b.name !== "EMAIL")), says: "pages needs a new deploy: the Worker pages has no binding EMAIL. This goes on with it.", back: () => expect(world.scripts.get("pages")!.bindings).toContainEqual({ type: "service", name: "EMAIL", service: "platform", entrypoint: "Mailer", props: { from: "noreply@pages.acme.dev" } }), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "an admin in Access", lose: () => void letIn.clear(), says: "Cloudflare Access lets in bob@example.com again.", back: () => expect([...letIn]).toEqual(["bob@example.com"]), call: "" },
 ];
 
@@ -213,7 +213,7 @@ describe("an app's setup", () => {
     expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev"]);
     expect(world.records).toHaveLength(2);
     app = pages;
-    expect((await check()).done.at(-1)).toBe("Everything the app needs is in place now.");
+    expect((await check()).done).toEqual(["Everything the app needs is in place; nothing had to change."]);
   });
 
   const preview = { kind: "preview", pr: 4 } as const;
@@ -230,7 +230,7 @@ describe("an app's setup", () => {
   test("a preview that emails from a domain prod has left is deployed again, and that domain never made again", async () => {
     world.files["platform.jsonc"] = world.files["platform.jsonc"]!.replace(/\}\s*$/, ', "previews": { "sendEmailTo": ["ann@example.com"] } }');
     await previewed();
-    expect(app.setups!["pr-4"]!.mail).toMatchObject({ key: expect.any(String) });
+    expect(app.setups!["pr-4"]!.mail).toMatchObject({ sends: true });
     world.mailDomains = [{ id: "md-new", name: "mail.acme.dev", status: "verified", records: [] }];
     await save({ sending: "mail.acme.dev" });
     const run = await check({ target: preview });
@@ -252,22 +252,17 @@ describe("an app's setup", () => {
     expect(world.domains.map((d) => d.service)).toEqual(["pages"]);
   });
 
-  test("a sending key whose token was lost with a failed deploy is made again, and the one in use kept until then", async () => {
-    const used = app.setups!.prod!.mail!.key;
-    // As the version before left it: nothing says which key the Worker holds.
-    await save({ setups: undefined });
-    builder.failAt = "/build";
-    expect((await drive(newRun({ id: "r3" }))).state).toBe("failed");
-    expect(world.keys.map((k) => k.id)).toContain(used);
-    builder.failAt = undefined;
-    expect((await drive(newRun({ id: "r4" }))).state).toBe("done");
-    const [key, ...others] = world.keys;
-    expect(others).toEqual([]);
-    expect(key!.id).toBe(app.setups!.prod!.mail!.key);
-    expect(world.calls.filter((c) => c.url.pathname === "/api-keys" && c.method === "POST")).toHaveLength(2);
-    // Known to be held, it is not made again.
-    await drive(newRun({ id: "r5" }));
-    expect(world.keys.map((k) => k.id)).toEqual([key!.id]);
+  test("a key of its own that a Worker still has goes, and one a deploy could not delete goes at the next check", async () => {
+    const key = () => {
+      world.scripts.get("pages")!.secrets.push("EMAIL_API_KEY");
+      world.keys = [{ id: "kp", name: "platform pages.acme.dev from pages.acme.dev" }];
+    };
+    key();
+    world.refuse.set("DELETE /api-keys/kp", { status: 400, message: "not now" });
+    expect((await check()).error).toContain("The Worker pages still has a Resend key of its own, which could send as any app, and could not be put back. Resend refused to delete a sending key (400: not now).");
+    world.refuse.clear();
+    expect((await check()).done).toContain("Deleted pages's own Resend key; it sends email through the instance now.");
+    expect([world.keys, world.scripts.get("pages")!.secrets]).toEqual([[], ["BETTER_AUTH_SECRET"]]);
   });
 
   test("a preview's setup is checked and put back as prod's is", async () => {

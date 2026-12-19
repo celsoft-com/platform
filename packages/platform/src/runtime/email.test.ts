@@ -40,6 +40,24 @@ describe("createEmail", () => {
     log.mockRestore();
   });
 
+  it("sends through the instance's Mailer when bound, never Resend directly", async () => {
+    const fetcher = vi.fn();
+    const send = vi.fn(async () => {});
+    await createEmail({ EMAIL_MODE: "send", EMAIL_FROM: "noreply@app.example.com", EMAIL_API_KEY: "stale", EMAIL: { send } }, fetcher).send({ ...message, from: "other <noreply@app.example.com>" } as never);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(message);
+  });
+
+  it("in capture mode, sends a listed address through the Mailer and captures the rest", async () => {
+    const send = vi.fn(async () => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const email = createEmail({ EMAIL_MODE: "capture", EMAIL_SEND_TO: "*@team.example", EMAIL: { send } });
+    for (const to of ["ada@team.example", "x@other.example"]) await email.send({ ...message, to });
+    expect(send.mock.calls.map(([m]) => (m as { to: string }).to)).toEqual(["ada@team.example"]);
+    expect(log).toHaveBeenCalledTimes(1);
+    log.mockRestore();
+  });
+
   it("explains a missing email setup", async () => {
     await expect(createEmail({}).send(message)).rejects.toThrow(/platform\.jsonc/);
   });

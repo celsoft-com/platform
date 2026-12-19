@@ -7,6 +7,7 @@ import { CHECKS_MISSED } from "./checks.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
 import { ITSELF, startInstanceRun } from "./instance-runs.ts";
+import { MAILER_FRAMEWORK } from "./mailer.ts";
 import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { notices } from "./notices.ts";
@@ -31,6 +32,9 @@ let gh: GitHubApp;
 // What merging a repo's upstream into it answers, by its name.
 let merges: Record<string, Record<string, unknown>>;
 
+// The framework every app installs.
+let framework: string;
+
 beforeAll(async () => {
   gh = await testApp("acme");
 });
@@ -38,6 +42,7 @@ beforeAll(async () => {
 // A build machine that merges too; GitHub tells the instance of each push at once.
 class Machine extends FakeBuilder {
   override uploads = true;
+  override framework = framework;
   override async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname !== "/git/merge") return super.fetch(request);
     const target = (JSON.parse(await request.text()) as { target: string }).target.split("/")[1]!;
@@ -147,6 +152,7 @@ beforeEach(async () => {
   storages.clear();
   during = each = undefined;
   merges = {};
+  framework = MAILER_FRAMEWORK;
   version = "a".repeat(40);
   clock = Date.now();
   record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "aud", host: HOST, repo: { owner: "acme", name: NAME, branch: "main" }, source: { ref: "v1", commit: version }, convergedOn: version };
@@ -212,6 +218,53 @@ describe("an update of the instance", () => {
     await settle();
     expect(await shown()).toEqual([expect.objectContaining({ title: "pages is right again", problems: [] })]);
     expect(world.buckets.has("pages--uploads")).toBe(true);
+  });
+});
+
+describe("an update of the instance to the one whose Mailer sends every app's email", () => {
+  const keyed = ["pages", "blog"].map((app) => ({ id: `k-${app}`, name: `platform ${app}.acme.dev from pages.acme.dev` }));
+
+  // Both apps as the version before left them: each sends with a Resend key of its own.
+  beforeEach(async () => {
+    for (const app of await apps.list()) {
+      await apps.put({ ...app, setups: { prod: { ...app.setups!.prod!, mail: { from: "pages.acme.dev", to: [], domain: "md-pages.acme.dev", key: `k-${app.name}` } as never } } });
+      const worker = world.scripts.get(app.name)!;
+      worker.bindings = worker.bindings!.filter((b) => b.name !== "EMAIL");
+      worker.secrets.push("EMAIL_API_KEY");
+    }
+    world.keys = structuredClone(keyed);
+  });
+
+  test("leaves apps on a framework that needs a key of its own live and sending, and says what to take", async () => {
+    framework = "0.61.0";
+    const live = () => structuredClone({ scripts: world.scripts, keys: world.keys, domains: world.domains, mail: world.mailDomains, records: world.records });
+    const before = live();
+    expect(await update()).toMatchObject({ state: "failed", blamed: true, error: expect.stringContaining("This instance runs its new version, but pages and blog are not set up as they should be") });
+    expect(live()).toEqual(before);
+    const upgrade = expect.stringContaining(`npm install @celsoft/platform@^${MAILER_FRAMEWORK}`);
+    expect((await shown()).map((n) => [n.title, n.run?.error])).toEqual([["pages did not deploy", upgrade], ["blog did not deploy", upgrade]]);
+    // Nor does the scheduled check touch them.
+    await check();
+    await settle();
+    expect(live()).toEqual(before);
+
+    // Once the repo takes it, a deploy moves the app over, and its key goes.
+    framework = MAILER_FRAMEWORK;
+    await repair("pages");
+    await settle();
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(world.keys).toEqual([keyed[1]]);
+    expect((await shown()).filter((n) => n.button).map((n) => n.app)).toEqual(["blog"]);
+  });
+
+  test("moves apps that already took the framework over by itself, and deletes their keys", async () => {
+    expect((await update()).state).toBe("done");
+    for (const app of ["pages", "blog"]) {
+      expect(world.scripts.get(app)!.bindings).toContainEqual(expect.objectContaining({ type: "service", name: "EMAIL", entrypoint: "Mailer" }));
+      expect(world.scripts.get(app)!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    }
+    expect(world.keys).toEqual([]);
+    expect(await shown()).toEqual([]);
   });
 });
 
