@@ -119,6 +119,12 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
     const refused = agentAdmins(who, ctx, text(body.name), body.admins, []);
     if (refused) return refused;
+    // Its first owner is who signs in to the app first, so an agent names only the person it acts for.
+    const owner = text(body.owner).toLowerCase();
+    if (who.agent && owner && owner !== who.email) {
+      const page = `https://${ctx.self.host}${ADMIN_PATH}/apps/new`;
+      return json({ done: [], error: `An agent never names an app's first owner; it is the person the agent acts for, or a platform admin names another, signed in, on ${page}.`, page }, 403);
+    }
     return attempt((done) => add(ctx, record, who, body, done));
   }
 
@@ -350,6 +356,7 @@ async function inspect(ctx: AppContext, record: InstanceRecord, name: string, di
   return {
     repo: { owner: source.repo.owner, name: source.repo.name, private: source.repo.private, defaultBranch: source.repo.defaultBranch },
     needs: needs(config.features),
+    auth: Boolean(config.features.auth),
     warnings: config.warnings,
     zones,
     name: suggested,
@@ -363,6 +370,8 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (!APP_NAME.test(name)) throw new SetupError("The name must be 3 to 50 characters of a-z, 0-9 and single hyphens, starting with a letter.");
   const address = text(body.address).toLowerCase();
   const admins = emails(body.admins);
+  const owner = text(body.owner).toLowerCase() || who.email;
+  if (!EMAIL.test(owner)) throw new SetupError(`The first owner's address, ${owner}, is not an email address.`);
   const dir = text(body.dir).replace(/^\/+|\/+$/g, "");
   const source = await addable(ctx, text(body.source));
 
@@ -389,12 +398,13 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const email = await sendFrom(ctx, record, text(body.sendFrom));
   if (email.mailDomain) done.push(`${name} sends email from ${email.mailDomain}, which Resend holds and has verified.`);
 
-  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
+  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, owner, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
   if (admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);
   }
   await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+  done.push(`Only ${owner} may make ${name}'s first account, which becomes its owner.`);
   done.push(`Added ${name}, and queued its first deploy of ${full}.`);
   return { name };
 }

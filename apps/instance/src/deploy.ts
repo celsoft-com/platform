@@ -258,7 +258,7 @@ async function migrate({ env, run, say, carry }: Step): Promise<void> {
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
 
-async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void> {
+async function upload({ env, app, run, say, carry, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const builder = env.builder(run.id);
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
@@ -283,6 +283,7 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     DEPLOY_AT: env.now().toISOString(),
     DEPLOY_COMMIT: run.commit!,
     DEPLOY_BRANCH: run.ref,
+    AUTH_OWNER: app.owner ?? app.addedBy,
     ...carry.email?.vars,
     ...(f.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
   };

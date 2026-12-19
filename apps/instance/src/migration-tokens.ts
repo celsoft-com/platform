@@ -146,6 +146,13 @@ export async function vend(env: MigrationEnv, who: Viewer, agentKey: string | un
   if (!owner) {
     if (!from) throw new SetupError(`${worker} has no owner account yet. Name the site it migrates from as ownerFrom, and its owner is brought over first.`);
     owner = await bringOwner(env, await locate(env, from, who), site, done);
+  } else if (from) {
+    // A token for a site migrated into must act as the old site's owner, never as whoever took the
+    // new site first.
+    const source = await locate(env, from, who);
+    const theirs = await ownerOf(env, source);
+    if (!theirs) throw new SetupError(`${from} has no owner account to compare with ${worker}'s.`);
+    if (theirs.id !== owner.id) throw new SetupError(`${worker} already has an owner, ${owner.email}, who is not ${from}'s owner, ${theirs.email}; the instance makes no token for a migration into it. Check who made that account before going on.`);
   }
 
   const secret = crypto.getRandomValues(new Uint8Array(32));

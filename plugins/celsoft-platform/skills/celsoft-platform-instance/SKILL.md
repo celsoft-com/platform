@@ -199,7 +199,11 @@ Adopt that repo as a Source and add the app as below.
       refused: add the app at a temporary address and move it (section 4).
    3. **admins:** emails that sign in and administer this app only. The person names them on the
       app's page, `https://<instance>/admin/apps/<name>`, once it is added; an agent never does.
-   4. **sendFrom**, for an app that sends email:
+   4. **First owner**, for an app with sign-in: the person you act for, the only address that may
+      make the app's first account, which becomes owner once that address is confirmed, so a
+      stranger who finds the new address first cannot take the app. To name someone else, the
+      person adds the app themselves at `https://<instance>/admin/apps/new`; an agent never does.
+   5. **sendFrom**, for an app that sends email:
       1. `default`: the default sender's domain, as `<app> <noreply@<domain>>`, adding no domain. The
          first app to deploy with email becomes the default sender, its address the sending domain.
       2. `own`: a sending domain at the app's own address. It needs room in the Resend plan; Resend
@@ -208,7 +212,7 @@ Adopt that repo as a Source and add the app as below.
       3. A domain from `email.domains`: one Resend already holds and has verified, in the account's
          domains, typically the address a live site is moving from. It needs no room in the plan, and
          the instance never deletes it.
-   5. **build:** `{"install":"…","build":"…","test":"…"}`; leave it out to use the repo's own scripts.
+   6. **build:** `{"install":"…","build":"…","test":"…"}`; leave it out to use the repo's own scripts.
 3. **Add:** `api POST apps/add '{"source":"pages-deployed","dir":"","name":"notes","address":"notes.example.com","sendFrom":"default"}'`
    checks everything, then queues the first deploy.
 4. **Secrets** the app names (`Secret <NAME>` in `needs`): the person pastes each on the app's page,
@@ -236,7 +240,8 @@ instance (the **old Worker**).
    Each `NAME=<worker>[:<cap>][@<owner from>]` becomes an environment variable holding a token for
    that Worker, capped at `<cap>`: `manage` by default for an app of the instance, `read` for a
    Worker outside it unless named. `@<old worker>` brings the old site's owner over first, so they
-   sign in as before. The tokens are revoked when the command ends and expire on their own within
+   sign in as before; if the new site already has an owner who is not the old site's, it is refused:
+   tell the person who that owner is, and never migrate into it. The tokens are revoked when the command ends and expire on their own within
    `--minutes` (30, at most 60). The migrate command is the app's own: read its repo's docs. Run its
    dry run first, then the real one, and have the person check the site at its temporary address.
 3. **Move it,** after the person agrees: `api POST apps/<name>/settings '{"address":"notes.example.com"}'`

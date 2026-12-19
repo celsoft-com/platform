@@ -169,10 +169,17 @@ describe("adding an app", () => {
     expect(body.error).toBeUndefined();
     expect(body.authorize).toBeUndefined();
     expect(made).toEqual([]);
-    expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
+    expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], owner: "pat@example.com", addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", ref: "main" })]);
     expect(body.done).toContain("Added pages, and queued its first deploy of acme/pages-deployed.");
+  });
+
+  test("takes the first owner's address, the adding admin's when left out, and refuses one that is not an address", async () => {
+    expect((await call(PLATFORM, "add", { ...add, owner: "nope" })).body.error).toBe("The first owner's address, nope, is not an email address.");
+    const { body } = await call(PLATFORM, "add", { ...add, owner: " Kim@Example.com " });
+    expect(body.done).toContain("Only kim@example.com may make pages's first account, which becomes its owner.");
+    expect(apps.apps.get("pages")?.owner).toBe("kim@example.com");
   });
 
   test("refuses with no such Source, or one not cloned yet", async () => {
@@ -243,6 +250,13 @@ describe("updating and moving", () => {
     expect(added.body.page).toBe("https://platform.acme.workers.dev/admin/apps/notes");
     expect(apps.apps.has("notes")).toBe(false);
     expect(policy).not.toContain("eve@example.com");
+
+    const owned = await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev", owner: "eve@example.com" });
+    expect(owned.status).toBe(403);
+    expect(owned.body.page).toBe("https://platform.acme.workers.dev/admin/apps/new");
+    expect(apps.apps.has("notes")).toBe(false);
+    expect((await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev" })).body.error).toBeUndefined();
+    expect(apps.apps.get("notes")!.owner).toBe(PLATFORM.email);
   });
 
   test("a platform admin moves an app to a new address; its next deploy retires the old one; an app admin cannot", async () => {

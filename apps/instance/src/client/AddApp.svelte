@@ -9,6 +9,8 @@
   interface Inspected {
     repo: { owner: string; name: string; private: boolean; defaultBranch: string };
     needs: string[];
+    // Whether the app has sign-in, and so a first owner.
+    auth: boolean;
     warnings: string[];
     zones: string[];
     name: string;
@@ -33,6 +35,7 @@
   let name = $state('');
   let address = $state('');
   let admins = $state('');
+  let owner = $state('');
   let sendFrom = $state('default');
   let install = $state('');
   let build = $state('');
@@ -53,7 +56,7 @@
 
   async function add() {
     const commands = Object.fromEntries(Object.entries({ install, build, test }).filter(([, v]) => v.trim()));
-    const answer = await post<StepResult & { name?: string }>('/admin/api/apps/add', { source, dir, name, address, admins, sendFrom, build: commands });
+    const answer = await post<StepResult & { name?: string }>('/admin/api/apps/add', { source, dir, name, address, admins, ...(found?.auth && { owner }), sendFrom, build: commands });
     report = answer;
     if (answer.error) return answer.error;
     go(`/admin/apps/${name}`);
@@ -105,6 +108,9 @@
       <Field label="Name" bind:value={name} mono autocomplete="off" hint="Names its Worker, database and files; it cannot change later." />
       <Field label="Address" bind:value={address} mono autocomplete="off" placeholder={`${name || 'app'}.${found.zones[0] ?? 'example.com'}`} hint={found.zones.length ? `A domain or subdomain of ${found.zones.join(', ')}.` : 'The account has no domains yet; add one to Cloudflare first.'} />
       <Field label="App admins" bind:value={admins} autocomplete="off" placeholder="sam@example.com, kim@example.com" hint="They sign in here with an emailed code, and manage only this app." />
+      {#if found.auth}
+        <Field label="First owner" bind:value={owner} autocomplete="off" placeholder="Yours, when left empty" hint="The only address that may make the app's first account, which becomes its owner once the address is confirmed." />
+      {/if}
       {#if found.email}
         <div class="sd-field">
           <label class="sd-field-label" for="add-send-from">Email from</label>

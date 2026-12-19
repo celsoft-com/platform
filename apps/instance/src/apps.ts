@@ -39,6 +39,9 @@ export interface App {
   address: string;
   zone: { id: string; name: string };
   admins: string[];
+  // The address the app's first owner signs up with; until the app has an owner, no other may sign up.
+  // Apps added before it was asked for use the admin who added them.
+  owner?: string;
   // Each command left out is found from the repo; an empty one is skipped.
   build: { install?: string; build?: string; test?: string };
   // What the instance made for the app, found again by these on every deploy and on removal.
