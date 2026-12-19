@@ -79,8 +79,8 @@ export const TOOLS: Record<string, Tool> = {
     page: (a) => `${ADMIN_PATH}/apps/${a.name}`,
   },
   app_settings: {
-    description: "Change an app's admins, address, sendFrom or build commands. An address another Worker serves is refused with takeOver, that Worker's name; ask the person, then call again with takeOver to take the address over on the next deploy. A new address or sending domain queues a deploy.",
-    input: z.object({ name, admins: z.array(z.string()).optional(), address: z.string().optional(), takeOver: z.string().optional().describe("The Worker named by a refusal's takeOver, once the person agreed"), sendFrom: z.string().optional(), build: build.optional() }),
+    description: "Change an app's admins, address, sendFrom, previewsCopyProd or build commands. An address another Worker serves is refused with takeOver, that Worker's name; ask the person, then call again with takeOver to take the address over on the next deploy. A new address or sending domain queues a deploy.",
+    input: z.object({ name, admins: z.array(z.string()).optional(), address: z.string().optional(), takeOver: z.string().optional().describe("The Worker named by a refusal's takeOver, once the person agreed"), sendFrom: z.string().optional(), previewsCopyProd: z.boolean().optional().describe("Whether previews copy prod's data and get the app's secrets, which anyone who can push a branch then reads; off, each starts with an empty database and none. Ask the person first"), build: build.optional() }),
     roles: ALL,
     route: (a) => ["POST", `apps/${seg(a.name)}/settings`, without(a, "name")],
     page: (a) => `${ADMIN_PATH}/apps/${a.name}`,

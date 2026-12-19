@@ -1,5 +1,6 @@
 // The Neon calls deploying an app makes: each app gets a Neon project of its own, prod on its
-// default branch, previews and backups as branches copied from it.
+// default branch, backups and prod copy previews as branches copied from it, and empty previews as
+// databases of their own on a branch holding prod's schema and none of its rows.
 
 import { SetupError } from "./cloudflare.ts";
 
@@ -87,8 +88,9 @@ export class Neon {
     return (await this.call<{ branches: Branch[] }>("list the app's database branches", "GET", `/projects/${project}/branches`)).branches;
   }
 
-  async createBranch(project: string, name: string, parent: string, endpoint: boolean): Promise<Branch> {
-    const body = { branch: { name, parent_id: parent }, ...(endpoint ? { endpoints: [{ type: "read_write" }] } : {}) };
+  // A schema-only branch copies the parent's tables and none of its rows, and needs an endpoint.
+  async createBranch(project: string, name: string, parent: string, endpoint: boolean, schemaOnly = false): Promise<Branch> {
+    const body = { branch: { name, parent_id: parent, ...(schemaOnly ? { init_source: "schema-only" } : {}) }, ...(endpoint || schemaOnly ? { endpoints: [{ type: "read_write" }] } : {}) };
     return (await this.call<{ branch: Branch }>(`make the database branch ${name}`, "POST", `/projects/${project}/branches`, body)).branch;
   }
 
@@ -96,13 +98,24 @@ export class Neon {
     return this.call<unknown>("delete a database branch", "DELETE", `/projects/${project}/branches/${id}`);
   }
 
+  async databases(project: string, branch: string): Promise<{ name: string; owner_name: string }[]> {
+    return (await this.call<{ databases: { name: string; owner_name: string }[] }>("list a branch's databases", "GET", `/projects/${project}/branches/${branch}/databases`)).databases;
+  }
+
+  createDatabase(project: string, branch: string, name: string, owner: string) {
+    return this.call<unknown>(`make the database ${name}`, "POST", `/projects/${project}/branches/${branch}/databases`, { database: { name, owner_name: owner } });
+  }
+
+  deleteDatabase(project: string, branch: string, name: string) {
+    return this.call<unknown>(`delete the database ${name}`, "DELETE", `/projects/${project}/branches/${branch}/databases/${encodeURIComponent(name)}`);
+  }
+
   // The direct (unpooled) address of a branch's database: Hyperdrive pools connections itself.
   // `names` picks the database and role, such as a Hyperdrive connection's; else the branch's first database and its owner.
   async connectionUri(project: string, branch: string, names?: { database: string; role: string }): Promise<string> {
     let picked = names;
     if (!picked) {
-      const { databases } = await this.call<{ databases: { name: string; owner_name: string }[] }>("read the database's name", "GET", `/projects/${project}/branches/${branch}/databases`);
-      const db = databases[0];
+      const db = (await this.databases(project, branch))[0];
       if (!db) throw new SetupError("The app's Neon branch has no database.");
       picked = { database: db.name, role: db.owner_name };
     }

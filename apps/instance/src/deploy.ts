@@ -7,7 +7,7 @@ import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudfla
 import { deleteOrEmpty, expiring, keep, type EmptyingStore } from "./emptying.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
-import { Neon, placement, type Branch } from "./neon.ts";
+import { Neon, NeonFailure, placement, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
 
 export interface Run {
@@ -207,10 +207,12 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   const config = readConfig(text, app.name, hostname);
   for (const w of config.warnings) await say.warn(w);
   const f = config.features;
+  if (target.kind === "preview" && f.email) f.previews = { sendEmailTo: await defaultSendTo(app, source, path, hostname, f.previews.sendEmailTo, say) };
   carry.features = f;
   carry.config = config.text;
 
-  const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
+  const empty = emptyPreview(app, target);
+  const missingSecrets = empty ? [] : f.secrets.filter((s) => !env.appSecrets[s]);
   if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
 
   await checkAddress(env, app.zone, hostname, n.worker, target.kind === "prod" ? app.takeOver : undefined);
@@ -218,6 +220,12 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   const existing = await cf.script(account, n.worker);
   const workerSecrets = existing ? (await cf.secrets(account, n.worker)).map((s) => s.name) : [];
+  // An Empty Preview made when previews copied prod still holds the app's secrets.
+  if (empty) {
+    const kept = workerSecrets.filter((s) => !GENERATED.includes(s));
+    for (const s of kept) await cf.deleteSecret(account, n.worker, s);
+    if (kept.length) await say.done(`Removed the app's secrets ${kept.join(", ")} from the preview.`);
+  }
   const generated: Record<string, string> = {};
   if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
 
@@ -258,7 +266,7 @@ async function migrate({ env, run, say, carry }: Step): Promise<void> {
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
 
-async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void> {
+async function upload({ env, app, run, say, carry, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const builder = env.builder(run.id);
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
@@ -293,7 +301,7 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     vars,
     hyperdrive: carry.database?.hyperdrive,
     bucket: f.files ? n.bucket : undefined,
-    secrets: { ...env.appSecrets, ...carry.generated },
+    secrets: { ...(emptyPreview(app, run.target) ? {} : env.appSecrets), ...carry.generated },
     assetsJwt,
     migrationTag: (await cf.script(account, n.worker))?.migration_tag,
     placement: carry.database?.placement,
@@ -522,6 +530,27 @@ async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: stri
   if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);
 }
 
+// Secrets the instance makes for a Worker itself, never one of the app's.
+const GENERATED = ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"];
+
+// A preview runs code anyone who can push a branch wrote, so it gets prod's data and the app's
+// secrets only when a platform admin chose that for the app.
+const emptyPreview = (app: App, target: Target) => target.kind === "preview" && !app.previewsCopyProd;
+
+// Whom a preview emails is the default branch's choice: a pull request's own list could name anyone.
+async function defaultSendTo(app: Placed, source: GitHubRepo, path: string, hostname: string, theirs: string[], say: Reporter): Promise<string[]> {
+  const branch = app.repo.defaultBranch;
+  let list: string[] = [];
+  try {
+    const text = await source.file(path, branch);
+    if (text !== undefined) list = readConfig(text, app.name, hostname).features.previews.sendEmailTo;
+  } catch (error) {
+    if (!(error instanceof SetupError)) throw error;
+  }
+  if ([...theirs].sort().join(",") !== [...list].sort().join(",")) await say.warn(`This pull request changes previews.sendEmailTo; previews email only ${branch}'s list (${list.join(", ") || "nobody"}) until it merges.`);
+  return list;
+}
+
 async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
@@ -544,13 +573,57 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Re
     if (!made) await backup(env, project.id, prod, branches, say);
   } else {
     const name = `pr-${target.pr}`;
+    const database = `pr_${target.pr}`;
     const found = branches.find((b) => b.name === name);
+    const shared = branches.find((b) => b.name === PREVIEWS_BRANCH);
+    if (!app.previewsCopyProd) {
+      if (found) {
+        await neon.deleteBranch(project.id, found.id);
+        await say.done(`Deleted the preview's copy of the prod database, ${name}, since previews of ${app.name} start empty.`);
+      }
+      return { uri: await emptyDatabase(env, project.id, prod, shared, database, say), region: project.region_id, copied: false };
+    }
+    if (shared && (await neon.databases(project.id, shared.id)).some((d) => d.name === database)) {
+      await neon.deleteDatabase(project.id, shared.id, database);
+      await say.done(`Deleted the preview's empty database ${database}, since previews of ${app.name} copy prod.`);
+    }
     branch = found ?? (await neon.createBranch(project.id, name, prod.id, true));
     copied = !found;
     if (copied) await say.done(`Copied the prod database to the preview's branch ${name}.`);
   }
   return { uri: await neon.connectionUri(project.id, branch.id), region: project.region_id, copied };
 }
+
+// Empty Previews each get a database of their own on one branch holding prod's schema and none of its rows.
+export const PREVIEWS_BRANCH = "previews";
+
+async function emptyDatabase(env: DeployEnv, project: string, prod: Branch, shared: Branch | undefined, database: string, say: Reporter): Promise<string> {
+  const neon = env.neon!;
+  if (!shared) {
+    shared = await neon.createBranch(project, PREVIEWS_BRANCH, prod.id, true, true);
+    await say.done(`Made the branch ${PREVIEWS_BRANCH} for previews' empty databases, with prod's tables and none of its rows.`);
+  }
+  const databases = await neon.databases(project, shared.id);
+  const owner = databases[0]?.owner_name;
+  if (!owner) throw new SetupError(`The app's Neon branch ${PREVIEWS_BRANCH} has no database to take its owner from.`);
+  if (!databases.some((d) => d.name === database)) {
+    // Neon refuses a change while the branch it just made is still starting.
+    for (let tries = 1; ; tries++) {
+      try {
+        await neon.createDatabase(project, shared.id, database, owner);
+        break;
+      } catch (error) {
+        if (!(error instanceof NeonFailure && error.status === 423) || tries >= NEON_TRIES) throw error;
+        await env.sleep(NEON_WAIT_MS);
+      }
+    }
+    await say.done(`Made the preview's empty database ${database}.`);
+  }
+  return neon.connectionUri(project, shared.id, { database, role: owner });
+}
+
+const NEON_TRIES = 15;
+const NEON_WAIT_MS = 2000;
 
 // Neon includes ten branches a project, so only the newest few backups are kept.
 async function backup(env: DeployEnv, project: string, prod: Branch, branches: Branch[], say: Reporter): Promise<void> {
@@ -570,7 +643,7 @@ async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: 
   if (existing && !(await env.owned.has(`hyperdrive:${name}`))) throw notOurs("Hyperdrive connection", name);
   await env.owned.set(`hyperdrive:${name}`, true);
   const url = new URL(uri);
-  if (existing && existing.origin.host === url.hostname && existing.origin.user === decodeURIComponent(url.username)) return existing.id;
+  if (existing && existing.origin.host === url.hostname && existing.origin.user === decodeURIComponent(url.username) && existing.origin.database === url.pathname.slice(1)) return existing.id;
   const saved = await env.cf.saveHyperdrive(env.account, existing?.id, name, uri);
   await say.done(`${existing ? "Updated" : "Made"} the Hyperdrive connection ${name}.`);
   return saved.id;
@@ -762,10 +835,18 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
   const n = names(app.name, run.target);
   await removeWorker(env, n.worker, n.hyperdrive, say);
   if (env.neon && app.resources.neonProject) {
-    const branch = (await env.neon.branches(app.resources.neonProject)).find((b) => b.name === n.branch);
+    const project = app.resources.neonProject;
+    const branches = await env.neon.branches(project);
+    const branch = branches.find((b) => b.name === n.branch);
     if (branch) {
-      await env.neon.deleteBranch(app.resources.neonProject, branch.id);
+      await env.neon.deleteBranch(project, branch.id);
       await say.done(`Deleted the database branch ${branch.name}.`);
+    }
+    const shared = branches.find((b) => b.name === PREVIEWS_BRANCH);
+    const database = `pr_${pr}`;
+    if (shared && (await env.neon.databases(project, shared.id)).some((d) => d.name === database)) {
+      await env.neon.deleteDatabase(project, shared.id, database);
+      await say.done(`Deleted the preview's database ${database}.`);
     }
   }
   if (env.resend) await dropKeys(env.resend, [previewAddress(pr, app.address)]);

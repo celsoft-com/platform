@@ -131,6 +131,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       app: summary(app, [source]),
       email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
+      previewsCopyProd: app.previewsCopyProd === true,
       build: app.build,
       runs: (await ctx.apps.runs(app.name)).slice().reverse(),
       // Write-only: only whether each is set.
@@ -156,6 +157,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (body.admins !== undefined) {
           if (!manages(who)) throw new SetupError("Only platform admins change who administers an app.");
           patch.admins = emails(body.admins);
+        }
+        if (body.previewsCopyProd !== undefined && (body.previewsCopyProd === true) !== (app.previewsCopyProd === true)) {
+          if (!manages(who)) throw new SetupError("Only platform admins choose whether an app's previews copy prod.");
+          patch.previewsCopyProd = body.previewsCopyProd === true ? true : undefined;
         }
         const from = body.sendFrom === undefined ? undefined : text(body.sendFrom);
         if (from !== undefined && from !== sendingChoice(app)) {
@@ -186,6 +191,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
           done.push(`Queued a deploy that sends ${app.name}'s email from ${patch.mailDomain ?? (patch.ownDomain ? "its own address" : "the default sender's domain")}.`);
         }
+        if ("previewsCopyProd" in patch) done.push(patch.previewsCopyProd ? `${app.name}'s previews copy prod's data and get its secrets from their next deploy; anyone who can push a branch to ${source.repo.owner}/${source.repo.name} reads both.` : `${app.name}'s previews start empty and get none of its secrets from their next deploy.`);
         done.push("Saved.");
       });
     case "secret":

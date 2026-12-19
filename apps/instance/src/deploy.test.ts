@@ -56,7 +56,11 @@ class World {
   // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
   holding = new Set<string>();
   lifecycles = new Map<string, unknown[]>();
-  projects = new Map<string, { branches: { id: string; name: string; default: boolean }[] }>();
+  projects = new Map<string, { branches: { id: string; name: string; default: boolean; init_source?: string }[] }>();
+  // Each branch's databases besides its first, neondb.
+  databases = new Map<string, string[]>();
+  // How many more changes Neon refuses while a new branch starts.
+  neonBusy = 0;
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
   // How many sending domains Resend's plan holds.
@@ -65,6 +69,8 @@ class World {
   // Tokens the instance's GitHub App minted, with what each may do.
   tokens: { token: string; permissions: Record<string, string> }[] = [];
   files: Record<string, string> = { "platform.jsonc": PAGES };
+  // Files as one ref has them, where it differs from files.
+  filesAt: Record<string, Record<string, string>> = {};
   containerApps: { id: string; name: string; durable_objects: { namespace_id: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -87,6 +93,11 @@ class World {
       if (path === "/client/v4/accounts/acct/workers/durable_objects/namespaces") return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
       if (path === "/client/v4/accounts/acct/containers/applications") return ok(this.containerApps);
       if (path === "/client/v4/accounts/acct/workers/scripts" && method === "GET") return ok([...this.scripts].map(([id, s]) => ({ id, migration_tag: s.migration_tag })));
+      if ((m = /\/workers\/scripts\/([^/]+)\/secrets\/([^/]+)$/.exec(path)) && method === "DELETE") {
+        const script = this.scripts.get(decodeURIComponent(m[1]!))!;
+        script.secrets = script.secrets.filter((s) => s !== decodeURIComponent(m![2]!));
+        return ok({});
+      }
       if ((m = /\/workers\/scripts\/([^/]+)\/secrets$/.exec(path))) return ok(this.scripts.get(decodeURIComponent(m[1]!))?.secrets.map((name) => ({ name })) ?? []);
       if ((m = /\/workers\/scripts\/([^/]+)\/assets-upload-session$/.exec(path))) return ok({ jwt: "session-jwt", buckets: [["h1"]] });
       if ((m = /\/workers\/scripts\/([^/]+)\/subdomain$/.exec(path))) return ok({});
@@ -119,6 +130,11 @@ class World {
         const b = body as { name: string; origin: { host: string; user: string; database: string } };
         const h = { id: `h-${b.name}`, name: b.name, origin: b.origin };
         this.hyperdrives.push(h);
+        return ok(h);
+      }
+      if ((m = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)) && method === "PUT") {
+        const h = this.hyperdrives.find((x) => x.id === m![1])!;
+        h.origin = (body as { origin: { host: string; user: string; database: string } }).origin;
         return ok(h);
       }
       if ((m = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)) && method === "DELETE") {
@@ -159,8 +175,8 @@ class World {
       if ((m = /^\/api\/v2\/projects\/([^/]+)\/branches$/.exec(path))) {
         const project = this.projects.get(m[1]!)!;
         if (method === "GET") return Response.json({ branches: project.branches });
-        const b = (body as { branch: { name: string } }).branch;
-        const branch = { id: `br-${b.name}`, name: b.name, default: false };
+        const b = (body as { branch: { name: string; init_source?: string } }).branch;
+        const branch = { id: `br-${b.name}`, name: b.name, default: false, ...(b.init_source ? { init_source: b.init_source } : {}) };
         project.branches.push(branch);
         return Response.json({ branch });
       }
@@ -169,8 +185,21 @@ class World {
         project.branches = project.branches.filter((b) => b.id !== m![2]);
         return Response.json({});
       }
-      if (path.endsWith("/databases")) return Response.json({ databases: [{ name: "neondb", owner_name: "neondb_owner" }] });
-      if (path.endsWith("/connection_uri")) return Response.json({ uri: url.searchParams.get("branch_id") === "br-main" ? DB_URI : BRANCH_URI });
+      if ((m = /\/branches\/([^/]+)\/databases$/.exec(path))) {
+        const extra = this.databases.get(m[1]!) ?? [];
+        if (method === "POST" && this.neonBusy > 0) return this.neonBusy--, Response.json({ message: "project already has running operations" }, { status: 423 });
+        if (method === "POST") return this.databases.set(m[1]!, [...extra, (body as { database: { name: string } }).database.name]), Response.json({});
+        return Response.json({ databases: ["neondb", ...extra].map((name) => ({ name, owner_name: "neondb_owner" })) });
+      }
+      if ((m = /\/branches\/([^/]+)\/databases\/([^/]+)$/.exec(path)) && method === "DELETE") {
+        this.databases.set(m[1]!, (this.databases.get(m[1]!) ?? []).filter((d) => d !== m![2]));
+        return Response.json({});
+      }
+      if (path.endsWith("/connection_uri")) {
+        const branch = url.searchParams.get("branch_id");
+        if (branch === "br-previews") return Response.json({ uri: `postgresql://neondb_owner:pw@ep-3.us-east-2.aws.neon.tech/${url.searchParams.get("database_name")}?sslmode=require` });
+        return Response.json({ uri: branch === "br-main" ? DB_URI : BRANCH_URI });
+      }
     }
 
     if (host === "api.resend.com") {
@@ -209,7 +238,8 @@ class World {
       if (path.endsWith("/installation")) return new Response(null, { status: 404 });
       if (path.includes("/commits/")) return new Response(path.endsWith("/main") ? COMMIT : PR_COMMIT);
       if (path.includes("/contents/")) {
-        const file = this.files[decodeURIComponent(path.split("/contents/")[1]!)];
+        const at = decodeURIComponent(path.split("/contents/")[1]!);
+        const file = this.filesAt[url.searchParams.get("ref") ?? ""]?.[at] ?? this.files[at];
         return file === undefined ? new Response(null, { status: 404 }) : new Response(file);
       }
       if (path.includes("/tarball/")) return new Response("tarball-bytes");
@@ -632,10 +662,48 @@ describe("steps across alarms", () => {
 });
 
 describe("previews", () => {
-  test("a pull request gets its own Worker, address and copy of the prod database, and captures email", async () => {
+  const preview = (pr = 4) => run({ target: { kind: "preview", pr }, ref: "feature", commit: PR_COMMIT });
+  const PROJECT = { ...APP, resources: { neonProject: "proj-1" } };
+  const COPYING = { ...PROJECT, previewsCopyProd: true };
+  const branchNames = () => world.projects.get("proj-1")!.branches.map((b) => b.name);
+
+  test("a pull request gets its own Worker, address and an empty database of its own, and none of the app's secrets", async () => {
     world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
-    const r = run({ target: { kind: "preview", pr: 4 }, ref: "feature", commit: PR_COMMIT });
-    const { patch } = await deploy(env(), { ...APP, resources: { neonProject: "proj-1" } }, r, async () => {});
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), secrets: ["STRIPE_KEY"] });
+    world.neonBusy = 2;
+    const r = preview();
+    const { patch } = await deploy(env({ appSecrets: { STRIPE_KEY: "sk_live" } }), PROJECT, r, async () => {});
+    expect(patch).toEqual({ previews: [4] });
+    expect(world.projects.get("proj-1")!.branches).toContainEqual({ id: "br-previews", name: "previews", default: false, init_source: "schema-only" });
+    expect(branchNames()).not.toContain("pr-4");
+    expect(world.databases.get("br-previews")).toEqual(["pr_4"]);
+    expect(builder.received["/migrate"]).toEqual({ uri: expect.stringMatching(/ep-3.*\/pr_4\?/), forgetKeys: true });
+    expect(binding("secret_text").map((b: { name: string }) => b.name)).not.toContain("STRIPE_KEY");
+
+    // A second preview shares the branch, in a database of its own.
+    await deploy(env(), PROJECT, preview(5), async () => {});
+    expect(branchNames().filter((b) => b === "previews")).toHaveLength(1);
+    expect(world.databases.get("br-previews")).toEqual(["pr_4", "pr_5"]);
+    expect(world.hyperdrives.find((h) => h.name === "pages--pr-5")?.origin.database).toBe("pr_5");
+
+    const done = await cleanup(env(), { ...PROJECT, previews: [4, 5] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
+    expect(done.patch).toEqual({ previews: [5] });
+    expect(world.databases.get("br-previews")).toEqual(["pr_5"]);
+  });
+
+  test("a preview's Worker made when previews copied prod loses the app's secrets on its next deploy", async () => {
+    world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
+    world.scripts.set("pages--pr-4", { secrets: ["BETTER_AUTH_SECRET", "STRIPE_KEY"] });
+    const r = preview();
+    await deploy(env({ appSecrets: { STRIPE_KEY: "sk_live" } }), PROJECT, r, async () => {});
+    expect(world.scripts.get("pages--pr-4")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(r.done).toContain("Removed the app's secrets STRIPE_KEY from the preview.");
+  });
+
+  test("with previews copying prod, a pull request gets a copy of the prod database and the app's secrets", async () => {
+    world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
+    const r = preview();
+    const { patch } = await deploy(env({ appSecrets: { STRIPE_KEY: "sk_live" } }), COPYING, r, async () => {});
     expect(patch).toEqual({ previews: [4] });
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pr-4.pages.acme.dev", service: "pages--pr-4" })]);
     expect(builder.received["/migrate"]).toEqual({ uri: BRANCH_URI, forgetKeys: true });
@@ -644,11 +712,27 @@ describe("previews", () => {
     expect(vars).toMatchObject({ EMAIL_MODE: "capture", FILES_PREFIX: "pr-4/", DEPLOY_TARGET: "preview" });
     expect(world.mailDomains).toEqual([]);
 
-    const done = await cleanup(env(), { ...APP, resources: { neonProject: "proj-1" }, previews: [4] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
+    expect(binding("secret_text")).toContainEqual({ type: "secret_text", name: "STRIPE_KEY", text: "sk_live" });
+
+    const done = await cleanup(env(), { ...COPYING, previews: [4] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
     expect(done.patch).toEqual({ previews: [] });
     expect(world.scripts.has("pages--pr-4")).toBe(false);
     expect(world.hyperdrives).toEqual([]);
-    expect(world.projects.get("proj-1")!.branches.map((b) => b.name)).toEqual(["main"]);
+    expect(branchNames()).toEqual(["main"]);
+  });
+
+  test("turning the switch either way replaces the preview's database on its next deploy", async () => {
+    world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
+    await deploy(env(), COPYING, preview(), async () => {});
+    expect(branchNames()).toEqual(["main", "pr-4"]);
+    const emptied = preview();
+    await deploy(env(), PROJECT, emptied, async () => {});
+    expect(branchNames()).toEqual(["main", "previews"]);
+    expect(world.databases.get("br-previews")).toEqual(["pr_4"]);
+    expect(emptied.done.join("\n")).toContain("Deleted the preview's copy of the prod database, pr-4");
+    await deploy(env(), COPYING, preview(), async () => {});
+    expect(branchNames()).toEqual(["main", "previews", "pr-4"]);
+    expect(world.databases.get("br-previews")).toEqual([]);
   });
 });
 
@@ -818,6 +902,16 @@ describe("sending email", () => {
     await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT }), async () => {});
     expect(vars()).toMatchObject({ EMAIL_MODE: "capture", EMAIL_FROM: "blog <noreply@pages.acme.dev>", EMAIL_SEND_TO: "*@acme.dev" });
     expect(world.keys.map((k) => k.name)).toContain("platform pr-2.blog.acme.dev from pages.acme.dev");
+  });
+
+  test("a preview emails only the default branch's list, whatever its pull request lists", async () => {
+    await pagesSends();
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: ["*@acme.dev"] } });
+    world.filesAt[PR_COMMIT] = { "platform.jsonc": JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: ["*@anything.example"] } }) };
+    const r = run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT });
+    await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, r, async () => {});
+    expect(vars().EMAIL_SEND_TO).toBe("*@acme.dev");
+    expect(r.warnings).toContain("This pull request changes previews.sendEmailTo; previews email only main's list (*@acme.dev) until it merges.");
   });
 
   test("an app already sending from a domain at its address becomes the default sender over a newer one", async () => {

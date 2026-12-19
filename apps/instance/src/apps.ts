@@ -59,6 +59,9 @@ export interface App {
   // domains, such as the address the app moves to; the instance never makes or deletes it.
   mailDomain?: string;
   previews: number[];
+  // Its previews copy prod's data and get its secrets, which anyone who can push a branch then reads;
+  // without it each starts empty and gets none. Only a platform admin sets it.
+  previewsCopyProd?: boolean;
   addedBy: string;
   addedAt: string;
 }

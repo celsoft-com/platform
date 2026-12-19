@@ -11,6 +11,8 @@
   interface Page {
     app: AppRow;
     admins: string[];
+    // Its previews copy prod's data and get its secrets; else each starts empty with none.
+    previewsCopyProd: boolean;
     build: { install?: string; build?: string; test?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
@@ -53,6 +55,14 @@
   }
   load(true);
   onDestroy(() => clearTimeout(timer));
+
+  // Saved as soon as it flips; the switch stays put until the instance has it.
+  async function copyProd(on: boolean): Promise<string | void> {
+    const answer = await post(`/admin/api/apps/${name}/settings`, { previewsCopyProd: on });
+    report = answer;
+    if (answer.error) return answer.error;
+    await load();
+  }
 
   async function deploy() {
     report = await post(`/admin/api/apps/${name}/deploy`, {});
@@ -172,6 +182,21 @@
             </div>
           </div>
         {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if page.canManage}
+    <section class="sd-panel">
+      <div class="sd-panel-head"><h2 class="sd-panel-title">Previews</h2></div>
+      <div class="rows">
+        <div class="sd-setting">
+          <div class="sd-setting-text">
+            <span class="sd-setting-label">Copy prod's data and secrets</span>
+            <p class="sd-setting-desc">Anyone who can push a branch to the repo then reads both. Off, each preview starts with an empty database and none of the app's secrets.</p>
+          </div>
+          <div class="sd-setting-control"><Switch checked={page.previewsCopyProd} wait onchange={copyProd} aria-label="Previews copy prod's data and secrets" /></div>
+        </div>
       </div>
     </section>
   {/if}

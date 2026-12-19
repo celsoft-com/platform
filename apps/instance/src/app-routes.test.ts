@@ -224,6 +224,17 @@ describe("adding an app", () => {
 });
 
 describe("updating and moving", () => {
+  test("only a platform admin turns on previews copying prod, and turns it off again", async () => {
+    await apps.put(app("pages", { admins: ["bob@example.com"] }));
+    expect((await call(BOB, "pages/settings", { previewsCopyProd: true })).body.error).toContain("Only platform admins");
+    const on = await call(PLATFORM, "pages/settings", { previewsCopyProd: true });
+    expect(on.body.done.join("\n")).toContain("anyone who can push a branch");
+    expect(apps.apps.get("pages")?.previewsCopyProd).toBe(true);
+    expect((await call(PLATFORM, "pages/settings", { previewsCopyProd: false })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")).not.toHaveProperty("previewsCopyProd");
+    expect(apps.queued).toEqual([]);
+  });
+
   test("a platform admin moves an app to a new address; its next deploy retires the old one; an app admin cannot", async () => {
     await apps.put(app("pages", { admins: ["bob@example.com"] }));
     expect((await call(BOB, "pages/settings", { address: "new.acme.dev" })).body.error).toContain("Only platform admins");
