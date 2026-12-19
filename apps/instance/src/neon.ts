@@ -19,10 +19,21 @@ export interface Project {
   pg_version: number;
 }
 
+export interface Role {
+  name: string;
+  password?: string;
+}
+
+interface Operation {
+  id: string;
+  status: string;
+}
+
 export class Neon {
   constructor(
     private readonly key: string,
     private readonly fetcher: typeof fetch = fetch,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
   ) {}
 
   private async call<T>(what: string, method: string, path: string, body?: unknown): Promise<T> {
@@ -96,6 +107,41 @@ export class Neon {
     return this.call<unknown>("delete a database branch", "DELETE", `/projects/${project}/branches/${id}`);
   }
 
+  async roles(project: string, branch: string): Promise<Role[]> {
+    return (await this.call<{ roles: Role[] }>("list the database's roles", "GET", `/projects/${project}/branches/${branch}/roles`)).roles;
+  }
+
+  // A role Neon makes with a password of its own, ready to log in once this returns.
+  async createRole(project: string, branch: string, name: string): Promise<Role> {
+    const made = await this.call<{ role: Role; operations: Operation[] }>(`make the database role ${name}`, "POST", `/projects/${project}/branches/${branch}/roles`, { role: { name } });
+    await this.settled(project, made.operations);
+    return made.role;
+  }
+
+  async deleteRole(project: string, branch: string, name: string): Promise<void> {
+    const done = await this.call<{ operations: Operation[] }>(`delete the database role ${name}`, "DELETE", `/projects/${project}/branches/${branch}/roles/${encodeURIComponent(name)}`);
+    await this.settled(project, done.operations);
+  }
+
+  // A new password for a role, in force once this returns: the old one no longer logs in.
+  async resetPassword(project: string, branch: string, name: string): Promise<void> {
+    const done = await this.call<{ operations: Operation[] }>(`change the database role ${name}'s password`, "POST", `/projects/${project}/branches/${branch}/roles/${encodeURIComponent(name)}/reset_password`);
+    await this.settled(project, done.operations);
+  }
+
+  // Waits, up to two minutes, for Neon to apply a change to the database.
+  private async settled(project: string, operations: Operation[] = []): Promise<void> {
+    for (const { id } of operations) {
+      for (let waited = 0; ; waited += 1000) {
+        const { operation } = await this.call<{ operation: Operation }>("check a database change", "GET", `/projects/${project}/operations/${id}`);
+        if (operation.status === "finished" || operation.status === "skipped") break;
+        if (["failed", "error", "cancelled"].includes(operation.status)) throw new SetupError(`Neon could not apply a change to the database (${operation.status}).`);
+        if (waited >= 120_000) throw new SetupError("Neon took more than two minutes to apply a change to the database; deploy again.");
+        await this.sleep(1000);
+      }
+    }
+  }
+
   // The direct (unpooled) address of a branch's database: Hyperdrive pools connections itself.
   // `names` picks the database and role, such as a Hyperdrive connection's; else the branch's first database and its owner.
   async connectionUri(project: string, branch: string, names?: { database: string; role: string }): Promise<string> {
@@ -110,6 +156,34 @@ export class Neon {
     return (await this.call<{ uri: string }>("read the database's address", "GET", `/projects/${project}/connection_uri?${query}`)).uri;
   }
 }
+
+type Row = Record<string, string | null>;
+
+// One statement over Neon's SQL over HTTP, the way Neon's serverless driver sends it, answered as text.
+export async function query(fetcher: typeof fetch, uri: string, sql: string, params: (string | null)[] = []): Promise<Row[]> {
+  const host = new URL(uri).hostname.replace(/^[^.]+\./, "api.");
+  const response = await fetcher(`https://${host}/sql`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "Neon-Connection-String": uri, "Neon-Raw-Text-Output": "true", "Neon-Array-Mode": "true" },
+    body: JSON.stringify({ query: sql, params }),
+  });
+  const result = (await response.json().catch(() => undefined)) as { fields?: { name: string }[]; rows?: (string | null)[][]; message?: string } | undefined;
+  if (!response.ok || !result?.fields || !result.rows) throw new QueryRefused(response.status, result?.message ?? "");
+  const fields = result.fields;
+  return result.rows.map((row) => Object.fromEntries(row.map((value, i) => [fields[i]!.name, value])));
+}
+
+export class QueryRefused extends SetupError {
+  constructor(
+    readonly status: number,
+    said: string,
+  ) {
+    super(`The database refused a query (${status}${said ? `: ${said}` : ""}).`);
+  }
+}
+
+// A name as SQL quotes it.
+export const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 export class NeonFailure extends SetupError {
   constructor(

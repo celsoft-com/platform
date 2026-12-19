@@ -25,6 +25,9 @@ const COMMIT = "a".repeat(40);
 const PR_COMMIT = "b".repeat(40);
 const DB_URI = "postgresql://neondb_owner:pw@ep-1.us-east-2.aws.neon.tech/neondb?sslmode=require";
 const BRANCH_URI = "postgresql://neondb_owner:pw@ep-2.us-east-2.aws.neon.tech/neondb?sslmode=require";
+// The address the migrate machine gets: a role made for the run, with Neon's password for it.
+const RUN_URI = "postgresql://platform_run_r1:run-pw@ep-1.us-east-2.aws.neon.tech/neondb?sslmode=require";
+const BRANCH_RUN_URI = "postgresql://platform_run_r1:run-pw@ep-2.us-east-2.aws.neon.tech/neondb?sslmode=require";
 
 // What the app's own framework would hand back: some of it hostile, as any app's could be.
 const WRANGLER: Wrangler = {
@@ -66,6 +69,12 @@ class World {
   tokens: { token: string; permissions: Record<string, string> }[] = [];
   files: Record<string, string> = { "platform.jsonc": PAGES };
   containerApps: { id: string; name: string; durable_objects: { namespace_id: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
+  // Each branch's roles beside its owner, the owner's password, and the statements run over Neon's SQL endpoint, by whom.
+  roles = new Map<string, string[]>();
+  ownerPassword = "pw";
+  sql: { user: string; query: string }[] = [];
+  // Whether the database refuses to grant the owner's role to another.
+  refuseGrant = false;
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -121,6 +130,7 @@ class World {
         this.hyperdrives.push(h);
         return ok(h);
       }
+      if ((m = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)) && method === "PUT") return ok(this.hyperdrives.find((h) => h.id === m![1]));
       if ((m = /\/hyperdrive\/configs\/([^/]+)$/.exec(path)) && method === "DELETE") {
         this.hyperdrives = this.hyperdrives.filter((h) => h.id !== m![1]);
         return ok({});
@@ -169,8 +179,36 @@ class World {
         project.branches = project.branches.filter((b) => b.id !== m![2]);
         return Response.json({});
       }
+      if ((m = /^\/api\/v2\/projects\/[^/]+\/branches\/([^/]+)\/roles$/.exec(path))) {
+        const roles = this.roles.get(m[1]!) ?? [];
+        if (method === "GET") return Response.json({ roles: [{ name: "neondb_owner" }, ...roles.map((name) => ({ name }))] });
+        const name = (body as { role: { name: string } }).role.name;
+        this.roles.set(m[1]!, [...roles, name]);
+        events.push(`create role ${name}`);
+        return Response.json({ role: { name, password: "run-pw" }, operations: [{ id: "op-1", status: "running" }] });
+      }
+      if ((m = /^\/api\/v2\/projects\/[^/]+\/branches\/([^/]+)\/roles\/([^/]+)$/.exec(path)) && method === "DELETE") {
+        const name = decodeURIComponent(m[2]!);
+        this.roles.set(m[1]!, (this.roles.get(m[1]!) ?? []).filter((r) => r !== name));
+        events.push(`delete role ${name}`);
+        return Response.json({ operations: [{ id: "op-2", status: "running" }] });
+      }
+      if (/\/roles\/neondb_owner\/reset_password$/.test(path)) {
+        this.ownerPassword = "pw2";
+        events.push("reset owner password");
+        return Response.json({ role: { name: "neondb_owner" }, operations: [{ id: "op-3", status: "running" }] });
+      }
+      if (/^\/api\/v2\/projects\/[^/]+\/operations\/[^/]+$/.test(path)) return Response.json({ operation: { status: "finished" } });
       if (path.endsWith("/databases")) return Response.json({ databases: [{ name: "neondb", owner_name: "neondb_owner" }] });
-      if (path.endsWith("/connection_uri")) return Response.json({ uri: url.searchParams.get("branch_id") === "br-main" ? DB_URI : BRANCH_URI });
+      if (path.endsWith("/connection_uri")) return Response.json({ uri: (url.searchParams.get("branch_id") === "br-main" ? DB_URI : BRANCH_URI).replace(":pw@", `:${this.ownerPassword}@`) });
+    }
+
+    if (host === "api.us-east-2.aws.neon.tech" && path === "/sql") {
+      const user = decodeURIComponent(new URL((init!.headers as Record<string, string>)["Neon-Connection-String"]!).username);
+      const query = (body as { query: string }).query;
+      this.sql.push({ user, query });
+      if (this.refuseGrant && query.startsWith("grant")) return Response.json({ message: "permission denied to grant role \"neondb_owner\"" }, { status: 400 });
+      return Response.json({ fields: [], rows: [] });
     }
 
     if (host === "api.resend.com") {
@@ -218,8 +256,9 @@ class World {
   };
 }
 
-// The build machine, answering as the real one does, and recording what it was handed.
+// The build machine, or a run's migrate machine, answering as the real one does, and recording what it was handed.
 class FakeBuilder implements Builder {
+  constructor(readonly name = "build") {}
   received: Record<string, unknown> = {};
   asked: string[] = [];
   destroyed = false;
@@ -235,8 +274,10 @@ class FakeBuilder implements Builder {
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
 
   async fetch(request: Request): Promise<Response> {
-    const path = new URL(request.url).pathname;
-    const body = path === "/source" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
+    const url = new URL(request.url);
+    const path = url.pathname;
+    events.push(`${this.name} ${path}${url.search}`);
+    const body = path === "/source" || path === "/migrations" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
     this.received[path] = body;
     this.asked.push(path);
     if (path === this.hangAt) return new Promise<Response>(() => {});
@@ -247,19 +288,23 @@ class FakeBuilder implements Builder {
       return Response.json({ error: "the machine is shutting down: `npm ci` was stopped by SIGTERM", stopped: true, log: ["$ npm ci", "npm error signal SIGTERM"] }, { status: 503 });
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
-    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
+    if (path === "/build") return Response.json({ framework: "0.58.1", drizzle: "0.45.4", manager: "npm", upToDate: this.upToDate, pages: ["/"], points: { docs: {} }, wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});
   }
 
   async destroy() {
+    events.push(`destroy ${this.name}`);
     this.destroyed = true;
   }
 }
 
 let world: World;
 let builder: FakeBuilder;
+let migrator: FakeBuilder;
+// What the machines and Neon were asked, in order.
+let events: string[];
 
 const APP: Placed = {
   name: "pages",
@@ -282,7 +327,7 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   cf: new Cloudflare("wide", world.fetch, true),
   neon: new Neon("neon", world.fetch),
   resend: new Resend("resend", world.fetch),
-  builder: () => builder,
+  builder: (id) => (id.endsWith(":migrate") ? migrator : builder),
   appSecrets: {},
   owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
   emptying,
@@ -308,7 +353,9 @@ let sender: Sender | undefined;
 
 beforeEach(() => {
   world = new World();
+  events = [];
   builder = new FakeBuilder();
+  migrator = new FakeBuilder("migrate");
   owned = new Set();
   emptying = new MemoryApps();
   stored = [];

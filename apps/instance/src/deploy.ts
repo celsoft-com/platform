@@ -7,7 +7,7 @@ import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudfla
 import { deleteOrEmpty, expiring, keep, type EmptyingStore } from "./emptying.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
-import { Neon, placement, type Branch } from "./neon.ts";
+import { ident, Neon, placement, query, QueryRefused, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
 
 export interface Run {
@@ -102,14 +102,15 @@ export interface Outcome {
 // answers a step it was already asked for with the answer it has, or will have.
 export const STEP_TRIES = 3;
 
-// What a step learns for those after it. It holds the generated secrets and the database's address,
-// so it is kept beside the run, never on it.
+// What a step learns for those after it. It holds the generated secrets, so it is kept beside the
+// run, never on it. It names the database's Neon project and branch, never its address: each step
+// that needs the address reads it from Neon.
 export interface Carry {
   features?: Features;
   config?: string;
   generated?: Record<string, string>;
   email?: { vars: Record<string, string>; sending?: string | undefined };
-  database?: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
+  database?: { project: string; branch: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
   built?: Built;
 }
 
@@ -180,7 +181,12 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     return progress.step < LAST_STEP;
   } catch (error) {
     if (run.commit) await source.status(run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
-    if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
+    if (progress.step >= MACHINE_STEP) {
+      await env.builder(run.id).destroy().catch(() => undefined);
+      await env.builder(migrateMachine(run.id)).destroy().catch(() => undefined);
+    }
+    const database = progress.carry.database;
+    if (database && env.neon) await deleteRunRoles(env.neon, database.project, database.branch).catch(() => undefined);
     throw error;
   }
 }
@@ -229,8 +235,8 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   if (f.database) {
     const made = await prepareDatabase(env, app, target, say, patch);
-    const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
-    carry.database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
+    const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, await env.neon!.connectionUri(made.project, made.branch), say);
+    carry.database = { project: made.project, branch: made.branch, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
   }
 
   if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview", say);
@@ -251,11 +257,71 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
   carry.built = built;
 }
 
-async function migrate({ env, run, say, carry }: Step): Promise<void> {
+// The migrations run on a machine of their own, fresh for each try, that never ran the app's
+// install, build or tests: the build machine never holds the database's address. The machine logs
+// in as a role made for this run alone, deleted when the step ends.
+async function migrate({ env, app, run, say, carry, source, n }: Step): Promise<void> {
   const database = carry.database;
   if (!database) return;
-  await machineStep(env.builder(run.id), run, "The build", "/migrate", JSON.stringify({ uri: database.uri, forgetKeys: database.forgetKeys }));
-  await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
+  const built = carry.built!;
+  const machine = env.builder(migrateMachine(run.id));
+  await machine.destroy().catch(() => undefined);
+  const access = await runAccess(env, database.project, database.branch, run, { id: database.hyperdrive, name: n.hyperdrive }, say);
+  try {
+    await started(env, machine, say);
+    const dir = app.dir ? `?dir=${encodeURIComponent(app.dir)}` : "";
+    await machineStep(machine, run, "Migrating", `/migrations${dir}`, await source.tarball(run.commit!));
+    const input = { framework: built.framework, drizzle: built.drizzle, config: carry.config, points: built.points ?? {}, uri: access.uri, forgetKeys: database.forgetKeys };
+    await machineStep(machine, run, "Migrating", "/migrate", JSON.stringify(input));
+  } finally {
+    await machine.destroy().catch(() => undefined);
+    await access.end();
+  }
+  await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}, on a machine that never built the app.`);
+}
+
+// A run cut off before deleting its role left it behind, this run's own included, as on a retry.
+async function deleteRunRoles(neon: Neon, project: string, branch: string): Promise<void> {
+  for (const r of await neon.roles(project, branch)) if (r.name.startsWith(RUN_ROLE_PREFIX)) await neon.deleteRole(project, branch, r.name);
+}
+
+export const migrateMachine = (run: string) => `${run}:migrate`;
+export const RUN_ROLE_PREFIX = "platform_run_";
+export const runRole = (run: string) => `${RUN_ROLE_PREFIX}${run.replace(/[^A-Za-z0-9]/g, "").slice(0, 40).toLowerCase()}`;
+
+// The address the migrate machine is given, and what ends it. A role made for this run is granted
+// the owner's role and acts as it from logging in, so what migrations make is the owner's; deleting
+// it ends the address, and the site's own address never changes. Should the database refuse that
+// grant, the owner's address is used and its password changed after, then given to Hyperdrive.
+async function runAccess(env: DeployEnv, project: string, branch: string, run: Run, hyperdrive: { id: string; name: string }, say: Reporter): Promise<{ uri: string; end: () => Promise<void> }> {
+  const neon = env.neon!;
+  const owner = await neon.connectionUri(project, branch);
+  const ownerName = decodeURIComponent(new URL(owner).username);
+  const name = runRole(run.id);
+  await deleteRunRoles(neon, project, branch);
+  const role = await neon.createRole(project, branch, name);
+  try {
+    await query(env.fetcher, owner, `grant ${ident(ownerName)} to ${ident(name)}`);
+    await query(env.fetcher, owner, `alter role ${ident(name)} set role to ${ident(ownerName)}`);
+  } catch (error) {
+    await neon.deleteRole(project, branch, name);
+    if (!(error instanceof QueryRefused)) throw error;
+    await say.warn(`The database would not let a role made for this run act as ${ownerName} (${error.message}), so the migrations used ${ownerName}'s own address, whose password is changed once they end.`);
+    return { uri: owner, end: () => newOwnerPassword(env, project, branch, ownerName, hyperdrive, say) };
+  }
+  const uri = new URL(owner);
+  uri.username = name;
+  uri.password = role.password ?? "";
+  return { uri: uri.toString(), end: () => neon.deleteRole(project, branch, name) };
+}
+
+// The site's new database connections fail from the password's change until Hyperdrive has the new one.
+async function newOwnerPassword(env: DeployEnv, project: string, branch: string, role: string, hyperdrive: { id: string; name: string }, say: Reporter): Promise<void> {
+  const neon = env.neon!;
+  const started = env.now().getTime();
+  await neon.resetPassword(project, branch, role);
+  await env.cf.saveHyperdrive(env.account, hyperdrive.id, hyperdrive.name, await neon.connectionUri(project, branch));
+  await say.done(`Changed ${role}'s password and gave Hyperdrive the new one; the site's new database connections failed for ${((env.now().getTime() - started) / 1000).toFixed(1)} seconds.`);
 }
 
 async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void> {
@@ -394,6 +460,8 @@ export async function machineStep<T>(machine: Builder, run: Run, what: string, p
 
 interface Built {
   framework: string;
+  drizzle?: string;
+  points?: Record<string, unknown>;
   manager: string;
   upToDate: boolean;
   pages: string[];
@@ -522,7 +590,7 @@ async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: stri
   if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);
 }
 
-async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
+async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ project: string; branch: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
   // A project an earlier try of this run made is in patch, not yet on the app.
@@ -549,7 +617,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Re
     copied = !found;
     if (copied) await say.done(`Copied the prod database to the preview's branch ${name}.`);
   }
-  return { uri: await neon.connectionUri(project.id, branch.id), region: project.region_id, copied };
+  return { project: project.id, branch: branch.id, region: project.region_id, copied };
 }
 
 // Neon includes ten branches a project, so only the newest few backups are kept.

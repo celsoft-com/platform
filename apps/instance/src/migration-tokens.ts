@@ -6,7 +6,7 @@
 import { sees } from "./app-routes.ts";
 import type { App, AppStore } from "./apps.ts";
 import { SetupError, type Cloudflare } from "./cloudflare.ts";
-import type { Neon } from "./neon.ts";
+import { query, type Neon } from "./neon.ts";
 import type { Viewer } from "./setup.ts";
 
 export interface MigrationEnv {
@@ -28,22 +28,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const base64url = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
 const unbase64url = (text: string) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-
-type Row = Record<string, string | null>;
-
-// One statement over Neon's SQL over HTTP, the way Neon's serverless driver sends it, answered as text.
-export async function query(fetcher: typeof fetch, uri: string, sql: string, params: (string | null)[] = []): Promise<Row[]> {
-  const host = new URL(uri).hostname.replace(/^[^.]+\./, "api.");
-  const response = await fetcher(`https://${host}/sql`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "Neon-Connection-String": uri, "Neon-Raw-Text-Output": "true", "Neon-Array-Mode": "true" },
-    body: JSON.stringify({ query: sql, params }),
-  });
-  const result = (await response.json().catch(() => undefined)) as { fields?: { name: string }[]; rows?: (string | null)[][]; message?: string } | undefined;
-  if (!response.ok || !result?.fields || !result.rows) throw new SetupError(`The database refused a query (${response.status}${result?.message ? `: ${result.message}` : ""}).`);
-  const fields = result.fields;
-  return result.rows.map((row) => Object.fromEntries(row.map((value, i) => [fields[i]!.name, value])));
-}
 
 interface Site {
   worker: string;
