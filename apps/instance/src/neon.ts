@@ -79,6 +79,10 @@ export class Neon {
     return undefined;
   }
 
+  async databases(project: string, branch: string): Promise<{ name: string; owner_name: string }[]> {
+    return (await this.call<{ databases: { name: string; owner_name: string }[] }>("list a branch's databases", "GET", `/projects/${project}/branches/${branch}/databases`)).databases;
+  }
+
   deleteProject(id: string) {
     return this.call<unknown>("delete the app's Neon project", "DELETE", `/projects/${id}`);
   }
@@ -101,8 +105,7 @@ export class Neon {
   async connectionUri(project: string, branch: string, names?: { database: string; role: string }): Promise<string> {
     let picked = names;
     if (!picked) {
-      const { databases } = await this.call<{ databases: { name: string; owner_name: string }[] }>("read the database's name", "GET", `/projects/${project}/branches/${branch}/databases`);
-      const db = databases[0];
+      const db = (await this.databases(project, branch))[0];
       if (!db) throw new SetupError("The app's Neon branch has no database.");
       picked = { database: db.name, role: db.owner_name };
     }

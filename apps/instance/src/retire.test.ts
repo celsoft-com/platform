@@ -33,6 +33,9 @@ interface World {
   lifecycles: Record<string, unknown[]>;
   hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[];
   projects: string[];
+  // Each project's databases on its branch b, and the branches its computes serve.
+  databases: Record<string, string[]>;
+  branches: Record<string, string[]>;
   deleted: string[];
   // A path whose deletion fails.
   failing?: string;
@@ -75,7 +78,9 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = url.pathname.replace("/api/v2", "");
     if (path === "/projects") return Response.json({ projects: world.projects.map((id) => ({ id, name: id === "p-old" ? "pages-old" : "pages" })) });
     const endpoints = /^\/projects\/(p-old|p-app)\/endpoints$/.exec(path)?.[1];
-    if (endpoints) return Response.json({ endpoints: [{ id: endpoints === "p-old" ? "ep-old-1" : "ep-app-2", host: "", branch_id: "b" }] });
+    if (endpoints) return Response.json({ endpoints: world.branches[endpoints]!.map((branch_id, i) => ({ id: i ? `ep-${branch_id}` : endpoints === "p-old" ? "ep-old-1" : "ep-app-2", host: "", branch_id })) });
+    const databases = /^\/projects\/(p-old|p-app)\/branches\/b\/databases$/.exec(path)?.[1];
+    if (databases) return Response.json({ databases: world.databases[databases]!.map((name) => ({ name, owner_name: "neondb_owner" })) });
     const project = /^\/projects\/([^/]+)$/.exec(path)?.[1];
     if (project && method === "DELETE" && world.failing?.endsWith(project)) return Response.json({ message: "Neon is down" }, { status: 503 });
     if (project && method === "DELETE") return (world.projects = world.projects.filter((p) => p !== project)), Response.json({});
@@ -144,6 +149,8 @@ beforeEach(async () => {
       { id: "hd-app", name: "pages", origin: { host: APP_HOST, user: "neondb_owner", database: "neondb" } },
     ],
     projects: ["p-old", "p-app"],
+    databases: { "p-old": ["neondb"], "p-app": ["neondb"] },
+    branches: { "p-old": ["b"], "p-app": ["b"] },
     deleted: [],
   };
   apps = new MemoryApps();
@@ -153,16 +160,16 @@ beforeEach(async () => {
 
 const WOULD = [
   "delete the Access app pages-old dev (pages-old.acct.workers.dev)",
-  "delete the Access app pages admin (pages.acme.dev/admin)",
   'delete the Resend sending key "platform pages.acme.dev"',
   'delete the Resend sending key "platform pr-3.pages.acme.dev"',
-  "delete the Neon project pages-old (p-old) and every branch and backup in it",
+  "delete the whole Neon project pages-old (p-old): its only database, neondb, every branch and every backup in it",
   "delete the file bucket pages-old-files and the files in it",
   "delete the Hyperdrive connection pages-old",
   "delete the Worker pages-old, and with it its workers.dev address",
 ];
 
 const KEEPS = [
+  "the Access app pages admin (pages.acme.dev/admin), which guards pages.acme.dev, an address the app pages serves now",
   "the Hyperdrive connection pages, which the Worker pages uses",
   "the Neon project pages (p-app), which holds the app pages's data",
   "the file bucket shared-media, which the Worker blog uses",
@@ -183,7 +190,6 @@ describe("retiring an old site", () => {
     await retire(env(), { worker: "pages-old", dryRun: false }, done);
     expect(world.deleted).toEqual([
       "api.cloudflare.com /accounts/acct/access/apps/a1",
-      "api.cloudflare.com /accounts/acct/access/apps/a2",
       "api.resend.com /api-keys/k1",
       "api.resend.com /api-keys/k2",
       "console.neon.tech /projects/p-old",
@@ -195,7 +201,7 @@ describe("retiring an old site", () => {
     expect(world.buckets).toEqual(["shared-media", "pages--files"]);
     expect(world.hyperdrives.map((h) => h.id)).toEqual(["hd-app"]);
     expect(world.keys.map((k) => k.name)).toEqual(["platform pages.acme.dev from pages.acme.dev", "platform blog.acme.dev"]);
-    expect(world.access.map((a) => a.id)).toEqual(["a3", "a4"]);
+    expect(world.access.map((a) => a.id)).toEqual(["a2", "a3", "a4"]);
     expect(done.at(-1)).toBe("Retired pages-old.");
     const app = await apps.get("pages");
     expect(app?.takeOver).toBeUndefined();
@@ -276,6 +282,29 @@ describe("retiring an old site", () => {
     expect(result.delete.some((d) => d.includes("pages--files") || d.includes("connection pages,"))).toBe(false);
   });
 
+  test("deletes an Access app on the old address once no app serves it there", async () => {
+    await apps.put({ ...APP, address: "pages.acme.app", tookOver: [{ worker: "pages-old", address: "pages.acme.dev" }] });
+    world.domains = [{ id: "d1", hostname: "pages.acme.dev", service: "pages", zone_id: "z1" }];
+    const result = await retire(env(), { worker: "pages-old" }, []);
+    expect(result.delete).toContain("delete the Access app pages admin (pages.acme.dev/admin)");
+  });
+
+  test("keeps a Neon project holding another database, or another branch in use, and says why", async () => {
+    world.databases["p-old"] = ["neondb", "analytics"];
+    const two = await retire(env(), { worker: "pages-old", dryRun: false }, []);
+    expect(two.keep).toContain("the Neon project pages-old (p-old), which holds 2 databases (neondb, analytics), more than pages-old used; delete what is left of pages-old in Neon yourself");
+    expect(world.projects).toContain("p-old");
+
+    world.scripts["pages-old"] = [{ type: "hyperdrive", name: "DB", id: "hd-old" }];
+    world.hyperdrives.push({ id: "hd-old", name: "pages-old", origin: { host: OLD_HOST, user: "neondb_owner", database: "neondb" } });
+    world.databases["p-old"] = ["neondb"];
+    world.branches["p-old"] = ["b", "preview-3"];
+    const branched = await retire(env(), { worker: "pages-old" }, []);
+    expect(branched.keep).toContain("the Neon project pages-old (p-old), which holds 2 branches with a compute, more than pages-old used; delete what is left of pages-old in Neon yourself");
+    expect(branched.delete.some((d) => d.includes("Neon"))).toBe(false);
+    expect(world.deleted).not.toContain("console.neon.tech /projects/p-old");
+  });
+
   test("through the agent API, dry run by default", async () => {
     const record: InstanceRecord = {
       state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a",
@@ -312,7 +341,7 @@ describe("retiring an old site", () => {
     const doing: string[] = [];
     const failed = await step(asked, (r) => r.doing && doing.at(-1) !== r.doing.what && doing.push(r.doing.what));
     expect(doing[0]).toBe("Reading what pages-old uses, and what of it anything else does");
-    expect(doing.at(-1)).toBe("Deleting the Neon project pages-old (p-old) and every branch and backup in it");
+    expect(doing.at(-1)).toBe("Deleting the whole Neon project pages-old (p-old): its only database, neondb, every branch and every backup in it");
     expect(failed).toMatchObject({ state: "failed", stopped: doing.at(-1), error: expect.stringContaining("Neon is down") });
     expect(failed.done.at(-1)).toBe('Deleted the Resend sending key "platform pr-3.pages.acme.dev".');
 
