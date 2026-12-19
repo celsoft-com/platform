@@ -1,5 +1,5 @@
-// The Resend calls deploying an app makes: a sending domain, and a key that can only send from it,
-// kept as the app Worker's secret.
+// The Resend calls deploying an app makes: its sending domain, and deleting keys of its own that
+// instances before the Mailer gave it.
 
 import { SetupError } from "./cloudflare.ts";
 
@@ -82,10 +82,6 @@ export class Resend {
 
   async keys(): Promise<{ id: string; name: string }[]> {
     return (await this.call<{ data: { id: string; name: string }[] }>("list API keys", "GET", "/api-keys")).data;
-  }
-
-  sendingKey(name: string, domain: string) {
-    return this.call<{ id: string; token: string }>("make a sending key", "POST", "/api-keys", { name, permission: "sending_access", domain_id: domain });
   }
 
   deleteKey(id: string) {

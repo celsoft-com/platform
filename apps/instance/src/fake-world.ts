@@ -2,6 +2,7 @@
 // memory for tests: each answers a read with what was written, as the real ones do.
 
 import type { Builder, Wrangler } from "./deploy.ts";
+import { MAILER_FRAMEWORK } from "./mailer.ts";
 
 export const PAGES = JSON.stringify({
   name: "pages",
@@ -272,11 +273,6 @@ export class World {
       }
       if (/^\/domains\/[^/]+$/.test(path) && method === "DELETE") return (this.mailDomains = this.mailDomains.filter((d) => !path.endsWith(d.id))), Response.json({});
       if (path === "/api-keys" && method === "GET") return Response.json({ data: this.keys });
-      if (path === "/api-keys" && method === "POST") {
-        const id = `k${this.nextMail++}`;
-        this.keys.push({ id, name: (body as { name: string }).name });
-        return Response.json({ id, token: "re_send_only" });
-      }
       if (/^\/api-keys\//.test(path)) return (this.keys = this.keys.filter((k) => !path.endsWith(k.id))), Response.json({});
     }
 
@@ -317,6 +313,7 @@ export class FakeBuilder implements Builder {
   // Whether Cloudflare, not the machine, answers when it is shut down.
   gone = false;
   upToDate = true;
+  framework = MAILER_FRAMEWORK;
   wrangler: Wrangler = WRANGLER;
   // Whether the app takes files, as frameworks since create_upload say.
   uploads: boolean | undefined = false;
@@ -338,7 +335,7 @@ export class FakeBuilder implements Builder {
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
     if (path === "/") return Response.json({ ok: true, version: this.versions.length > 1 ? this.versions.shift() : this.versions[0] });
-    if (path === "/build") return Response.json({ framework: "0.58.1", drizzle: "0.45.4", points: { docs: {} }, manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
+    if (path === "/build") return Response.json({ framework: this.framework, drizzle: "0.45.4", points: { docs: {} }, manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});
