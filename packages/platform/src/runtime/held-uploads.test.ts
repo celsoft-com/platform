@@ -280,6 +280,15 @@ describe("Held uploads", () => {
     expect(await refused(10 * 1024 * 1024 + 1)).toBe("big.mp4 is 10 MB and 1 byte; this app takes files up to 10 MB");
   });
 
+  it("H13c: the most files one call may name fit its body, past the 64 KB the platform's other routes take", async () => {
+    const p = await person();
+    const list = Array.from({ length: MAX_HELD_FILES }, (_, i) => about(`${"folder/".repeat(35)}${i}.txt`, "text/plain", "x"));
+    expect(JSON.stringify({ files: list }).length).toBeGreaterThan(64 * 1024);
+    const { status, body } = await create(p, list);
+    expect(status).toBe(200);
+    expect(body.uploads).toHaveLength(MAX_HELD_FILES);
+  });
+
   it("H14: no route, app.files or app.env reaches a held file, and the URL answers nothing but a PUT", async () => {
     const p = await person();
     const { body } = await create(p, [about("a.txt", "text/plain", "hello")]);

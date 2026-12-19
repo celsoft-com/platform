@@ -7,9 +7,10 @@ import { LEVELS, rank, requireCap, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
 import { apiInput, bodyLimit, largestFile, openFiles, takesFiles } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
+import { limitBody, MAX_BODY } from "./guard.js";
 import { CREATE_UPLOAD, CreatedUpload, MAX_HELD_FILES, NewUpload, UPLOADS_PATH, type HeldUploads } from "./held-uploads.js";
 import type { AnyApp } from "./types.js";
-import { size, sizeBeside } from "./size.js";
+import { size } from "./size.js";
 
 export type { AnyApp };
 
@@ -298,11 +299,8 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
   const routes = apiRoutes(endpoints);
   const names = Object.keys(routes);
   if (names.length === 0) return undefined;
-  // Endpoints taking files refuse a body over their files' limits before reading it.
-  const limits = names.flatMap((name) => {
-    const bytes = bodyLimit(endpoints[name]!.input);
-    return bytes === undefined ? [] : [{ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes }];
-  });
+  // Each endpoint refuses a body over its limit: its files' limits for one taking files, else MAX_BODY.
+  const limits = names.map((name) => ({ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: bodyLimit(endpoints[name]!.input) ?? MAX_BODY }));
 
   const router = apiRouter(endpoints, routes);
   let document: Promise<Record<string, unknown>> | undefined;
@@ -322,7 +320,6 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
 
   return {
     async handle(request, app) {
-      const length = Number(request.headers.get("content-length") ?? 0);
       const pathname = new URL(request.url).pathname;
       if (pathname === OPENAPI_PATH && (request.method === "GET" || request.method === "HEAD")) {
         const current = app as { env?: { APP_NAME?: string; APP_URL?: string; DEPLOY_COMMIT?: string; BETTER_AUTH_SECRET?: string }; session?: () => Promise<unknown> };
@@ -333,7 +330,11 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
         return Response.json(await document);
       }
       const limit = limits.find((l) => l.method === request.method && l.pattern.test(pathname));
-      if (limit && length > limit.bytes) return Response.json({ error: `the request is ${sizeBeside(length, limit.bytes)}; this endpoint takes up to ${size(limit.bytes)}` }, { status: 413 });
+      if (limit) {
+        const limited = await limitBody(request, limit.bytes);
+        if (limited instanceof Response) return limited;
+        request = limited;
+      }
       const { matched, response } = await handler.handle(request, { context: { app } });
       if (!matched || !response) return undefined;
       if (response.ok) return response;

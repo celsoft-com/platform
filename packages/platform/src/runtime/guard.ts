@@ -1,5 +1,6 @@
 import { readJsonBody } from "./shared.js";
 import { AUTH_PATH } from "./auth.js";
+import { size, sizeBeside } from "./size.js";
 
 export const PUBLIC_API = "/api/public/";
 
@@ -65,4 +66,39 @@ export async function rateLimited(request: Request, pathname: string, limiter: R
     if (typeof body?.email === "string") subject = by === "email" ? body.email.trim().toLowerCase() : `${body.email.trim().toLowerCase()} ${ip}`;
   }
   return !(await limiter.limit({ key: `${pathname}:${subject}` })).success;
+}
+
+// The largest body an endpoint without uploads takes, and one of the platform's own routes.
+export const MAX_BODY = 1024 * 1024;
+export const MAX_PLATFORM_BODY = 64 * 1024;
+
+// The request with a body of at most `bytes`, or a 413. A body sent without a length is read up to
+// the limit, so leaving the length out gets no more through.
+export async function limitBody(request: Request, bytes: number): Promise<Request | Response> {
+  if (!request.body) return request;
+  const tooBig = (what: string) => Response.json({ error: `the request is ${what}; this endpoint takes up to ${size(bytes)}` }, { status: 413 });
+  const length = request.headers.get("content-length");
+  if (length !== null) return Number(length) > bytes ? tooBig(sizeBeside(Number(length), bytes)) : request;
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let read = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    read += value.byteLength;
+    if (read > bytes) {
+      await reader.cancel();
+      return tooBig(`over ${size(bytes)}`);
+    }
+    chunks.push(value);
+  }
+  // Each piece is let go as it is read again, so a large upload is never held twice.
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const next = chunks.shift();
+      if (next) controller.enqueue(next);
+      else controller.close();
+    },
+  });
+  return new Request(request.url, { method: request.method, headers: request.headers, body, signal: request.signal, duplex: "half" } as RequestInit);
 }

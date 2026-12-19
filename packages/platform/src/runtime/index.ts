@@ -13,7 +13,7 @@ import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings, type FilesBucket } from "./files.js";
 import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, uploadsBucket, type HeldUploadsPlace } from "./held-uploads.js";
-import { isForged, needsSession, rateLimited, type RateLimiter } from "./guard.js";
+import { isForged, limitBody, MAX_PLATFORM_BODY, needsSession, rateLimited, type RateLimiter } from "./guard.js";
 import { cookiePrefix, LINK_COOKIE, LINK_COOKIE_DAYS, migrateCookies, withMigratedCookies } from "./cookies.js";
 import { callerAddress, guardTokenRoutes, methodLevel, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
@@ -642,6 +642,12 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   if (request.method === "GET" && path === CONNECTED_APPS_PATH && env.MCP === "on") return renderConnectedAppsScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
+  // The platform's own routes take small JSON bodies only; creating uploads is an endpoint, with an endpoint's limit.
+  if (path.startsWith(`${AUTH_PATH}/`) || (path.startsWith(PLATFORM_API) && path !== UPLOADS_PATH)) {
+    const limited = await limitBody(request, MAX_PLATFORM_BODY);
+    if (limited instanceof Response) return limited;
+    request = limited;
+  }
   if (await rateLimited(request, path, env.AUTH_LIMIT, env.AUTH_CLIENT_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
   if (path === LINK_EXCHANGE_PATH) {
     if (env.ACCESS !== "on") return json({ error: "not found" }, 404);

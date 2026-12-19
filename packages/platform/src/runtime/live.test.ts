@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { KEPT_MESSAGES, liveRoom, RECHECK_CODE, RECHECK_MS } from "./live.js";
+import { KEPT_MESSAGES, liveRoom, RECHECK_CODE, RECHECK_MS, SOCKET_MESSAGES, SOCKET_WINDOW_MS } from "./live.js";
 import { defineApp } from "./index.js";
 import { entryModule } from "../wrangler-config.js";
 
@@ -145,6 +145,24 @@ describe("live room", () => {
     expect(a.of("error")).toEqual([{ type: "error", error: "type: Required" }]);
     await r.webSocketMessage(a, JSON.stringify({ data: { type: "typing" } }));
     expect(a.of("ack")).toHaveLength(1);
+  });
+
+  it("drops a socket's messages past its limit for the rest of the window, telling it once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const a = await join(ann, true);
+      const b = await join(bob, true);
+      for (let i = 0; i < SOCKET_MESSAGES + 5; i++) await room.webSocketMessage(a, JSON.stringify({ data: i }));
+      expect(b.of("message")).toHaveLength(SOCKET_MESSAGES);
+      expect(a.of("error")).toEqual([{ type: "error", error: `too many messages; at most ${SOCKET_MESSAGES} every ${SOCKET_WINDOW_MS / 1000} seconds` }]);
+      await room.webSocketMessage(b, JSON.stringify({ data: "other socket" }));
+      expect(a.of("message").at(-1)).toMatchObject({ data: "other socket" });
+      vi.setSystemTime(Date.now() + SOCKET_WINDOW_MS);
+      await room.webSocketMessage(a, JSON.stringify({ data: "later" }));
+      expect(b.of("message").at(-1)).toMatchObject({ data: "later" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses messages over the size limit", async () => {
