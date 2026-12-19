@@ -2,6 +2,7 @@ import { EMAIL, readJsonBody, type Db } from "./shared.js";
 import { sql } from "drizzle-orm";
 import type { Email } from "./email.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
+import { hashToken, newToken } from "./access.js";
 
 // Invite-only sign-up: once an app has its first account, a new address may sign up only with an
 // invitation from the owner or an admin, an open organization invitation, or a share to that
@@ -12,6 +13,8 @@ export const INVITES_PATH = "/invites";
 export const INVITES_API = "/api/platform/invites";
 export const INVITE_DAYS = 14;
 export const INVITE_ONLY = "This app is invite-only; ask an admin for an invitation";
+// The sign-up body's field, and the sign-up link's parameter, that carries an invitation's token.
+export const INVITE_FIELD = "invite";
 const INVITER_ROLES = ["owner", "admin"];
 
 export interface Invite {
@@ -22,24 +25,28 @@ export interface Invite {
 }
 
 export interface Invites {
-  // Invites an address, or renews its invitation for another 14 days, and emails it a sign-up link.
+  // Invites an address, or renews its invitation for another 14 days, and emails it a sign-up link
+  // carrying a new token, so an earlier link stops working.
   create(email: string): Promise<Invite>;
   // The open invitations, newest first.
   list(): Promise<Invite[]>;
   revoke(id: string): Promise<void>;
 }
 
-// Whether this address may sign up now. The first account always may, and becomes the owner.
-export async function signupAllowed(db: Db, email: string): Promise<boolean> {
+// How this address may sign up now, or null when it may not. "invited" is an invitation's own link,
+// whose token proves the address; "allowed" proves nothing, so the address must still be confirmed.
+// The first account always may, and becomes the owner.
+export async function signupWay(db: Db, email: string, token: unknown): Promise<"invited" | "allowed" | null> {
   const address = email.trim().toLowerCase();
+  const hash = typeof token === "string" && token.length > 0 && token.length <= 200 ? await hashToken(token) : null;
   const [row] = (
     await db.execute(sql`select
+      exists (select 1 from signup_invite where email = ${address} and token_hash = ${hash} and expires_at > now()) as invited,
       not exists (select 1 from "user")
-      or exists (select 1 from signup_invite where email = ${address} and expires_at > now())
       or exists (select 1 from invitation where email = ${address} and expires_at > now())
       or exists (select 1 from access_grant where email = ${address}) as allowed`)
-  ).rows as { allowed: boolean }[];
-  return row!.allowed;
+  ).rows as { invited: boolean; allowed: boolean }[];
+  return row!.invited ? "invited" : row!.allowed ? "allowed" : null;
 }
 
 // Called once an address has signed up, so its invitation cannot be used again.
@@ -65,15 +72,16 @@ export function createInvites(db: Db, caller: () => Promise<Caller>, email: Emai
       const me = await inviter();
       const address = raw.trim().toLowerCase();
       if (!EMAIL.test(address)) throw new EndpointError(400, "that is not an email address");
+      const token = newToken();
       const [existing] = (await db.execute(sql`select 1 from "user" where email = ${address}`)).rows;
       if (existing) throw new EndpointError(409, "that address already has an account");
       const [row] = (
         await db.execute(sql`
-          insert into signup_invite (email, expires_at, invited_by) values (${address}, now() + make_interval(days => ${INVITE_DAYS}), ${me.id}::uuid)
-          on conflict (email) do update set expires_at = excluded.expires_at, invited_by = excluded.invited_by, updated_at = now()
+          insert into signup_invite (email, token_hash, expires_at, invited_by) values (${address}, ${await hashToken(token)}, now() + make_interval(days => ${INVITE_DAYS}), ${me.id}::uuid)
+          on conflict (email) do update set token_hash = excluded.token_hash, expires_at = excluded.expires_at, invited_by = excluded.invited_by, updated_at = now()
           returning id, email, expires_at, created_at`)
       ).rows as { id: string; email: string; expires_at: Date; created_at: Date }[];
-      const link = `${appUrl}/signup?email=${encodeURIComponent(address)}`;
+      const link = `${appUrl}/signup?email=${encodeURIComponent(address)}&${INVITE_FIELD}=${token}`;
       await email.send({ to: address, subject: `You're invited to ${appName}`, text: `You're invited to ${appName}. Create your account with this address:\n\n${link}\n\nThe invitation lasts ${INVITE_DAYS} days.` });
       return { id: row!.id, email: row!.email, expiresAt: new Date(row!.expires_at), createdAt: new Date(row!.created_at) };
     },

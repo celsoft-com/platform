@@ -112,7 +112,7 @@ flowchart LR
 1. **Paths:** `/login`, `/signup`, `/forgot` and `/reset`, rendered by the platform when `auth` is on.
 2. **Restyling:** `defineApp(handler, { screens: { stylesheet: "/auth.css" } })` loads the app's own CSS after the platform's.
 3. **Replacing:** an app can build its own pages that call `/api/auth/*` directly instead.
-4. **Invite-only:** the first account is saved as the owner, and after it only invited addresses may sign up; the owner and admins invite at `/invites`, and an organization invitation or a share to an address also lets it in. `"auth": { "signup": "open" }` lets anyone sign up.
+4. **Invite-only:** the first account is saved as the owner, and after it only invited addresses may sign up; the owner and admins invite at `/invites`, and an organization invitation or a share to an address also lets it in. `"auth": { "signup": "open" }` lets anyone sign up. An invitation's emailed link carries a token the sign-up needs; on every other way in, the password chosen at sign-up is replaced by one chosen after confirming the address, so someone who signed up first with another person's address never keeps a working password.
 
 ### The app's API
 

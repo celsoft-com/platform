@@ -9,7 +9,9 @@ import type {} from "@better-auth/core/db/internal";
 import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { sql } from "drizzle-orm";
-import { useInvite } from "./invites.js";
+import { APIError } from "better-auth/api";
+import { generateId } from "better-auth";
+import { INVITE_FIELD, INVITE_ONLY, signupWay, useInvite } from "./invites.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
@@ -19,6 +21,7 @@ export const TOKEN_DAYS = 90;
 export const MAX_TOKEN_DAYS = 365;
 export const TOKEN_PREFIX = "pat_";
 export const OWNER_ROLE = "owner";
+const RESET_SECONDS = 60 * 60;
 
 export interface AuthSettings {
   db: NodePgDatabase<Record<string, unknown>>;
@@ -26,10 +29,12 @@ export interface AuthSettings {
   baseURL: string;
   email: Email;
   requireVerification: boolean;
+  signup: "invite" | "open";
+  appName: string;
 }
 
-export function createAuth({ db, secret, baseURL, email, requireVerification }: AuthSettings) {
-  return betterAuth({
+export function createAuth({ db, secret, baseURL, email, requireVerification, signup, appName }: AuthSettings) {
+  const auth = betterAuth({
     secret,
     baseURL,
     basePath: AUTH_PATH,
@@ -48,6 +53,10 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: requireVerification,
+      // A refused sign-up answers like a sign-up that worked, as Better Auth already does for an
+      // address with an account, so the answer never tells who is invited; the admin plugin's
+      // fields are filled in as a real account's are.
+      customSyntheticUser: ({ coreFields, additionalFields, id }) => ({ ...coreFields, role: "user", banned: false, banReason: null, banExpires: null, ...additionalFields, id }),
       sendResetPassword: async ({ user, url }) => {
         await email.send({ to: user.email, subject: "Reset your password", text: `Reset your password:\n\n${url}\n\nIf you did not ask for this, ignore this email.` });
       },
@@ -59,7 +68,26 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
       sendOnSignIn: true,
       autoSignInAfterVerification: true,
       sendVerificationEmail: async ({ user, url }) => {
+        if (user.emailVerified) return;
         await email.send({ to: user.email, subject: "Confirm your email", text: `Confirm your email address:\n\n${url}` });
+      },
+      // Anyone may have set the password before the address was confirmed, so on its first
+      // confirmation it is dropped, with any sessions, and the person confirming chooses their own.
+      afterEmailVerification: async (user, request) => {
+        const dropped = await db.execute(sql`update account set password = null where user_id = ${user.id}::uuid and provider_id = 'credential' and password is not null`);
+        if (!dropped.rowCount) return;
+        await db.execute(sql`delete from session where user_id = ${user.id}::uuid`);
+        const token = generateId(24);
+        const context = await auth.$context;
+        await context.internalAdapter.createVerificationValue({ identifier: `reset-password:${token}`, value: user.id, expiresAt: new Date(Date.now() + RESET_SECONDS * 1000) });
+        const target = new URL(`${baseURL}/reset`);
+        // The sign-up's next page, organization invitation and AI client ride along, as sign-in carries them.
+        const callback = request && new URL(request.url).searchParams.get("callbackURL");
+        if (callback) for (const [k, v] of new URL(callback, baseURL).searchParams) target.searchParams.append(k, v);
+        target.searchParams.set("token", token);
+        target.searchParams.set("email", user.email);
+        target.searchParams.set("confirmed", "1");
+        throw new APIError("FOUND", undefined, { location: `${target.pathname}${target.search}` });
       },
     },
     databaseHooks: {
@@ -67,9 +95,19 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
         create: {
           // The first account is saved as the owner, so the sign-up reply and its session say so.
           // Two sign-ups at the same instant on a new app may both become owner; that is accepted.
-          before: async (user) => {
+          // A sign-up through an invitation's own link has its address proven by the link's token.
+          before: async (user, ctx) => {
+            let verified = false;
+            if (ctx?.path === "/sign-up/email") {
+              const way = await signupWay(db, user.email, (ctx.body as Record<string, unknown> | undefined)?.[INVITE_FIELD]);
+              if (!way && signup !== "open") {
+                await email.send({ to: user.email, subject: `${appName} is invite-only`, text: `Someone tried to create an account on ${appName} with this address. ${INVITE_ONLY}.\n\nIf it was not you, ignore this email.` });
+                throw APIError.from("FORBIDDEN", { message: INVITE_ONLY, code: "INVITE_ONLY" });
+              }
+              verified = way === "invited";
+            }
             const [row] = (await db.execute(sql`select exists (select 1 from "user" where role = ${OWNER_ROLE}) as taken`)).rows as { taken: boolean }[];
-            return row?.taken ? undefined : { data: { ...user, role: OWNER_ROLE } };
+            return { data: { ...user, ...(!row?.taken && { role: OWNER_ROLE }), ...(verified && { emailVerified: true }) } };
           },
           // Its invitation, if it had one, is used up.
           after: async (user) => {
@@ -113,6 +151,7 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
       }),
     ],
   });
+  return auth;
 }
 
 export type Auth = ReturnType<typeof createAuth>;

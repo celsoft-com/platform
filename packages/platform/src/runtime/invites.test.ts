@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { freshDatabase } from "../../test/database.js";
 import { defineApp } from "./index.js";
 import { INVITE_ONLY } from "./invites.js";
@@ -36,7 +36,17 @@ async function send(path: string, init: { method?: string; body?: unknown; cooki
   return { status: response.status, body, cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
 }
 
-const signUp = (email: string, extra?: Record<string, unknown>) => send("/api/auth/sign-up/email", { body: { name: "Pat", email, password: "a-long-password-1" }, env: extra });
+const signUp = (email: string, extra?: Record<string, unknown>, fields: Record<string, unknown> = {}) => send("/api/auth/sign-up/email", { body: { name: "Pat", email, password: "a-long-password-1", ...fields }, env: extra });
+// Invites an address as the owner, and the invitation's token, read from the link it was emailed.
+async function invite(email: string, extra: Record<string, unknown> = {}): Promise<{ id: string; token: string; text: string }> {
+  const outbox: { text: string }[] = [];
+  const made = await send("/api/platform/invites", { cookie: owner, body: { email }, env: { EMAIL_OUTBOX: outbox, ...extra } });
+  const text = outbox.at(-1)?.text ?? sentByResend.at(-1)?.text ?? "";
+  return { id: made.body.id, token: new URL(text.match(/https:\S+/)![0]).searchParams.get("invite")!, text };
+}
+// With email on, the app sends through Resend; these are what it sent.
+const sentByResend: { to: string; subject: string; text: string }[] = [];
+const sending = { EMAIL_MODE: "send", EMAIL_API_KEY: "k", EMAIL_FROM: "app@example.com" };
 const address = () => `${uid()}@example.com`;
 let owner = "";
 
@@ -54,36 +64,37 @@ describe("Invite-only sign-up", () => {
     expect((await signUp(first)).body).toEqual(stranger.body);
   });
 
-  it("I2: the owner invites an address, which signs up once, using the invitation up; inviting again renews it", async () => {
+  it("I2: the owner invites an address, which signs up once through the link's token, using the invitation up; inviting again renews it with a new token", async () => {
     const invited = address();
-    const sent = vi.spyOn(console, "log").mockImplementation(() => {});
-    const made = await send("/api/platform/invites", { cookie: owner, body: { email: invited.toUpperCase() } });
-    expect(made.status).toBe(201);
-    expect(made.body.email).toBe(invited);
-    expect(JSON.stringify(sent.mock.calls)).toContain(`/signup?email=${encodeURIComponent(invited)}`);
-    sent.mockRestore();
-    const again = await send("/api/platform/invites", { cookie: owner, body: { email: invited } });
-    expect(again.body.id).toBe(made.body.id);
+    const first = await invite(invited.toUpperCase());
+    expect(first.text).toContain(`/signup?email=${encodeURIComponent(invited)}&invite=`);
+    const again = await invite(invited);
+    expect(again.id).toBe(first.id);
+    expect(again.token).not.toBe(first.token);
     expect((await send("/api/platform/invites", { cookie: owner })).body.map((i: { email: string }) => i.email)).toContain(invited);
-    expect((await signUp(invited)).status).toBe(200);
+    expect((await signUp(invited)).status).toBe(403);
+    expect((await signUp(invited, {}, { invite: first.token })).status).toBe(403);
+    const made = await signUp(invited, {}, { invite: again.token });
+    expect(made.status).toBe(200);
+    expect(made.body.user.emailVerified).toBe(true);
     expect((await pool.query(`select 1 from signup_invite where email = $1`, [invited])).rows).toHaveLength(0);
+    expect((await pool.query(`select token_hash from signup_invite`)).rows.every((r) => r.token_hash !== again.token)).toBe(true);
   });
 
   it("I3: an expired or revoked invitation lets no one sign up", async () => {
     const [late, revoked] = [address(), address()];
-    await send("/api/platform/invites", { cookie: owner, body: { email: late } });
+    const { token } = await invite(late);
     await pool.query(`update signup_invite set expires_at = now() - interval '1 second' where email = $1`, [late]);
-    expect((await signUp(late)).status).toBe(403);
-    const made = await send("/api/platform/invites", { cookie: owner, body: { email: revoked } });
-    expect((await send(`/api/platform/invites/${made.body.id}`, { cookie: owner, method: "DELETE" })).status).toBe(200);
-    expect((await signUp(revoked)).status).toBe(403);
-    expect((await send(`/api/platform/invites/${made.body.id}`, { cookie: owner, method: "DELETE" })).status).toBe(404);
+    expect((await signUp(late, {}, { invite: token })).status).toBe(403);
+    const made = await invite(revoked);
+    expect((await send(`/api/platform/invites/${made.id}`, { cookie: owner, method: "DELETE" })).status).toBe(200);
+    expect((await signUp(revoked, {}, { invite: made.token })).status).toBe(403);
+    expect((await send(`/api/platform/invites/${made.id}`, { cookie: owner, method: "DELETE" })).status).toBe(404);
   });
 
   it("I4: only the owner and admins invite, list and revoke; signed out is a 401", async () => {
     const plain = address();
-    await send("/api/platform/invites", { cookie: owner, body: { email: plain } });
-    const member = (await signUp(plain)).cookie;
+    const member = (await signUp(plain, {}, { invite: (await invite(plain)).token })).cookie;
     expect((await send("/api/platform/invites", { cookie: member, body: { email: address() } })).status).toBe(403);
     expect((await send("/api/platform/invites", { cookie: member })).status).toBe(403);
     expect((await send("/api/platform/invites", { body: { email: address() } })).status).toBe(401);
@@ -110,6 +121,63 @@ describe("Invite-only sign-up", () => {
 
   it("I7: with sign-up open, anyone signs up", async () => {
     expect((await signUp(address(), { AUTH_SIGNUP: "open" })).status).toBe(200);
+  });
+
+  describe("with email on, so addresses are confirmed", () => {
+    beforeEach(() => {
+      sentByResend.length = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        expect(String(input)).toBe("https://api.resend.com/emails");
+        sentByResend.push(JSON.parse(String(init!.body)));
+        return new Response("{}");
+      });
+    });
+    afterEach(() => vi.restoreAllMocks());
+    const link = (to: string) => new URL(sentByResend.filter((m) => m.to === to).at(-1)!.text.match(/https:\S+/)![0]);
+    const signIn = (email: string, password: string) => send("/api/auth/sign-in/email", { body: { email, password }, env: sending });
+
+    it("I9: a refused sign-up answers like one that worked, and the address is told the app is invite-only", async () => {
+      const [stranger, invited, shared] = [address(), address(), address()];
+      await invite(invited, sending);
+      await pool.query(`insert into access_point (id) values ($1) on conflict do nothing`, ["doc-i9"]);
+      await pool.query(`insert into access_grant (point_id, email, level) values ($1, $2, 1)`, ["doc-i9", shared]);
+      const answers = await Promise.all([signUp(stranger, sending), signUp(invited, sending), signUp(shared, sending)]);
+      for (const a of answers) expect(a.status).toBe(200);
+      const shape = (a: { body: { token: unknown; user: Record<string, unknown> } }) => [a.body.token, Object.keys(a.body.user).sort(), a.body.user.role, a.body.user.emailVerified];
+      expect(shape(answers[0]!)).toEqual(shape(answers[2]!));
+      expect(shape(answers[1]!)).toEqual(shape(answers[2]!));
+      expect((await pool.query(`select email from "user" where email = any($1)`, [[stranger, invited, shared]])).rows.map((r) => r.email)).toEqual([shared]);
+      expect(sentByResend.find((m) => m.to === stranger)?.subject).toBe("test is invite-only");
+      expect(sentByResend.find((m) => m.to === shared)?.subject).toBe("Confirm your email");
+    });
+
+    it("I10: a password set before an address is confirmed stops working once it is, and the person confirming chooses their own", async () => {
+      const bob = address();
+      await pool.query(`insert into access_point (id) values ($1) on conflict do nothing`, ["doc-i10"]);
+      await pool.query(`insert into access_grant (point_id, email, level) values ($1, $2, 1)`, ["doc-i10", bob]);
+      expect((await send("/api/auth/sign-up/email", { body: { name: "Mallory", email: bob, password: "attackers-password" }, env: sending })).status).toBe(200);
+      const confirmation = link(bob);
+      const confirmed = await app.fetch(new Request(confirmation, { headers: { origin: "https://app.test" } }), env(sending) as never, ctx);
+      expect(confirmed.status).toBe(302);
+      expect(confirmed.headers.getSetCookie().join()).not.toContain("session_token=");
+      const reset = new URL(confirmed.headers.get("location")!, "https://app.test");
+      expect(reset.pathname).toBe("/reset");
+      expect(reset.searchParams.get("confirmed")).toBe("1");
+      expect((await signIn(bob, "attackers-password")).status).toBe(401);
+      expect((await send("/api/auth/reset-password", { body: { newPassword: "bobs-own-password", token: reset.searchParams.get("token") }, env: sending })).status).toBe(200);
+      expect((await signIn(bob, "attackers-password")).status).toBe(401);
+      expect((await signIn(bob, "bobs-own-password")).status).toBe(200);
+    });
+
+    it("I11: an invitation's own link proves the address, so its sign-up keeps its password and needs no confirmation", async () => {
+      const invited = address();
+      const { token } = await invite(invited, sending);
+      sentByResend.length = 0;
+      const made = await signUp(invited, sending, { invite: token });
+      expect(made.body.user.emailVerified).toBe(true);
+      expect(sentByResend).toEqual([]);
+      expect((await signIn(invited, "a-long-password-1")).status).toBe(200);
+    });
   });
 
   it("I8: the invitations screen is served, and sign-up fills in the invited address", async () => {

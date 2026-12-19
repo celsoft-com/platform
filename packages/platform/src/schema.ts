@@ -479,11 +479,14 @@ export const accessLink = pgTable(
 );
 
 // An invitation to sign up, once sign-up is invite-only: one address, used up when it signs up.
+// Only a hash of its link's token is stored; an invitation made before tokens has none and works
+// again once renewed.
 export const signupInvite = pgTable(
   "signup_invite",
   {
     id: id(),
     email: text("email").notNull().unique(),
+    tokenHash: text("token_hash"),
     expiresAt: at("expires_at").notNull(),
     invitedBy: uuid("invited_by").references(() => user.id, { onDelete: "set null" }),
     ...timestamps(),
