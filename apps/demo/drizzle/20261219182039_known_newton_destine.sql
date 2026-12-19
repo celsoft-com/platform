@@ -1,0 +1,1 @@
+ALTER TABLE "signup_invite" ADD COLUMN "token_hash" text;

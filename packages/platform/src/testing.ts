@@ -168,10 +168,14 @@ export async function testApp<App extends TestableApp>(app: App, options: { dir?
     published,
     async signUp(email, { name = "Test Person", password = "test-password-1" } = {}) {
       if (!pool) throw new Error("this app has no auth; set `auth` in platform.jsonc");
+      const invite = randomBytes(32).toString("base64url");
       if (config.auth && config.auth.signup !== "open") {
-        await pool.query(`insert into signup_invite (email, expires_at) select $1, now() + interval '1 day' where exists (select 1 from "user") on conflict (email) do nothing`, [email.trim().toLowerCase()]);
+        await pool.query(
+          `insert into signup_invite (email, token_hash, expires_at) select $1, $2, now() + interval '1 day' where exists (select 1 from "user") on conflict (email) do update set token_hash = excluded.token_hash`,
+          [email.trim().toLowerCase(), createHash("sha256").update(invite).digest("hex")],
+        );
       }
-      const response = await anonymous.fetch("/api/auth/sign-up/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email, password }) });
+      const response = await anonymous.fetch("/api/auth/sign-up/email", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, email, password, invite }) });
       const body = (await response.json()) as { user?: { id: string }; message?: string };
       if (!response.ok || !body.user) throw new Error(`sign-up of ${email} failed: ${response.status} ${body.message ?? JSON.stringify(body)}`);
       const cookie = response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");

@@ -165,13 +165,19 @@ async function finish() {
 const actions = {
   login: async v => { if (!follow(await post("/api/auth/sign-in/email", { email: v.email, password: v.password, oauth_query: oauthQuery }))) await finish(); },
   signup: async v => {
-    const data = await post("/api/auth/sign-up/email", { name: v.name, email: v.email, password: v.password, oauth_query: oauthQuery, callbackURL: "/login" + (carried ? "?" + carried : "") });
+    const data = await post("/api/auth/sign-up/email", { name: v.name, email: v.email, password: v.password, invite: params.get("invite") || undefined, oauth_query: oauthQuery, callbackURL: "/login" + (carried ? "?" + carried : "") });
     if (follow(data)) return;
     if (data.token) return finish();
+    // An invitation's own link proved the address, so there is nothing to confirm.
+    if (data.user && data.user.emailVerified) return actions.login(v);
     say("Check your email for a link to confirm your address. It signs you in.");
   },
   forgot: async v => { await post("/api/auth/request-password-reset", { email: v.email, redirectTo: "/reset?email=" + encodeURIComponent(v.email) }); say("If that address has an account, a reset link is on its way."); },
-  reset: async v => { await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token") }); say("Your password is changed. Sign in with it now."); },
+  reset: async v => {
+    await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token") });
+    if (params.has("confirmed")) return actions.login({ email: params.get("email"), password: v.password });
+    say("Your password is changed. Sign in with it now.");
+  },
   consent: async () => { follow(await post("/api/auth/oauth2/consent", { accept: true, oauth_query: oauthQuery })); },
 };
 
@@ -203,10 +209,15 @@ form.addEventListener("submit", async e => {
   finally { button.disabled = false; }
 });
 
-// An invitation links to /signup?email=..., the address it was sent to.
+// An invitation links to /signup?email=...&invite=..., the address it was sent to and its token.
 if (page === "signup" && params.get("email")) form.querySelector('[name="email"]').value = params.get("email");
 // The reset link carries the email, so a password manager knows which saved login to update.
 if (page === "reset") document.getElementById("email").value = params.get("email") || "";
+// Confirming an address leads here to choose the account's password, since one set before was dropped.
+if (page === "reset" && params.has("confirmed")) {
+  document.querySelector(".platform-title").textContent = "Choose your password";
+  document.querySelector("button").textContent = "Set password";
+}
 if (page === "reset" && (params.get("error") || !params.get("token"))) say("That reset link has expired or was already used. Ask for a new one from the sign-in page.");
 if (page === "login" && !oauthQuery) fetch("/api/auth/get-session", { credentials: "same-origin" }).then(r => r.json()).then(s => s && s.session && finish()).catch(() => {});
 `;

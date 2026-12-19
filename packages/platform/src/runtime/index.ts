@@ -21,7 +21,7 @@ import { MCP_PATH, mcpChallenge, mcpUserId, WELL_KNOWN } from "./mcp.js";
 import { createOrganizations, PLATFORM_API, serveOrganizations, type Organizations } from "./organizations.js";
 import { notFoundPage, pageServer, type Page, type PageCache } from "./pages.js";
 import { refusal } from "./endpoint-error.js";
-import { createInvites, INVITE_ONLY, INVITES_API, INVITES_PATH, serveInvites, signupAllowed, type Invites } from "./invites.js";
+import { createInvites, INVITE_FIELD, INVITE_ONLY, INVITES_API, INVITES_PATH, serveInvites, signupWay, type Invites } from "./invites.js";
 import { isScreen, renderInvitesScreen, renderScreen, renderTokensScreen, TOKENS_PATH } from "./screens.js";
 import { createCache, pageVersion, type Cache } from "./cache.js";
 import { conditional } from "./conditional.js";
@@ -360,12 +360,13 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
       const slot = dbSlot.getStore();
       if (slot && !slot.db) slot.db = () => resources.db as unknown as Db;
       const requireVerification = env.EMAIL_MODE === "send";
-      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}`;
+      const signup = env.AUTH_SIGNUP === "open" ? "open" : "invite";
+      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}\n${signup}\n${resources.appName}`;
       const built = (once.auth ??= new Map());
       if (!auth) {
         auth = built.get(key);
         if (!auth) {
-          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification });
+          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification, signup, appName: resources.appName });
           if (slot) built.set(key, auth);
         }
       }
@@ -599,11 +600,12 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     await app.requireUser();
     return serveInvites(request, path, app.invites);
   }
-  // Checked here, before Better Auth makes the account, with the same answer for every refused
-  // address, so it never tells who already has an account.
-  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && env.AUTH_SIGNUP !== "open") {
-    const address = (await readJsonBody<{ email?: unknown }>(request, { clone: true }))?.email;
-    if (typeof address !== "string" || !(await signupAllowed(app.db as unknown as NodePgDatabase<Record<string, unknown>>, address))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
+  // Better Auth's sign-up hook refuses an uninvited address. Where addresses are confirmed, its
+  // refusal answers like a sign-up that worked; where they are not, it is checked here first, before
+  // Better Auth tells an address with an account apart, so every refused address gets the same 403.
+  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && env.AUTH_SIGNUP !== "open" && env.EMAIL_MODE !== "send") {
+    const body = await readJsonBody<{ email?: unknown; [INVITE_FIELD]?: unknown }>(request, { clone: true });
+    if (typeof body?.email !== "string" || !(await signupWay(app.db as unknown as NodePgDatabase<Record<string, unknown>>, body.email, body[INVITE_FIELD]))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
   }
   // The API document is the API's own, served with the endpoints.
   if (path === OPENAPI_PATH) return undefined;
