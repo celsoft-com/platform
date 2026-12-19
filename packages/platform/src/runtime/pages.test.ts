@@ -398,7 +398,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
     const kept = await exchange(token);
     expect(kept.status).toBe(200);
     expect(kept.setCookie).toHaveLength(1);
-    expect(kept.setCookie[0]).toMatch(/^platform_link_[0-9a-f]{16}=tok-[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
+    expect(kept.setCookie[0]).toMatch(/^__Host-platform_link_[0-9a-f]{16}=tok-[^;]+; Path=\/; Max-Age=\d+; HttpOnly; SameSite=Lax; Secure$/);
     expect(Number(/Max-Age=(\d+)/.exec(kept.setCookie[0]!)![1])).toBeLessThanOrEqual(30 * 86400);
     for (const bad of [`${token}x`, "", 7, null, "x".repeat(500)]) {
       const refused = await exchange(bad);
@@ -451,7 +451,7 @@ describe("Pages: beside sign-in, links and tokens", () => {
     const ids = await Promise.all([1, 2, 3].map(async () => point(await signUp())));
     const cookies = await Promise.all(ids.map(async (id) => (await exchange((await link(id, 1)).token)).cookie));
     for (const id of ids) expect(await level(id, { cookie: cookies.join("; ") }), id).toBe("read");
-    const filler = Array.from({ length: 20 }, (_, i) => `platform_link_${String(i).padStart(16, "0")}=tok-nothing-${i}`);
+    const filler = Array.from({ length: 20 }, (_, i) => `__Host-platform_link_${String(i).padStart(16, "0")}=tok-nothing-${i}`);
     expect(await level(ids[0]!, { cookie: [...filler, cookies[0]].join("; ") })).toBe(404);
   });
 
@@ -622,7 +622,7 @@ describe("Pages: caching", () => {
     edge.clear();
     runs = 0;
     await visit("/news");
-    for (const headers of [{ cookie: "__Secure-better-auth.session_token=abc" }, { cookie: "theme=dark; platform_link_0123456789abcdef=t" }, { "x-access-link": "t" }, { authorization: "Bearer t" }]) {
+    for (const headers of [{ cookie: "__Host-better-auth.session_token=abc" }, { cookie: "theme=dark; __Host-platform_link_0123456789abcdef=t" }, { "x-access-link": "t" }, { authorization: "Bearer t" }]) {
       expect((await visit("/news", { headers })).state, JSON.stringify(headers)).toBe("hit");
     }
     expect(runs).toBe(1);

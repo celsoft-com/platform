@@ -13,6 +13,7 @@ import { useInvite } from "./invites.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
+import { AUTH_COOKIES, cookiePrefix } from "./cookies.js";
 
 export const AUTH_PATH = "/api/auth";
 export const TOKEN_DAYS = 90;
@@ -37,7 +38,12 @@ export function createAuth({ db, secret, baseURL, email, requireVerification }: 
     // The JWT plugin's session-to-token route is not part of the platform.
     disabledPaths: ["/token"],
     // Postgres fills every id with uuidv7(), so Better Auth leaves the column out.
-    advanced: { database: { generateId: "uuid" } },
+    // Over https its cookies are __Host- (see cookies.ts) rather than Better Auth's __Secure-, which
+    // it adds itself unless told not to.
+    advanced: {
+      database: { generateId: "uuid" },
+      ...(cookiePrefix(baseURL) && { cookiePrefix: `${cookiePrefix(baseURL)}${AUTH_COOKIES}`, useSecureCookies: false, defaultCookieAttributes: { secure: true } }),
+    },
     // The Workers rate limiting binding guards these routes before Better Auth sees them.
     rateLimit: { enabled: false },
     session: {

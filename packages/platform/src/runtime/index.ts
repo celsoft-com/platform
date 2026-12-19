@@ -12,7 +12,8 @@ import { apiHandler, getMatcher, OPENAPI_PATH, requireDeclaredAccess, withInvali
 import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings } from "./files.js";
-import { isCrossSiteForm, needsSession, rateLimited, type RateLimiter } from "./guard.js";
+import { isForged, needsSession, rateLimited, type RateLimiter } from "./guard.js";
+import { cookiePrefix, LINK_COOKIE, LINK_COOKIE_DAYS, migrateCookies, withMigratedCookies } from "./cookies.js";
 import { callerAddress, guardTokenRoutes, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
 import { anyMessage, CLIENT_PATH, clientScript, createLive, joinRoom, LIVE_PATH, liveRoom, type Live, type LiveNamespace, type MessageCheck } from "./live.js";
@@ -197,7 +198,7 @@ export function defineApp<
     const resources = requestResources(request, env, ctx, options, once, trace);
     const app = asCaller(resources);
     try {
-      if (isCrossSiteForm(request, url)) return json({ error: "cross-site form submissions are refused" }, 403);
+      if (isForged(request, url)) return json({ error: "changes from another site's pages are refused" }, 403);
       // One caller cannot spend everyone's capacity: a token, a person, or else an address.
       const limited = env.API_LIMIT && (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH || pages?.owns(url.pathname)) ? env.API_LIMIT : undefined;
       // A request with an API token runs as the token's owner, capped at the token's level.
@@ -266,7 +267,9 @@ export function defineApp<
       const sampled = env.TRACE === "sample" && Math.random() * SAMPLE_EVERY < 1;
       const trace = env.TRACE === "on" || sampled ? new Trace() : undefined;
       return dbSlot.run({}, async () => {
-        const response = await conditional(request, await serve(request, env, ctx, trace));
+        const migrated = migrateCookies(request, env.APP_URL ?? new URL(request.url).origin);
+        request = migrated.request;
+        const response = withMigratedCookies(await conditional(request, await serve(request, env, ctx, trace)), migrated.setCookies);
         if (!sampled) return withTiming(response, trace);
         console.log(JSON.stringify({ timing: trace!.header(), method: request.method, path: new URL(request.url).pathname, status: response.status }));
         return response;
@@ -448,7 +451,7 @@ function asCaller<Env extends PlatformBindings, Schema extends Record<string, un
     },
     get access() {
       if (env.ACCESS !== "on") throw new Error("this app has no access; set `access: true` in platform.jsonc");
-      const links = [request.headers.get(LINK_HEADER), ...linkCookies(request)].filter((t): t is string => t !== null);
+      const links = [request.headers.get(LINK_HEADER), ...linkCookies(request, origin)].filter((t): t is string => t !== null);
       return (access ??= createAccess(db(), async () => ({ userId: (await app.session())?.user.id ?? null, link: links, cap }), {
         mail,
         // Once per Worker instance; a failure is retried by the next request.
@@ -508,15 +511,13 @@ function pageCache<Env extends PlatformBindings, Schema extends Record<string, u
   };
 }
 
-const LINK_COOKIE = "platform_link_";
-const LINK_COOKIE_DAYS = 30;
-
 // The link tokens kept as cookies, one per point.
-function linkCookies(request: Request): string[] {
+function linkCookies(request: Request, origin: string): string[] {
+  const name = `${cookiePrefix(origin)}${LINK_COOKIE}`;
   return (request.headers.get("cookie") ?? "")
     .split(";")
     .map((c) => c.trim())
-    .filter((c) => c.startsWith(LINK_COOKIE))
+    .filter((c) => c.startsWith(name))
     .map((c) => c.slice(c.indexOf("=") + 1))
     .slice(0, MAX_LINKS);
 }
@@ -524,7 +525,7 @@ function linkCookies(request: Request): string[] {
 // Keeps a valid link token as an HttpOnly cookie named after its point, so a newer link to the
 // same point replaces it; it lasts until the link expires, at most LINK_COOKIE_DAYS. A token that
 // opens nothing is a 404, the same as any missing point.
-async function exchangeLink(request: Request, url: URL, db: NodePgDatabase<Record<string, unknown>>): Promise<Response> {
+async function exchangeLink(request: Request, origin: string, db: NodePgDatabase<Record<string, unknown>>): Promise<Response> {
   if (request.method !== "POST") return json({ error: "not found" }, 404);
   const body = await readJsonBody<{ link?: unknown }>(request);
   const token = body?.link;
@@ -532,8 +533,9 @@ async function exchangeLink(request: Request, url: URL, db: NodePgDatabase<Recor
   if (!target) return json({ error: "not found" }, 404);
   const days = LINK_COOKIE_DAYS * 86400;
   const seconds = Math.max(1, Math.min(days, target.expires ? Math.floor((target.expires.getTime() - Date.now()) / 1000) : days));
-  const name = `${LINK_COOKIE}${(await hashToken(target.point)).slice(0, 16)}`;
-  const secure = url.protocol === "https:" ? "; Secure" : "";
+  const prefix = cookiePrefix(origin);
+  const name = `${prefix}${LINK_COOKIE}${(await hashToken(target.point)).slice(0, 16)}`;
+  const secure = prefix ? "; Secure" : "";
   return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json", "cache-control": "no-store", "set-cookie": `${name}=${token}; Path=/; Max-Age=${seconds}; HttpOnly; SameSite=Lax${secure}` } });
 }
 
@@ -593,7 +595,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   if (await rateLimited(request, path, env.AUTH_LIMIT)) return json({ error: "too many attempts; wait a minute" }, 429);
   if (path === LINK_EXCHANGE_PATH) {
     if (env.ACCESS !== "on") return json({ error: "not found" }, 404);
-    return exchangeLink(request, url, app.db as NodePgDatabase<Record<string, unknown>>);
+    return exchangeLink(request, env.APP_URL ?? url.origin, app.db as NodePgDatabase<Record<string, unknown>>);
   }
   if (path === INVITES_API || path.startsWith(`${INVITES_API}/`)) {
     await app.requireUser();

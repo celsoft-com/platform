@@ -71,13 +71,15 @@ describe("defineApp", () => {
     expect(await response.json()).toEqual({ error: "not found" });
   });
 
-  it("refuses a form posted from another site", async () => {
+  it("refuses a change from another site's page, whatever its content type", async () => {
     const app = defineApp(ok);
-    const post = (origin?: string) =>
-      new Request("https://x/api/thing", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...(origin && { origin }) }, body: "a=1" });
-    expect((await app.fetch(post("https://evil.example"), {}, fakeCtx().ctx)).status).toBe(403);
-    expect((await app.fetch(post(), {}, fakeCtx().ctx)).status).toBe(403);
-    expect((await app.fetch(post("https://x"), {}, fakeCtx().ctx)).status).toBe(200);
+    const post = (headers: Record<string, string>) => new Request("https://x/api/thing", { method: "POST", headers: { cookie: "s=1", ...headers }, body: "{}" });
+    for (const headers of [{ origin: "https://sibling.x" }, { origin: "https://evil.example", "content-type": "application/x-www-form-urlencoded" }, { "sec-fetch-site": "same-site" }, {}]) {
+      expect((await app.fetch(post(headers), {}, fakeCtx().ctx)).status, JSON.stringify(headers)).toBe(403);
+    }
+    for (const headers of [{ origin: "https://x" }, { "sec-fetch-site": "same-origin" }, { origin: "https://evil.example", authorization: "Bearer t" }]) {
+      expect((await app.fetch(post(headers), {}, fakeCtx().ctx)).status, JSON.stringify(headers)).toBe(200);
+    }
   });
 });
 

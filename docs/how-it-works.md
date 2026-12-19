@@ -128,7 +128,7 @@ flowchart LR
 10. **`app`:** `db`, `auth`, `session()`, `requireUser()`, `files`, `email`, `live`, `cache`, `routes`, `cap`, `env` and `waitUntil`, each created on first use.
 11. **Link checks:** `app.routes.serves("/about")` says what answers a GET of a path: `"platform"`, `"page"`, `"endpoint"`, `"file"`, `"fallback"` (index.html, with `spa`) or `null` for a 404; it sends no request.
 12. **Errors:** a thrown `Response`, such as `requireUser()`'s 401, is sent as the answer.
-13. **Forms:** cross-site form posts are refused before the handler runs.
+13. **Forged requests:** a change (POST, PUT, PATCH, DELETE) from any page but the app's own, of any content type, is refused before the handler runs, and so is a live room join; a request with an API token is not checked.
 
 ### Tables and migrations
 
