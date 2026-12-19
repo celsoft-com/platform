@@ -95,7 +95,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 
 | # | Situation | Expected |
 | --- | --- | --- |
-| E1 | New grant to a person | Emailed, naming who shared and the level, linking to the app's path |
+| E1 | New grant to a person | Emailed, naming who shared, in one short line, and the level, linking to the app's path |
 | E2 | New grant to an email address | That address is emailed |
 | E3 | A grant's level changes | No email |
 | E4 | Teams, organizations, Everyone | No email |
@@ -183,7 +183,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | O2 | Listing | Only the caller's organizations |
 | O3 | Outsider asks for one, its members or teams | 404, the same as one that does not exist |
 | O4 | Rename and delete | Need `write` and `delete` on its point; names are 1 to 100 characters |
-| O5 | Inviting | Needs `manage`; sends an email; one invitation per address; a real address only |
+| O5 | Inviting | Needs `manage`; sends an email, not again while the address's invitation is open; one invitation per address; a real address only; one person's invitations are limited; names in the email are one short line |
 | O6 | Accepting | Only with the signed-in person's confirmed matching email; once; not expired or revoked |
 | O7 | Invitation naming a team | Adds the person to that team |
 | O8 | Invitation naming another organization's team | 404; revoking through another organization does nothing |
@@ -198,6 +198,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | O17 | Routes under `/api/platform/` | Same rules; 401 signed out; bad JSON 400; unknown paths and bad encodings 404 |
 | O18 | A person's own invitations | Those sent to their confirmed address, unexpired; they may decline them; others' are 404 |
 | O19 | One team | For those who can read its point; 404 otherwise |
+| O20 | Leaving or removed from an organization | Every grant to them personally on a point under it goes, a creator's `manage` included |
 
 ## Endpoints, lists and wiring
 

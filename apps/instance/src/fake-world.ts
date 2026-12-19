@@ -32,6 +32,8 @@ export const WRANGLER: Wrangler = {
   migrations: [{ tag: "live-rooms-v1", new_sqlite_classes: ["LiveRoom"] }],
   ratelimits: [
     { name: "AUTH_LIMIT", simple: { limit: 10, period: 60 } },
+    { name: "AUTH_CLIENT_LIMIT", simple: { limit: 100, period: 60 } },
+    { name: "constructor", simple: { limit: 1, period: 60 } },
     { name: "API_LIMIT", simple: { limit: 1200, period: 60 } },
   ],
 };

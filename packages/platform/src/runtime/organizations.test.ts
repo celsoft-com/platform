@@ -104,6 +104,31 @@ describe("Organizations", () => {
     expect(await w.orgs(c.admin).invitations(c.org)).toHaveLength(1);
   });
 
+  it("O5: inviting an address whose invitation is still open renews it without mailing it again", async () => {
+    const c = await company();
+    const mail = capturedMail();
+    await w.orgs(c.admin, mail).invite(c.org, "twice@example.com");
+    await w.orgs(c.admin, mail).invite(c.org, "twice@example.com");
+    await mail.settled();
+    expect(mail.sent).toHaveLength(1);
+    await w.query(`update invitation set expires_at = now() - interval '1 second' where email = 'twice@example.com'`);
+    await w.orgs(c.admin, mail).invite(c.org, "twice@example.com");
+    await mail.settled();
+    expect(mail.sent).toHaveLength(2);
+  });
+
+  it("O5: one person's invitations are limited, and names in the email are one short line", async () => {
+    const c = await company();
+    let left = 2;
+    const mail = { ...capturedMail(), limiter: { limit: async () => ({ success: left-- > 0 }) } };
+    await w.query(`update organization set name = $1 where id = $2`, [`Your account is locked.\nCall 555 0100 or visit evil.example to restore it`, c.org]);
+    await w.orgs(c.admin, mail).invite(c.org, "one@example.com");
+    await w.orgs(c.admin, mail).invite(c.org, "two@example.com");
+    await refused(w.orgs(c.admin, mail).invite(c.org, "three@example.com"), 429);
+    await mail.settled();
+    expect(mail.sent.map((m) => m.subject)).toEqual(Array(2).fill(`Join Your account is locked. Call 555 0100 o… on Test App`));
+  });
+
   it("O5: an invitation needs a real address", async () => {
     const c = await company();
     for (const address of ["", "no-at", "a@b", "a @b.com", "x".repeat(250) + "@b.com"]) await refused(w.orgs(c.admin).invite(c.org, address), 400);
@@ -211,6 +236,18 @@ describe("Organizations", () => {
     await refused(w.orgs(c.member).requireMember(c.org));
     await w.orgs(c.admin).removeMember(c.org, other);
     await refused(w.orgs(c.admin).removeMember(c.org, other));
+  });
+
+  it("O20: whoever leaves or is removed loses what they were granted themselves under the organization", async () => {
+    const creator = await w.user();
+    const { id: org } = await w.org(creator);
+    const other = await w.user();
+    await w.member(org, other);
+    await w.query(`insert into team_member (team_id, user_id) select id, $2 from team where organization_id = $1 and admins`, [org, other]);
+    await w.orgs(other).removeMember(org, creator);
+    await refused(w.orgs(creator).invite(org, "back@example.com"));
+    await refused(w.orgs(creator).members(org));
+    expect(Number((await w.query(`select count(*) from access_grant where user_id = $1`, [creator])).rows[0].count)).toBe(0);
   });
 
   it("O10: leaving an organization leaves its teams", async () => {

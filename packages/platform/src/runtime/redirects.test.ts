@@ -87,6 +87,21 @@ describe("redirects", () => {
     await expect(redirects.set("/a", "/b", { status: 303 as never })).rejects.toThrow(/301/);
   });
 
+  it("keep a prefix redirect to / on this site, however the rest is spelled", async () => {
+    await redirects.set("/old", "/", { prefix: true });
+    expect(await get("/old/%2Fevil.example")).toEqual({ status: 301, location: "/evil.example" });
+    expect(await get("/old//evil.example/x")).toEqual({ status: 301, location: "/evil.example/x" });
+    expect(await get("/old/%5Cevil.example")).toEqual({ status: 301, location: "/evil.example" });
+    expect(await get("/old/%2F%2Fevil.example%3Fq")).toEqual({ status: 301, location: "/evil.example%3Fq" });
+    expect(await get("/old/page")).toEqual({ status: 301, location: "/page" });
+  });
+
+  it("keep a prefix redirect to another site on that site", async () => {
+    await redirects.set("/ext", "https://video.example", { prefix: true });
+    expect((await get("/ext/%2F%2Fevil.example")).location).toBe("https://video.example///evil.example");
+    expect((await get("/ext/@evil.example")).location).toBe("https://video.example/@evil.example");
+  });
+
   it("treat % and _ in a prefix literally", async () => {
     await redirects.set("/a_b", "/p/x", { prefix: true });
     expect((await get("/aXb/c")).status).toBe(404);

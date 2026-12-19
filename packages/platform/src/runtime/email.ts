@@ -1,8 +1,19 @@
+import type { RateLimiter } from "./guard.js";
+
 export interface EmailMessage {
   to: string;
   subject: string;
   text: string;
   html?: string;
+}
+
+const MAILED_NAME = 40;
+
+// A name someone chose, as mail shows it: one line, short enough that it cannot carry a message of
+// its own.
+export function mailed(name: string): string {
+  const line = name.replace(/[\p{C}\s]+/gu, " ").trim();
+  return line.length > MAILED_NAME ? `${line.slice(0, MAILED_NAME - 1).trimEnd()}…` : line;
 }
 
 export interface EmailBindings {
@@ -32,6 +43,20 @@ export interface Mail {
   origin: string;
   appName: string;
   waitUntil(promise: Promise<unknown>): void;
+  // Limits how much one person sends, by a key naming them and what they send.
+  limiter?: RateLimiter | undefined;
+}
+
+// Mail to one address is limited, whatever sends it, so no one can flood an inbox through the app;
+// a message over the limit is dropped and logged.
+export function cappedEmail(email: Email, limiter: RateLimiter | undefined): Email {
+  if (!limiter) return email;
+  return {
+    async send(message) {
+      if ((await limiter.limit({ key: `mail to ${message.to.trim().toLowerCase()}` })).success) return email.send(message);
+      console.warn(`email to ${message.to} dropped: that address was sent too many this minute; subject ${JSON.stringify(message.subject)}`);
+    },
+  };
 }
 
 // Previews capture instead of sending, so a copy of prod data never emails real users; captured

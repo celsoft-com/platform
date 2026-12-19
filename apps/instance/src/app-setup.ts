@@ -43,12 +43,19 @@ export const nameOf = (app: string, target: Target) => (target.kind === "prod" ?
 
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 
+// The rate limits a framework asks for, each in a namespace of its own named from the Worker's.
+const RATE_LIMITS = new Map([
+  ["AUTH_LIMIT", ""],
+  ["AUTH_CLIENT_LIMIT", ":auth-client"],
+  ["API_LIMIT", ":api"],
+]);
+
 // What the build said of the Worker's own settings, kept to what cannot reach beyond the app.
 export function builtFacts(w: Wrangler): Pick<Facts, "vars" | "objects" | "limits"> {
   return {
     vars: Object.fromEntries(Object.entries(w.vars ?? {}).filter((v): v is [string, string] => NAME.test(v[0]) && typeof v[1] === "string")),
     objects: (w.durable_objects?.bindings ?? []).filter((b) => !b.script_name && NAME.test(b.name)).map((b) => ({ name: b.name, class_name: b.class_name })),
-    limits: (w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map((r) => ({ name: r.name, limit: Number(r.simple?.limit), period: Number(r.simple?.period) })),
+    limits: (w.ratelimits ?? []).filter((r) => RATE_LIMITS.has(r.name)).map((r) => ({ name: r.name, limit: Number(r.simple?.limit), period: Number(r.simple?.period) })),
   };
 }
 
@@ -112,7 +119,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
       ...(facts.database ? [{ type: "hyperdrive" as const, name: "DB" }] : []),
       ...buckets.map((b) => ({ type: "r2_bucket" as const, name: b.binding, bucket_name: b.name })),
       ...facts.objects.map((o) => ({ type: "durable_object_namespace" as const, ...o })),
-      ...(await Promise.all(facts.limits.map(async ({ name, ...simple }) => ({ type: "ratelimit" as const, name, namespace_id: await namespaceId(name === "AUTH_LIMIT" ? n.worker : `${n.worker}:api`), simple })))),
+      ...(await Promise.all(facts.limits.map(async ({ name, ...simple }) => ({ type: "ratelimit" as const, name, namespace_id: await namespaceId(`${n.worker}${RATE_LIMITS.get(name)}`), simple })))),
     ],
     secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(mail?.key ? ["EMAIL_API_KEY"] : []), ...facts.secrets],
     ...(mail?.key ? { sending: { key: sendKeyName(hostname, mail.from), domain: mail.from } } : {}),

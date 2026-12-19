@@ -1,6 +1,6 @@
 import { conflict, notFound, rows, UUID, type Db } from "./shared.js";
 import { sql, type SQL } from "drizzle-orm";
-import type { Mail } from "./email.js";
+import { mailed, type Mail } from "./email.js";
 import { EndpointError } from "./endpoint-error.js";
 import { LINK_HEADER } from "./link-header.js";
 
@@ -147,7 +147,7 @@ export function checkPointId(id: unknown): asserts id is string {
 
 
 export function shareMessage(notice: ShareNotice, appName: string, origin: string): { to: string; subject: string; text: string } {
-  const who = notice.sharedBy || "Someone";
+  const who = notice.sharedBy ? mailed(notice.sharedBy) : "Someone";
   const url = new URL(notice.path, origin).toString();
   return {
     to: notice.to,

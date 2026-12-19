@@ -1,7 +1,7 @@
 import { conflict, notFound, readJsonBody, rows, UUID, type Db } from "./shared.js";
 import { sql, type SQL } from "drizzle-orm";
 import { createAccess, forgetting, organizationPoint, teamPoint, type Access, type Caller } from "./access.js";
-import type { EmailMessage, Mail } from "./email.js";
+import { mailed, type EmailMessage, type Mail } from "./email.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
 
 // The platform's own organizations, teams, members and invitations; see docs/design.md, Auth
@@ -120,10 +120,11 @@ const WRITES = ["create", "rename", "remove", "removeMember", "invite", "revokeI
 
 // The email inviting someone to an organization, with the link that accepts it.
 export function invitationMessage(notice: InvitationNotice, appName: string, origin: string): EmailMessage {
+  const organization = mailed(notice.organization);
   return {
     to: notice.to,
-    subject: `Join ${notice.organization} on ${appName}`,
-    text: `${notice.invitedBy ?? "Someone"} invited you to join ${notice.organization}:\n\n${new URL(`/login?invitation=${notice.invitationId}`, origin)}\n`,
+    subject: `Join ${organization} on ${appName}`,
+    text: `${notice.invitedBy ? mailed(notice.invitedBy) : "Someone"} invited you to join ${organization}:\n\n${new URL(`/login?invitation=${notice.invitationId}`, origin)}\n`,
   };
 }
 
@@ -251,6 +252,8 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
         if (!row) throw notFound();
         await keepAnAdmin(tx, orgId, leaving);
         await tx.execute(sql`delete from team_member where user_id = ${leaving}::uuid and team_id in (select id from team where organization_id = ${orgId}::uuid)`);
+        // What they were granted themselves, such as a creator's manage, goes with them.
+        await tx.execute(sql`delete from access_grant where user_id = ${leaving}::uuid and point_id in (select id from access_point where organization_id = ${orgId}::uuid)`);
         await tx.execute(sql`delete from member where organization_id = ${orgId}::uuid and user_id = ${leaving}::uuid`);
       });
     },
@@ -262,14 +265,18 @@ export function createOrganizations(db: Db, caller: () => Promise<Caller>, mail?
       const teamId = options.team === undefined || options.team === null ? null : uuid(options.team);
       if (teamId && (await teamOrganization(db, teamId)).organizationId !== orgId) throw notFound();
       const inviter = await me();
-      const [row] = await rows<{ id: string; expires_at: Date; inviter: string | null; org: string }>(
+      if (mail?.limiter && !(await mail.limiter.limit({ key: `invitations from ${inviter}` })).success) throw new EndpointError(429, "too many invitations this minute; wait a minute");
+      // An invitation still open is renewed without mailing it again.
+      const [row] = await rows<{ id: string; expires_at: Date; inviter: string | null; org: string; was_open: boolean }>(
         db,
-        sql`insert into invitation (organization_id, email, team_id, expires_at, inviter_id)
+        sql`with prior as (select expires_at > now() as open from invitation where organization_id = ${orgId}::uuid and email = ${to})
+            insert into invitation (organization_id, email, team_id, expires_at, inviter_id)
             values (${orgId}::uuid, ${to}, ${teamId}::uuid, now() + make_interval(days => ${INVITATION_DAYS}), ${inviter}::uuid)
             on conflict on constraint invitation_once do update set team_id = excluded.team_id, expires_at = excluded.expires_at, inviter_id = excluded.inviter_id, updated_at = now()
-            returning id, expires_at, (select name from "user" where id = ${inviter}::uuid) as inviter, (select name from organization where id = ${orgId}::uuid) as org`,
+            returning id, expires_at, (select name from "user" where id = ${inviter}::uuid) as inviter, (select name from organization where id = ${orgId}::uuid) as org,
+              coalesce((select open from prior), false) as was_open`,
       );
-      if (mail) {
+      if (mail && !row!.was_open) {
         const message = invitationMessage({ to, organization: row!.org, invitedBy: row!.inviter, invitationId: row!.id }, mail.appName, mail.origin);
         mail.waitUntil(mail.email.send(message).catch((error) => console.error("invitation email failed", error)));
       }

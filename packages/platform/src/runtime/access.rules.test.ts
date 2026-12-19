@@ -692,6 +692,7 @@ describe("Sharing email", () => {
     const notice: ShareNotice = { to: "a@example.com", sharedBy: "Sam", level: "read", path: "/n/1", subject: "Hi", text: "Look" };
     expect(shareMessage(notice, "Demo", "https://demo.test")).toEqual({ to: "a@example.com", subject: "Hi", text: "Look\n\nhttps://demo.test/n/1\n" });
     expect(shareMessage({ ...notice, subject: undefined, text: undefined, sharedBy: null }, "Demo", "https://demo.test").subject).toBe("Someone shared something with you on Demo");
+    expect(shareMessage({ ...notice, subject: undefined, text: undefined, sharedBy: `Your account\n\nis locked ${"x".repeat(60)}` }, "Demo", "https://demo.test").subject).toMatch(/^Your account is locked x+… shared something/);
   });
 
   it("E7: an email path must start with one slash, so a link never leaves the app", async () => {
