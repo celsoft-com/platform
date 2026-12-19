@@ -62,6 +62,9 @@ export interface PlatformBindings extends EmailBindings, FilesBindings {
   AUTH_API_TOKENS?: string;
   // "open" lets anyone sign up; otherwise sign-up needs an invitation once the app has an account.
   AUTH_SIGNUP?: string;
+  // The address the app's first owner signs up with, which the instance names; until the app has an
+  // owner, no other address may sign up.
+  AUTH_OWNER?: string;
   AUTH_LIMIT?: RateLimiter;
   API_LIMIT?: RateLimiter;
   LIVE?: LiveNamespace;
@@ -318,6 +321,8 @@ interface RequestResources<Env extends PlatformBindings, Schema extends Record<s
   close(): void;
 }
 
+const firstOwner = (env: PlatformBindings) => env.AUTH_OWNER?.trim().toLowerCase() || undefined;
+
 function requestResources<Env extends PlatformBindings, Schema extends Record<string, unknown>>(
   request: Request,
   env: Env,
@@ -360,12 +365,13 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
       const slot = dbSlot.getStore();
       if (slot && !slot.db) slot.db = () => resources.db as unknown as Db;
       const requireVerification = env.EMAIL_MODE === "send";
-      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}`;
+      const owner = firstOwner(env);
+      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}\n${owner ?? ""}`;
       const built = (once.auth ??= new Map());
       if (!auth) {
         auth = built.get(key);
         if (!auth) {
-          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification });
+          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification, owner });
           if (slot) built.set(key, auth);
         }
       }
@@ -601,9 +607,10 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   }
   // Checked here, before Better Auth makes the account, with the same answer for every refused
   // address, so it never tells who already has an account.
-  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && env.AUTH_SIGNUP !== "open") {
+  const owner = firstOwner(env);
+  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && (env.AUTH_SIGNUP !== "open" || owner)) {
     const address = (await readJsonBody<{ email?: unknown }>(request, { clone: true }))?.email;
-    if (typeof address !== "string" || !(await signupAllowed(app.db as unknown as NodePgDatabase<Record<string, unknown>>, address))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
+    if (typeof address !== "string" || !(await signupAllowed(app.db as unknown as NodePgDatabase<Record<string, unknown>>, address, { open: env.AUTH_SIGNUP === "open", owner }))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
   }
   // The API document is the API's own, served with the endpoints.
   if (path === OPENAPI_PATH) return undefined;

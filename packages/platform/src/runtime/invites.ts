@@ -29,17 +29,21 @@ export interface Invites {
   revoke(id: string): Promise<void>;
 }
 
-// Whether this address may sign up now. The first account always may, and becomes the owner.
-export async function signupAllowed(db: Db, email: string): Promise<boolean> {
+// Whether this address may sign up now. While the app has no owner, only the address the instance
+// named for its first owner may, when it named one; otherwise the first account always may, and with
+// sign-up open, anyone.
+export async function signupAllowed(db: Db, email: string, rules: { open: boolean; owner?: string | undefined }): Promise<boolean> {
   const address = email.trim().toLowerCase();
   const [row] = (
     await db.execute(sql`select
+      exists (select 1 from "user" where role = 'owner') as owned,
       not exists (select 1 from "user")
       or exists (select 1 from signup_invite where email = ${address} and expires_at > now())
       or exists (select 1 from invitation where email = ${address} and expires_at > now())
-      or exists (select 1 from access_grant where email = ${address}) as allowed`)
-  ).rows as { allowed: boolean }[];
-  return row!.allowed;
+      or exists (select 1 from access_grant where email = ${address}) as invited`)
+  ).rows as { owned: boolean; invited: boolean }[];
+  if (rules.owner && !row!.owned) return address === rules.owner;
+  return rules.open || row!.invited;
 }
 
 // Called once an address has signed up, so its invitation cannot be used again.
