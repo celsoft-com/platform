@@ -5,9 +5,9 @@
   import { get, post, type Build } from './api';
 
   interface State {
-    build: Build;
+    // Only until the instance is claimed.
+    build?: Build;
     stage: 'unclaimed' | 'reserved' | 'claimed';
-    reserved?: string;
     tokenUrl: string;
     permissions: string[];
   }
@@ -21,21 +21,24 @@
   let done = $state<string[]>([]);
   let error = $state('');
   let replacing = $state(false);
+  // The email just reserved for, which the instance tells only the one who reserved.
+  let reserved = $state('');
 
   async function load() {
     const answer = await get<State>('/api/state');
     if ('error' in answer) return (failed = answer.error);
     state = answer;
-    onbuild(answer.build);
+    if (answer.build) onbuild(answer.build);
     if (state.stage !== 'claimed' && resetting) location.href = '/';
   }
   load();
 
   async function reserve() {
-    const result = await post(resetting ? '/api/reset' : '/api/reserve', { token, email });
+    const result = await post<{ done: string[]; reserved?: string }>(resetting ? '/api/reset' : '/api/reserve', { token, email });
     done = result.done ?? [];
     error = result.error ?? '';
     if (error) return error;
+    reserved = result.reserved ?? '';
     token = '';
     replacing = false;
     await load();
@@ -54,9 +57,9 @@
         <Button variant="quiet" block onclick={() => (location.href = '/reset')}>Lost access to your sign-in email?</Button>
       {:else if state.stage === 'reserved' && !replacing}
         <h1 class="display">One step left: sign in</h1>
-        <p class="body intro">Sign in as <strong>{state.reserved}</strong>, the email you entered. Cloudflare emails a code to that address; enter it on Cloudflare's sign-in page and you become the super admin.</p>
+        <p class="body intro">Sign in as {#if reserved}<strong>{reserved}</strong>, {/if}the email you entered. Cloudflare emails a code to that address; enter it on Cloudflare's sign-in page and you become the super admin.</p>
         <Report {done} />
-        <Button variant="primary" block onclick={() => (location.href = '/admin')}>Sign in as {state.reserved}</Button>
+        <Button variant="primary" block onclick={() => (location.href = '/admin')}>{reserved ? `Sign in as ${reserved}` : 'Sign in'}</Button>
         <Button variant="quiet" block onclick={() => (replacing = true)}>Wrong email, or no code arriving?</Button>
       {:else}
         <h1 class="display">{resetting ? 'Reset the super admin' : state.stage === 'reserved' ? 'Replace the reservation' : 'Set up this instance'}</h1>

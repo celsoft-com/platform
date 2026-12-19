@@ -182,11 +182,24 @@ describe("unclaimed", () => {
     const { done } = await answer(response);
     for (const step of ["Token accepted", "Cloudflare Access is on", "Sign-in with an emailed code is on", "Only ann@example.com may sign in", "Cloudflare Access protects", "Reserved for ann@example.com", "Token saved"]) expect(done.join("\n")).toContain(step);
     expect(store.record).toEqual({ state: "reserved", email: "ann@example.com", account: "acct", script: "platform", authDomain: TEAM, aud: "aud-1" });
+    expect((await answer<{ reserved: string }>(submit("Ann@Example.com"))).reserved).toBe("ann@example.com");
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(cf.idps).toEqual([{ id: expect.any(String), type: "onetimepin" }]);
     expect(cf.policies).toEqual([expect.objectContaining({ include: [{ email: { email: "ann@example.com" } }], decision: "allow" })]);
     expect(cf.apps).toEqual([expect.objectContaining({ domain: `${HOST}${ADMIN_PATH}`, same_site_cookie_attribute: "lax", http_only_cookie_attribute: true, policies: [{ id: cf.policies[0]!.id, precedence: 1 }] })]);
-    expect(await answer(request("/api/state"))).toMatchObject({ stage: "reserved", reserved: "ann@example.com" });
+    const state = await answer<Record<string, unknown>>(request("/api/state"));
+    expect(state).toMatchObject({ stage: "reserved" });
+    expect(JSON.stringify(state)).not.toContain("ann@example.com");
+  });
+
+  test("once claimed, the state tells no one the build serving or who claimed it", async () => {
+    await submit("ann@example.com");
+    await request("/admin/api/state", { jwt: await jwt(cf.keys!, { email: "ann@example.com" }) });
+    const state = await answer<Record<string, unknown>>(request("/api/state"));
+    expect(state.stage).toBe("claimed");
+    expect(state.build).toBeUndefined();
+    expect(JSON.stringify(state)).not.toContain(VERSION);
+    expect(JSON.stringify(state)).not.toContain("ann@example.com");
   });
 
   test("switches Access on when the account has never used it", async () => {

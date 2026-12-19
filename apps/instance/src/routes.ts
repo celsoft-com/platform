@@ -61,8 +61,10 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   const record = await store.get();
   const stage = record?.state ?? "unclaimed";
 
+  // Open to anyone: the reserved email is told only to whoever reserved, in reserving's answer, and
+  // the build only until the instance is claimed, when its admins see it signed in.
   if (pathname === "/api/state") {
-    return json({ build: build(ctx), stage, reserved: record?.state === "reserved" ? record.email : undefined, tokenUrl: TOKEN_URL, permissions: ALL_PERMISSIONS });
+    return json({ ...(stage !== "claimed" ? { build: build(ctx) } : {}), stage, tokenUrl: TOKEN_URL, permissions: ALL_PERMISSIONS });
   }
   if ((pathname === "/api/reserve" || pathname === "/api/reset") && post) {
     // Reserving belongs before the claim and resetting after it.
@@ -71,7 +73,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
       return json({ done: [], error } satisfies StepResult, 409);
     }
     const input = await body(request);
-    return attempt(async (done) => reserve(store, self, { token: text(input.token), email: text(input.email), appAdmins: await appAdmins(ctx.apps) }, done, fetcher));
+    return attempt(async (done) => ({ reserved: (await reserve(store, self, { token: text(input.token), email: text(input.email), appAdmins: await appAdmins(ctx.apps) }, done, fetcher)).email }));
   }
 
   if (pathname === "/github/webhook" && post) {
