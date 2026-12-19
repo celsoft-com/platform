@@ -5,7 +5,7 @@ import { Pool } from "pg";
 import { createAccess, hashToken, LINK_HEADER, linkTarget, MAX_LINKS, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
 import { AUTH_PATH, createAuth, type Auth } from "./auth.js";
-import { createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
+import { createEmail, deployed, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
 import { apiHandler, getMatcher, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
@@ -359,7 +359,7 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
       if (!env.BETTER_AUTH_SECRET) throw new Error("this app has no auth; set `auth: true` in platform.jsonc");
       const slot = dbSlot.getStore();
       if (slot && !slot.db) slot.db = () => resources.db as unknown as Db;
-      const requireVerification = env.EMAIL_MODE === "send";
+      const requireVerification = env.EMAIL_MODE === "send" || deployed(env);
       const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}`;
       const built = (once.auth ??= new Map());
       if (!auth) {

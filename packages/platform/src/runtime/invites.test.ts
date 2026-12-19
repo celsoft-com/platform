@@ -112,6 +112,20 @@ describe("Invite-only sign-up", () => {
     expect((await signUp(address(), { AUTH_SIGNUP: "open" })).status).toBe(200);
   });
 
+  it("I7b: on a preview, capturing email, an invited address signs up with no session, and the log holds no link", async () => {
+    const invited = address();
+    expect((await send("/api/platform/invites", { cookie: owner, body: { email: invited } })).status).toBe(201);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const made = await signUp(invited, { DEPLOY_TARGET: "preview" });
+    await new Promise((done) => setTimeout(done, 50));
+    const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("[email captured]"));
+    log.mockRestore();
+    expect(made.status).toBe(200);
+    expect(made.body.token).toBeNull();
+    expect(made.cookie).not.toContain("session_token");
+    expect(lines).toEqual([`[email captured] to=${invited} subject="Confirm your email"`]);
+  });
+
   it("I8: the invitations screen is served, and sign-up fills in the invited address", async () => {
     const screen = await send("/invites");
     expect(screen.status).toBe(200);
