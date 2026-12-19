@@ -26,7 +26,7 @@ export interface AppContext<Env, Schema extends Record<string, unknown>> {
   readonly redirects: Redirects;
   readonly invites: Invites;
   readonly routes: Routes;
-  // The level the request's API token is capped at; undefined without a token.
+  // The level the request's API token, or its MCP client, is capped at; undefined without one.
   readonly cap: Level | undefined;
   session(): Promise<Session | null>;
   requireUser(): Promise<User>;

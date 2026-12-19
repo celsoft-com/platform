@@ -1,4 +1,5 @@
 import { AUTH_PATH } from "./auth.js";
+import { CONNECTED_APPS_PATH } from "./connections.js";
 import { INVITES_PATH } from "./invites.js";
 import { LIVE_PATH } from "./live.js";
 import { MCP_PATH, WELL_KNOWN } from "./mcp.js";
@@ -31,6 +32,7 @@ export const PLATFORM_PATHS: readonly { path: string; on: (f: Features) => boole
   { path: `${AUTH_PATH}/*`, on: (f) => f.auth },
   { path: `${PLATFORM_API}*`, on: (f) => f.auth },
   { path: `${LIVE_PATH}*`, on: (f) => f.live },
+  { path: CONNECTED_APPS_PATH, on: (f) => f.mcp },
   { path: MCP_PATH, on: (f) => f.mcp },
   { path: `${WELL_KNOWN}*`, on: (f) => f.mcp },
 ];

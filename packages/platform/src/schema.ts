@@ -252,6 +252,23 @@ export const oauthConsent = pgTable(
   (t) => [index("oauth_consent_client_id_idx").on(t.clientId), index("oauth_consent_user_id_idx").on(t.userId)],
 );
 
+// The level a person chose on the consent screen for an AI client, which caps every MCP call it
+// makes as them; a consent with no row, from before levels existed, is uncapped.
+export const mcpCap = pgTable(
+  "mcp_cap",
+  {
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClient.clientId, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    cap: text("cap").notNull(),
+    ...timestamps(),
+  },
+  (t) => [primaryKey({ columns: [t.clientId, t.userId] }), index("mcp_cap_user_id_idx").on(t.userId), check("mcp_cap_level", sql`${t.cap} in ('read', 'create', 'write', 'delete', 'manage')`)],
+);
+
 // Its id is a client assertion's jti, chosen by the client, so it is text rather than a UUID.
 export const oauthClientAssertion = pgTable("oauth_client_assertion", {
   id: text("id").primaryKey(),

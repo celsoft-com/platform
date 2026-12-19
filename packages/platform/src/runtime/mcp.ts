@@ -6,9 +6,9 @@ export const WELL_KNOWN = "/.well-known/";
 
 export const servesMcp = (e: { serve?: readonly string[] }) => (e.serve ?? ["api"]).includes("mcp");
 
-// The access token's subject, verified against the app's own signing keys, read from its database
-// rather than fetched over the network, since a Worker cannot fetch its own hostname.
-export async function mcpUserId(request: Request, auth: Auth, resource: string): Promise<string | undefined> {
+// The access token's subject and client, verified against the app's own signing keys, read from its
+// database rather than fetched over the network, since a Worker cannot fetch its own hostname.
+export async function mcpCaller(request: Request, auth: Auth, resource: string): Promise<{ userId: string; clientId: string } | undefined> {
   const token = /^Bearer (.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return undefined;
   const { baseURL } = await auth.$context;
@@ -17,7 +17,7 @@ export async function mcpUserId(request: Request, auth: Auth, resource: string):
       jwksFetch: async () => (await auth.api.getJwks()) as never,
       verifyOptions: { issuer: baseURL, audience: resource, requiredClaims: ["azp", "sub"] },
     });
-    return typeof claims.sub === "string" ? claims.sub : undefined;
+    return typeof claims.sub === "string" && typeof claims.azp === "string" ? { userId: claims.sub, clientId: claims.azp } : undefined;
   } catch {
     return undefined;
   }
