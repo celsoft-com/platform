@@ -17,7 +17,7 @@ import { RELEASE_ASSET } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { githubCreated, githubInstalled, keyRuns, neon, replaceToken, resend, submitReservation } from "./setup-routes.ts";
-import { ADMIN_PATH, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
+import { roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { skillRoute } from "./skill.ts";
 import { TOKEN_URL } from "./token-links.ts";
 
@@ -64,6 +64,10 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const build = (ctx: Context) => ({ version: ctx.self.version, deployedAt: ctx.self.deployedAt });
 
 export async function handle(request: Request, ctx: Context): Promise<Response> {
+  return secured(await route(request, ctx));
+}
+
+async function route(request: Request, ctx: Context): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const { store, self, fetcher } = ctx;
@@ -139,8 +143,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   if (skill) return skill;
   // The Worker's own: which commit an instance runs is not for anyone to read.
   if (pathname === `/${RELEASE_ASSET}`) return new Response("Not found", { status: 404 });
-  const page = ctx.assets ? await ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
-  return pathname === ADMIN_PATH || pathname.startsWith(`${ADMIN_PATH}/`) ? unframed(page) : page;
+  return ctx.assets ? ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
 }
 
 // Where a request came from, for the admin approving it: the address Cloudflare saw, and its place.
@@ -160,11 +163,34 @@ function forged(request: Request, host: string): boolean {
   return !sameOrigin || type !== "application/json";
 }
 
-// No page elsewhere frames the admin pages to trick a click.
-function unframed(page: Response): Response {
-  const headers = new Headers(page.headers);
-  headers.set("content-security-policy", "frame-ancestors 'none'");
-  return new Response(page.body, { status: page.status, statusText: page.statusText, headers });
+// The pages run only their own scripts and talk only to this instance; the one form they submit
+// elsewhere creates the GitHub App. No page elsewhere frames them to trick a click.
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src https://fonts.gstatic.com",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "form-action 'self' https://github.com",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+].join("; ");
+
+const SECURITY_HEADERS = {
+  "content-security-policy": CONTENT_SECURITY_POLICY,
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  // Never the path, which can hold an agent's approval link; stricter would null the Origin of the form GitHub's App is made with.
+  "referrer-policy": "strict-origin",
+  "strict-transport-security": "max-age=31536000",
+};
+
+function secured(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 // Scheduled checks have no request to learn the instance's address from.
