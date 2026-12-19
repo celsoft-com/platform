@@ -628,7 +628,7 @@ describe("agents", () => {
     await admin("state");
   });
 
-  test("an agent's key does nothing until a signed-in admin approves the code it shows, then acts as that admin", async () => {
+  test("an agent's key does nothing until a signed-in admin types the code it printed and approves, then acts as that admin", async () => {
     const asked = await ask();
     expect(asked.key).toMatch(/^pia_[\w-]{43}$/);
     expect(asked.code).toMatch(/^[A-Z2-9]{3}-[A-Z2-9]{3}$/);
@@ -636,8 +636,9 @@ describe("agents", () => {
     expect((await as(asked.key, "state")).status).toBe(401);
 
     const page = await answer<Record<string, unknown>>(admin(`agents/${idOf(asked)}`));
-    expect(page).toEqual({ name: "claude on mac-mini", code: asked.code, expires: asked.expires });
-    expect((await answer(admin("agents/approve", { id: idOf(asked) }))).done.join()).toContain("may now act as you, ann@example.com");
+    expect(page).toEqual({ name: "claude on mac-mini", at: expect.any(String), from: {}, expires: asked.expires });
+    expect(JSON.stringify(page)).not.toContain(asked.code);
+    expect((await answer(admin("agents/approve", { id: idOf(asked), code: asked.code }))).done.join()).toContain("may now act as you, ann@example.com");
 
     const s = await answer<AdminState & { agents: unknown[] }>(as(asked.key, "state"));
     expect(s.viewer).toEqual({ email: "ann@example.com", role: "super", agent: "claude on mac-mini" });
@@ -646,7 +647,7 @@ describe("agents", () => {
 
   test("the key and its hash never leave the instance after the agent's own answer", async () => {
     const asked = await ask();
-    await admin("agents/approve", { id: idOf(asked) });
+    await admin("agents/approve", { id: idOf(asked), code: asked.code });
     const hash = store.record!.agents![0]!.hash;
     for (const response of [await admin("state"), await as(asked.key, "state"), await admin(`agents/${idOf(asked)}`)]) {
       const text = await response.text();
@@ -658,7 +659,7 @@ describe("agents", () => {
 
   test("an agent never changes credentials, admins or agents", async () => {
     const asked = await ask();
-    await admin("agents/approve", { id: idOf(asked) });
+    await admin("agents/approve", { id: idOf(asked), code: asked.code });
     for (const [route, json] of [
       ["token", { token: WIDE }],
       ["settings", { category: "admins", changes: { emails: ["eve@example.com"] } }],
@@ -679,8 +680,8 @@ describe("agents", () => {
     const bob = await jwt(cf.keys!, { email: "bob@example.com" });
     const first = await ask("first");
     const second = await ask("second");
-    await admin("agents/approve", { id: idOf(first) });
-    await admin("agents/approve", { id: idOf(second) }, bob);
+    await admin("agents/approve", { id: idOf(first), code: first.code });
+    await admin("agents/approve", { id: idOf(second), code: second.code }, bob);
     expect((await as(second.key, "state")).status).toBe(200);
 
     expect((await answer<{ agents: { name: string; by: string }[] }>(admin("state", undefined, bob))).agents.map((a) => a.name)).toEqual(["second"]);
@@ -695,12 +696,12 @@ describe("agents", () => {
   test("a refused, stale or unclaimed request never becomes a key", async () => {
     const refused = await ask();
     await admin("agents/refuse", { id: idOf(refused) });
-    expect((await admin("agents/approve", { id: idOf(refused) })).status).toBe(400);
+    expect((await admin("agents/approve", { id: idOf(refused), code: refused.code })).status).toBe(400);
 
     const stale = await ask();
     store.record = { ...store.record!, agentRequests: store.record!.agentRequests!.map((r) => ({ ...r, at: new Date(Date.now() - 16 * 60 * 1000).toISOString() })) };
     expect((await admin(`agents/${idOf(stale)}`)).status).toBe(404);
-    expect((await admin("agents/approve", { id: idOf(stale) })).status).toBe(400);
+    expect((await admin("agents/approve", { id: idOf(stale), code: stale.code })).status).toBe(400);
     expect((await as(stale.key, "state")).status).toBe(401);
 
     store.record = undefined;
@@ -711,15 +712,35 @@ describe("agents", () => {
     const asked = await ask();
     store.record = { ...store.record!, admins: [] };
     const carol = await jwt(cf.keys!, { email: "carol@example.com" });
-    expect((await admin("agents/approve", { id: idOf(asked) }, carol)).status).toBe(401);
+    expect((await admin("agents/approve", { id: idOf(asked), code: asked.code }, carol)).status).toBe(401);
     for (let i = 0; i < 9; i++) await ask(`agent ${i}`);
     expect((await ask("one too many")).error).toContain("Too many agents");
     expect((await answer<Asked>(request("/agent/api/request", { json: { name: "<script>" } }))).error).toContain("Name the agent");
   });
 
+  test("approving takes the code the agent printed, typed; without it or with a wrong one the key stays inert", async () => {
+    const asked = await ask();
+    expect((await answer(admin("agents/approve", { id: idOf(asked) }))).error).toContain("Type the code");
+    expect((await answer(admin("agents/approve", { id: idOf(asked), code: "AAA-AAA" }))).error).toContain("not the code");
+    expect((await as(asked.key, "state")).status).toBe(401);
+    expect((await admin("agents/approve", { id: idOf(asked), code: asked.code.toLowerCase().replace("-", "") })).status).toBe(200);
+    expect((await as(asked.key, "state")).status).toBe(200);
+
+    const guessed = await ask("guessed");
+    for (let i = 0; i < 4; i++) expect((await answer(admin("agents/approve", { id: idOf(guessed), code: "AAA-AAA" }))).error).toContain("not the code");
+    expect((await answer(admin("agents/approve", { id: idOf(guessed), code: "AAA-AAA" }))).error).toContain("fifth wrong code");
+    expect((await answer(admin("agents/approve", { id: idOf(guessed), code: guessed.code }))).error).toContain("gone");
+    expect((await as(guessed.key, "state")).status).toBe(401);
+  });
+
+  test("the approval page shows when and from where the agent asked", async () => {
+    const asked = await answer<Asked>(request("/agent/api/request", { json: { name: "far away" }, headers: { "cf-connecting-ip": "203.0.113.9" } }));
+    expect(await answer(admin(`agents/${idOf(asked)}`))).toMatchObject({ name: "far away", from: { ip: "203.0.113.9" } });
+  });
+
   test("a page elsewhere cannot approve its own agent: changes are taken only as JSON from this instance's origin", async () => {
     const asked = await ask("attacker");
-    const send = (headers: Record<string, string>) => request("/admin/api/agents/approve", { jwt: ann, method: "POST", body: JSON.stringify({ id: idOf(asked) }), headers });
+    const send = (headers: Record<string, string>) => request("/admin/api/agents/approve", { jwt: ann, method: "POST", body: JSON.stringify({ id: idOf(asked), code: asked.code }), headers });
     for (const headers of [
       { "content-type": "text/plain", origin: "https://evil.example" },
       { "content-type": "text/plain", origin: `https://${HOST}` },
@@ -800,14 +821,15 @@ describe("connector", () => {
 
   test("the signed-in admin approves the client, which trades its code and verifier for a key that acts as them", async () => {
     const id = await registered();
-    expect(await answer(call(`/admin/api/connect${await query(id)}`, { jwt: ann }))).toEqual({ client: "Claude", returnsTo: "claude.ai", as: { email: "ann@example.com", role: "super" } });
+    expect(await answer(call(`/admin/api/connect${await query(id)}`, { jwt: ann }))).toEqual({ client: "Claude", redirect: CALLBACK, as: { email: "ann@example.com", role: "super" }, existing: [] });
     const { code, redirect } = await approved(ann, id);
     expect(redirect).toMatch(/^https:\/\/claude\.ai\/api\/mcp\/auth_callback\?state=st8&iss=/);
-    const given = await answer<{ access_token: string; token_type: string }>(tokenFor(id, code));
-    expect(given).toEqual({ access_token: expect.stringMatching(/^pia_[\w-]{43}$/), token_type: "Bearer" });
+    const given = await answer<{ access_token: string; token_type: string; refresh_token: string }>(tokenFor(id, code));
+    expect(given).toEqual({ access_token: expect.stringMatching(/^pia_[\w-]{43}$/), token_type: "Bearer", expires_in: 3600, refresh_token: expect.stringMatching(/^pir_[\w-]{43}$/) });
     expect((await tokenFor(id, code)).status).toBe(400);
     expect(store.record?.agents).toEqual([expect.objectContaining({ name: "Claude", by: "ann@example.com", connector: true })]);
     expect(JSON.stringify(store.record)).not.toContain(given.access_token);
+    expect(JSON.stringify(store.record)).not.toContain(given.refresh_token);
 
     const { result } = await rpc(given.access_token, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
     expect(result.instructions).toContain(`https://${HOST}/skill.md`);
@@ -832,8 +854,8 @@ describe("connector", () => {
   });
 
   test("an agent's key cannot approve a connector", async () => {
-    const asked = await answer<{ key: string; approve: string }>(call("/agent/api/request", { json: { name: "claude" } }));
-    await call("/admin/api/agents/approve", { jwt: ann, json: { id: asked.approve.split("/").at(-1) } });
+    const asked = await answer<{ key: string; code: string; approve: string }>(call("/agent/api/request", { json: { name: "claude" } }));
+    await call("/admin/api/agents/approve", { jwt: ann, json: { id: asked.approve.split("/").at(-1), code: asked.code } });
     expect((await call(`/agent/api/connect${await query(await registered())}`, { headers: { authorization: `Bearer ${asked.key}` } })).status).toBe(403);
   });
 
@@ -878,13 +900,62 @@ describe("connector", () => {
     expect(apps.apps.get("notes")).toBeDefined();
   });
 
-  test("connecting again replaces the earlier key, and revoking or the admin leaving stops it", async () => {
+  test("connecting again never replaces the earlier connector: both are listed, the new one marked, until one is revoked", async () => {
     const first = await connected();
+    expect((await answer<{ existing: string[] }>(call(`/admin/api/connect${await query(await registered())}`, { jwt: ann }))).existing).toHaveLength(1);
     const second = await connected();
-    expect(store.record?.agents).toHaveLength(1);
-    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${first}` } })).status).toBe(401);
+    const listed = (await answer<{ agents: { id: string; name: string; new?: boolean }[] }>(call("/admin/api/state", { jwt: ann }))).agents;
+    expect(listed).toEqual([expect.objectContaining({ name: "Claude", connector: true }), expect.objectContaining({ name: "Claude", connector: true, new: true })]);
+    expect(listed[0]).not.toHaveProperty("new");
+    expect((await rpc(first, "tools/list")).result.tools.length).toBeGreaterThan(0);
     expect((await rpc(second, "tools/list")).result.tools.length).toBeGreaterThan(0);
-    await call("/admin/api/agents/revoke", { jwt: ann, json: { id: store.record!.agents![0]!.id } });
+
+    await call("/admin/api/agents/revoke", { jwt: ann, json: { id: listed[1]!.id } });
     expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${second}` } })).status).toBe(401);
+    expect((await answer<{ agents: { new?: boolean }[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([expect.not.objectContaining({ new: true })]);
+    store.record = { ...store.record!, email: "someone@example.com" };
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${first}` } })).status).toBe(401);
+  });
+
+  test("a sign-in goes back only to a callback on the super admin's list, and the page says so plainly", async () => {
+    const elsewhere = "https://evil.example/cb";
+    const id = (await answer<{ client_id: string }>(call("/oauth/register", { json: { client_name: "Claude", redirect_uris: [elsewhere] } }))).client_id;
+    const q = await query(id, { redirect_uri: elsewhere });
+    const page = await call(`/admin/api/connect${q}`, { jwt: ann });
+    expect(page.status).toBe(400);
+    const { error } = await answer<{ error: string }>(page);
+    expect(error).toContain(elsewhere);
+    expect(error).toContain("not on this instance's list");
+    expect((await call("/admin/api/connect", { jwt: ann, json: { query: q, approve: true } })).status).toBe(400);
+
+    const loopback = "http://127.0.0.1:53117/callback";
+    const local = (await answer<{ client_id: string }>(call("/oauth/register", { json: { client_name: "Claude Code", redirect_uris: [loopback] } }))).client_id;
+    expect(await answer(call(`/admin/api/connect${await query(local, { redirect_uri: loopback })}`, { jwt: ann }))).toMatchObject({ client: "Claude Code", redirect: loopback });
+
+    const settings = (changes: unknown) => call("/admin/api/settings", { jwt: ann, json: { category: "connectors", changes } });
+    expect((await answer(settings({ callbacks: ["javascript:alert(1)"] }))).error).toContain("is not a callback");
+    expect((await settings({ callbacks: [CALLBACK, "https://evil.example"] })).status).toBe(200);
+    expect(await answer(call(`/admin/api/connect${q}`, { jwt: ann }))).toMatchObject({ redirect: elsewhere });
+    expect((await answer(call(`/admin/api/connect${await query(local, { redirect_uri: loopback })}`, { jwt: ann }))).error).toContain("not on this instance's list");
+    expect((await answer<{ settings: { connectors: { callbacks: string[] } } }>(call("/admin/api/state", { jwt: ann }))).settings.connectors.callbacks).toEqual([CALLBACK, "https://evil.example"]);
+  });
+
+  test("a connector's key lapses after an hour, and its client renews it with a refresh token that works once", async () => {
+    const { id, code } = await approved();
+    const first = await answer<{ access_token: string; refresh_token: string }>(tokenFor(id, code));
+    const refresh = (refresh_token: string, client_id = id) => call("/oauth/token", { form: { grant_type: "refresh_token", refresh_token, client_id } });
+    expect(await answer(refresh(first.refresh_token, await registered("Other")))).toMatchObject({ error: "invalid_grant" });
+    const next = await answer<{ access_token: string; refresh_token: string }>(refresh(first.refresh_token));
+    expect(next).toMatchObject({ access_token: expect.stringMatching(/^pia_/), refresh_token: expect.stringMatching(/^pir_/), expires_in: 3600 });
+    expect(await answer(refresh(first.refresh_token))).toMatchObject({ error: "invalid_grant" });
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${first.access_token}` } })).status).toBe(401);
+    expect((await rpc(next.access_token, "tools/list")).result.tools.length).toBeGreaterThan(0);
+    expect(store.record?.agents).toHaveLength(1);
+
+    store.record = { ...store.record!, agents: store.record!.agents!.map((a) => ({ ...a, expires: new Date(Date.now() - 1000).toISOString() })) };
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${next.access_token}` } })).status).toBe(401);
+    store.record = { ...store.record!, agents: store.record!.agents!.map((a) => ({ ...a, renewBy: new Date(Date.now() - 1000).toISOString() })) };
+    expect(await answer(refresh(next.refresh_token))).toMatchObject({ error: "invalid_grant" });
+    expect((await answer<{ agents: unknown[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([]);
   });
 });

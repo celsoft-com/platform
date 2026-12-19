@@ -25,6 +25,8 @@ export interface InstanceRecord {
   available?: { ref: string; commit: string };
   agents?: Agent[];
   agentRequests?: AgentRequest[];
+  // Where a connector's sign-in may send its code; connector.ts's DEFAULT_CALLBACKS when unset.
+  callbacks?: string[];
   sender?: Sender;
 }
 

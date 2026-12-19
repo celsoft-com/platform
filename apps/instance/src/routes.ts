@@ -7,8 +7,8 @@ import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } fr
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
-import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, token, TOKEN_PATH } from "./connector.ts";
-import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
+import { callbacks, challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, saveCallbacks, token, TOKEN_PATH } from "./connector.ts";
+import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke, type From } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
@@ -87,7 +87,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   // An agent asks for access; only it ever sees the key, which works once an admin approves.
   if (pathname === `${AGENT_PATH}request` && post) {
     try {
-      return json(await requestAccess(store, self.host, text((await body(request)).name)));
+      return json(await requestAccess(store, self.host, text((await body(request)).name), from(request)));
     } catch (error) {
       if (error instanceof SetupError) return json({ error: error.message }, 400);
       throw error;
@@ -122,6 +122,14 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   if (skill) return skill;
   const page = ctx.assets ? await ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
   return pathname === ADMIN_PATH || pathname.startsWith(`${ADMIN_PATH}/`) ? unframed(page) : page;
+}
+
+// Where a request came from, for the admin approving it: the address Cloudflare saw, and its place.
+function from(request: Request): From {
+  const ip = request.headers.get("cf-connecting-ip") ?? undefined;
+  const cf = (request as { cf?: { city?: string; region?: string; country?: string } }).cf;
+  const place = [cf?.city, cf?.region, cf?.country].filter(Boolean).join(", ") || undefined;
+  return { ...(ip ? { ip } : {}), ...(place ? { place } : {}) };
 }
 
 // A signed-in admin's browser sends the Access session with any request a page elsewhere makes, so
@@ -230,6 +238,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         email: { resendKey: "", sender: record.sender?.app ?? "" },
         admins: { emails: record.admins ?? [] },
         agents: {},
+        connectors: { callbacks: callbacks(record) },
       },
       senders: await senders(ctx),
       sending: record.sender?.domain,
@@ -275,6 +284,8 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
           return attempt((done) => complete.resend(ctx, text(changes.resendKey), done));
         case "admins":
           return attempt((done) => complete.admins(ctx, (Array.isArray(changes.emails) ? changes.emails : []).map(String).join("\n"), done));
+        case "connectors":
+          return attempt((done) => saveCallbacks(ctx.store, (Array.isArray(changes.callbacks) ? changes.callbacks : []).map(String), done));
       }
       return json({ done: [], error: "That setting cannot be changed here." } satisfies StepResult, 400);
     }
@@ -325,10 +336,11 @@ async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Co
     return found ? json(found) : json({ error: "This request is gone: it was approved or refused already, or is over 15 minutes old. Ask the agent for a new link." }, 404);
   }
   if (request.method !== "POST") return json({ error: "Not found." }, 404);
-  const id = text((await body(request)).id);
+  const input = await body(request);
+  const id = text(input.id);
   switch (route) {
     case "approve":
-      return attempt((done) => approve(ctx.store, who, id, done));
+      return attempt((done) => approve(ctx.store, who, id, text(input.code), done));
     case "refuse":
       return attempt((done) => refuse(ctx.store, id, done));
     case "revoke":
@@ -341,10 +353,10 @@ async function agentsRoute(request: Request, route: string, who: Viewer, ctx: Co
 async function connectRoute(request: Request, who: Viewer, ctx: Context): Promise<Response> {
   if (who.agent) return json({ error: "Only a person, signed in, connects an app to this instance." }, 403);
   try {
-    if (request.method === "GET") return json(describe(ctx.self.host, new URL(request.url).searchParams, who));
+    if (request.method === "GET") return json(await describe(ctx.store, ctx.self.host, new URL(request.url).searchParams, who));
     if (request.method !== "POST") return json({ error: "Not found." }, 404);
     const input = await body(request);
-    return json(await decide(ctx.apps, ctx.self.host, new URLSearchParams(text(input.query)), who, input.approve === true));
+    return json(await decide(ctx.store, ctx.apps, ctx.self.host, new URLSearchParams(text(input.query)), who, input.approve === true));
   } catch (error) {
     if (error instanceof SetupError) return json({ error: error.message }, 400);
     throw error;

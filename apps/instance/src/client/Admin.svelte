@@ -1,6 +1,6 @@
 <!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
-  import { Button, Dialog, Field, Icon, PairingCode, Settings, Sidebar } from './lib/service-dark';
+  import { Badge, Button, CodeInput, Dialog, Field, Icon, PropertyList, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Report from './Report.svelte';
   import Apps from './Apps.svelte';
@@ -36,6 +36,8 @@
     at: string;
     used?: string;
     connector?: boolean;
+    // An older agent of the same name acts as the same admin.
+    new?: boolean;
   }
 
   interface Instance {
@@ -75,19 +77,23 @@
   });
   // What GitHub's answer to Adopt a Source made, shown on Sources.
   let adopted = $state<StepResult>();
-  // An agent's approval link: who asks, and the code it shows its person.
+  // An agent's approval link: who asks, when and from where. The page never shows the code: the admin
+  // types the one their own agent printed, so a link and code someone else sends proves nothing.
   const agentRequest = /^\/admin\/agents\/([\w-]+)$/.exec(path)?.[1];
-  let asking = $state<{ name: string; code: string; expires: string; error?: string }>();
+  interface Asking { name: string; at: string; from: { ip?: string; place?: string }; expires: string; error?: string }
+  let asking = $state<Asking>();
+  let typed = $state('');
   let decided = $state<StepResult>();
-  if (agentRequest) get<{ name: string; code: string; expires: string }>(`/admin/api/agents/${agentRequest}`).then((a) => (asking = 'error' in a ? { name: '', code: '', expires: '', error: a.error } : a));
+  if (agentRequest) get<Asking>(`/admin/api/agents/${agentRequest}`).then((a) => (asking = 'error' in a ? { name: '', at: '', from: {}, expires: '', error: a.error } : a));
   async function decide(choice: 'approve' | 'refuse') {
-    decided = await post(`/admin/api/agents/${choice}`, { id: agentRequest });
+    decided = await post(`/admin/api/agents/${choice}`, { id: agentRequest, ...(choice === 'approve' ? { code: typed } : {}) });
   }
-  // An MCP client's sign-in, such as claude.ai's connector: who asks, and where approving sends the person back.
+  // An MCP client's sign-in, such as claude.ai's connector: who asks, the full address approving sends
+  // the person to, and when they connected one of that name before.
   const connecting = path === '/admin/connect';
-  let connect = $state<{ client: string; returnsTo: string; error?: string }>();
+  let connect = $state<{ client: string; redirect: string; existing: string[]; error?: string }>();
   let connectAnswer = $state<StepResult>();
-  if (connecting) get<{ client: string; returnsTo: string }>(`/admin/api/connect${location.search}`).then((c) => (connect = 'error' in c ? { client: '', returnsTo: '', error: c.error } : c));
+  if (connecting) get<{ client: string; redirect: string; existing: string[] }>(`/admin/api/connect${location.search}`).then((c) => (connect = 'error' in c ? { client: '', redirect: '', existing: [], error: c.error } : c));
   async function answerConnect(approve: boolean) {
     const answer = await post<{ redirect?: string }>('/admin/api/connect', { query: location.search, approve });
     if (answer.redirect) return void (location.href = answer.redirect);
@@ -223,11 +229,20 @@
         <p class="body intro">{asking.error}</p>
       {:else if asking}
         <h1 class="display">{asking.name} asks to act as you</h1>
-        <p class="body intro">Approve only if your agent showed you this same code. It can then add, deploy and manage apps as {state.viewer.email}, but never change this instance's keys, admins or agents. Revoke it any time in Settings, Agents.</p>
-        <PairingCode code={asking.code} status={decided && !decided.error ? 'paired' : 'waiting'} device={asking.name} />
+        <p class="body intro">Approve only if you asked your own agent for access just now. Type the code it printed; this page never shows it, so if someone sent you this link or a code, refuse. Once approved it can add, deploy and manage apps as {state.viewer.email}, but never change this instance's keys, admins or agents. Revoke it any time in Settings, Agents.</p>
+        <PropertyList
+          rows={[
+            { key: 'Asked', value: new Date(asking.at).toLocaleString() },
+            { key: 'From', value: asking.from.ip ?? 'Unknown', mono: true },
+            ...(asking.from.place ? [{ key: 'Place', value: asking.from.place }] : []),
+          ]}
+        />
+        {#if !decided || decided.error}
+          <CodeInput label="Code your agent printed" bind:value={typed} autofocus />
+        {/if}
         <Report done={decided?.done ?? []} error={decided?.error} />
         {#if !decided || decided.error}
-          <Button variant="primary" block onclick={() => decide('approve')}>Approve</Button>
+          <Button variant="primary" block disabled={typed.length < 6} onclick={() => decide('approve')}>Approve</Button>
           <Button variant="quiet" block onclick={() => decide('refuse')}>Refuse</Button>
         {/if}
       {/if}
@@ -243,7 +258,11 @@
         <p class="body intro">{connect.error}</p>
       {:else if connect}
         <h1 class="display">{connect.client} asks to act as you</h1>
-        <p class="body intro">Approve only if you just added this instance as a connector in {connect.client}. It can then do what you can here as {state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}, but never change this instance's keys, admins or agents, or see any secret. Approving sends you back to {connect.returnsTo}. It works until revoked in Settings, Agents.</p>
+        <p class="body intro">Approve only if you just added this instance as a connector in {connect.client}. It can then do what you can here as {state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}, but never change this instance's keys, admins or agents, or see any secret. It works until revoked in Settings, Agents, or until it goes unused for 30 days.</p>
+        <p class="body intro">Approving sends you, and your access, to <span class="mono">{connect.redirect}</span></p>
+        {#if connect.existing.length}
+          <p class="body intro">You already have a connector named {connect.client}, approved {connect.existing.map((at) => new Date(at).toLocaleString()).join(', ')}. Approving adds this one beside it, marked New in Settings, Agents.</p>
+        {/if}
         <Report done={connectAnswer?.done ?? []} error={connectAnswer?.error} />
         <Button variant="primary" block onclick={() => answerConnect(true)}>Approve</Button>
         <Button variant="quiet" block onclick={() => answerConnect(false)}>Refuse</Button>
@@ -385,8 +404,8 @@
   {#each state?.agents ?? [] as a (a.id)}
     <div class="sd-setting">
       <div class="sd-setting-text">
-        <span class="sd-setting-label">{a.name}</span>
-        <span class="sd-setting-desc">{a.connector ? 'Connector, acting' : 'Acts'} as {a.by}, approved {new Date(a.at).toLocaleString()}{a.used ? `, last used ${new Date(a.used).toLocaleString()}` : ', not used yet'}.</span>
+        <span class="sd-setting-label">{a.name} {#if a.new}<Badge tone="warning">New</Badge>{/if}</span>
+        <span class="sd-setting-desc">{a.connector ? 'Connector, acting' : 'Acts'} as {a.by}, approved {new Date(a.at).toLocaleString()}{a.used ? `, last used ${new Date(a.used).toLocaleString()}` : ', not used yet'}.{a.new ? ` Another ${a.name} acts as ${a.by} too; revoke whichever you did not add.` : ''}</span>
       </div>
       <div class="sd-setting-control key"><Button size="sm" variant="danger" icon="trash-2" onclick={() => revokeAgent(a.id)}>Revoke</Button></div>
     </div>
