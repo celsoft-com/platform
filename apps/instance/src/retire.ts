@@ -90,12 +90,20 @@ export async function retire(env: RetireEnv, who: Viewer, body: Record<string, u
   };
 
   const workersDev = new RegExp(`^${escape(worker)}\\.[a-z0-9-]+\\.workers\\.dev$`);
-  const sitesHost = (host: string) => host === from.address || new RegExp(`^pr-\\d+\\.${escape(from.address)}$`).test(host);
+  const addressOrPreview = (address: string) => new RegExp(`^(pr-\\d+\\.)?${escape(address)}$`);
+  const sitesHost = (host: string) => addressOrPreview(from.address).test(host);
+  const servedBy = (host: string) => apps.find((a) => addressOrPreview(a.address).test(host));
   for (const a of await cf.apps(account)) {
     const hosts = [a.domain, ...(a.self_hosted_domains ?? [])].map((d) => d.split("/")[0]!.toLowerCase());
     if (!hosts.some((h) => workersDev.test(h) || sitesHost(h))) continue;
     if (hosts.includes(env.host)) {
       keep(`the Access app ${a.domain}, which guards this instance`);
+      continue;
+    }
+    // It may still guard what the app serves there now; only whoever made it knows.
+    const host = hosts.find(servedBy);
+    if (host) {
+      keep(`the Access app ${a.name ?? a.domain} (${a.domain}), which guards ${host}, an address the app ${servedBy(host)!.name} serves now`);
       continue;
     }
     steps.push({ would: `delete the Access app ${a.name ?? a.domain} (${a.domain})`, run: async () => (await cf.deleteApp(account, a.id), `Deleted the Access app ${a.domain}.`) });
@@ -137,10 +145,25 @@ export async function retire(env: RetireEnv, who: Viewer, body: Record<string, u
     if (seen.has(project.id)) continue;
     seen.add(project.id);
     const app = projects.get(project.id);
-    const shared = otherHosts.length ? (await neon.endpoints(project.id)).some((e) => otherHosts.includes(e.id)) : false;
-    if (app) keep(`the Neon project ${project.name} (${project.id}), which holds the app ${app}'s data`);
-    else if (shared) keep(`the Neon project ${project.name} (${project.id}), which another Worker's Hyperdrive connection reaches`);
-    else steps.push({ would: `delete the Neon project ${project.name} (${project.id}) and every branch and backup in it`, run: async () => (await neon.deleteProject(project.id), `Deleted the Neon project ${project.name} (${project.id}).`) });
+    if (app) {
+      keep(`the Neon project ${project.name} (${project.id}), which holds the app ${app}'s data`);
+      continue;
+    }
+    const endpoints = await neon.endpoints(project.id);
+    if (endpoints.some((e) => otherHosts.includes(e.id))) {
+      keep(`the Neon project ${project.name} (${project.id}), which another Worker's Hyperdrive connection reaches`);
+      continue;
+    }
+    // Deleting a project takes everything in it, so it goes only when the old Worker's one database is all it serves.
+    const branches = new Set(endpoints.map((e) => e.branch_id));
+    const databases = await neon.databases(project.id, found.branch);
+    if (branches.size > 1 || databases.length > 1) {
+      const more = [...(databases.length > 1 ? [`${databases.length} databases (${databases.map((d) => d.name).join(", ")})`] : []), ...(branches.size > 1 ? [`${branches.size} branches with a compute`] : [])];
+      keep(`the Neon project ${project.name} (${project.id}), which holds ${more.join(" and ")}, more than ${worker} used; delete what is left of ${worker} in Neon yourself`);
+      continue;
+    }
+    const only = databases[0] ? `its only database, ${databases[0].name}, ` : "";
+    steps.push({ would: `delete the whole Neon project ${project.name} (${project.id}): ${only}every branch and every backup in it`, run: async () => (await neon.deleteProject(project.id), `Deleted the Neon project ${project.name} (${project.id}).`) });
   }
 
   for (const b of bindings.filter((b) => b.type === "r2_bucket" && b.bucket_name)) {
