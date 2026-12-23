@@ -19,7 +19,7 @@ export async function serveMcp<App>(request: Request, app: App, name: string, en
     const register = server.registerTool.bind(server) as (name: string, config: object, handler: (args: unknown) => Promise<object>) => void;
     register(tool, { description: e.description ?? tool, inputSchema: mcpInput(e.input) }, async (args) => {
       try {
-        const output = e.output.parse(await runEndpoint(e, filesFromMcp(e.input, args as Record<string, unknown>), app));
+        const output = e.output.parse(await runEndpoint(e, await filesFromMcp(e.input, args as Record<string, unknown>), app));
         return { content: [{ type: "text" as const, text: JSON.stringify(output) }] };
       } catch (error) {
         return { isError: true, content: [{ type: "text" as const, text: await toolError(tool, error) }] };
