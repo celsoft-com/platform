@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,6 +79,33 @@ test("a machine Cloudflare shuts down, as a deploy of the instance does, answers
   // The instance goes by `stopped`; which signal the machine hears of first, its own or the command's, only words it.
   expect(await build).toEqual({ status: 503, body: expect.objectContaining({ stopped: true, error: expect.stringMatching(/shutting down|was stopped by SIGTERM/) }) });
   expect(await post("/build", BUILD)).toMatchObject({ status: 503, body: { stopped: true } });
+});
+
+// An app whose scripts are these, with just enough of the framework installed for its build to finish.
+async function appWith(scripts: Record<string, string>) {
+  const framework = join(work, "repo", "node_modules", "@celsoft", "platform");
+  await mkdir(join(framework, "dist"), { recursive: true });
+  await writeFile(join(work, "repo", "package.json"), JSON.stringify({ scripts }));
+  await writeFile(join(framework, "package.json"), JSON.stringify({ name: "@celsoft/platform", version: "0.0.1", type: "module" }));
+  await writeFile(join(framework, "dist", "config.js"), "export const parseConfig = (text) => JSON.parse(text);");
+  await writeFile(join(framework, "dist", "generate.js"), "export const generate = async () => ({ pages: [] });");
+  await writeFile(join(framework, "dist", "wrangler-config.js"), "export const wranglerConfig = () => ({});");
+}
+
+test("a build never runs the app's tests, by its test script or a test command saved before", async () => {
+  await appWith({ build: "echo built", test: "echo tested && exit 1" });
+  const { status, body } = await post("/build", { config: "{}", install: "true", test: "echo tested && exit 1" });
+  expect(body).toMatchObject({ framework: "0.0.1", manager: "npm" });
+  expect(status).toBe(200);
+  const { log } = (await (await fetch(`${base}/log`)).json()) as { log: string[] };
+  expect(log).toContain("built");
+  expect(log.join("\n")).not.toContain("tested");
+});
+
+test("a build script that fails stops the build, leaving nothing to deploy", async () => {
+  await appWith({ build: "exit 3" });
+  expect(await post("/build", { config: "{}", install: "true" })).toMatchObject({ status: 400, body: { error: "`npm run build` failed with code 3" } });
+  expect(await post("/bundle", {})).toMatchObject({ status: 503, body: { error: "this machine holds no build" } });
 });
 
 test("a command killed by its signal says so rather than failing with code null", async () => {

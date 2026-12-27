@@ -330,7 +330,7 @@ it("lists items to the signed-in person", async () => {
 | `upgrade` | After installing a newer version: rewrites an older `platform.jsonc`, and adds what `new` now writes and the app lacks, such as a test script and `embedded-postgres`, keeping what the app has; review and commit |
 | `--dry-run` | `new` lists the files it would write and keep, writing nothing; every other command refuses it |
 
-**Deploys:** the Platform Instance deploys every push to the default branch as prod and every pull request as a preview: it installs by the lockfile, runs the app's `build` and `test` scripts if `package.json` has them, then generates, migrates and bundles with the framework version the app installed, so a failed build or test deploys nothing. Each run's steps show on the app's page there.
+**Deploys:** the Platform Instance deploys every push to the default branch as prod and every pull request as a preview: it installs by the lockfile, runs the app's `build` script if `package.json` has one, then generates, migrates and bundles with the framework version the app installed, so a failed build deploys nothing. It never runs the app's tests: run them before pushing, or in the repo's own CI. Each run's steps show on the app's page there.
 
 ## Rules
 

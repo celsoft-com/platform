@@ -238,14 +238,22 @@ describe("updating and moving", () => {
     expect(apps.apps.get("pages")!.admins).toEqual(["bob@example.com"]);
     expect(policy).not.toContain("eve@example.com");
 
-    expect((await call(AGENT, "pages/settings", { admins: ["bob@example.com"], build: { test: "true" } })).body.error).toBeUndefined();
-    expect(apps.apps.get("pages")!.build).toEqual({ test: "true" });
+    expect((await call(AGENT, "pages/settings", { admins: ["bob@example.com"], build: { build: "true" } })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")!.build).toEqual({ build: "true" });
 
     const added = await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev", admins: ["eve@example.com"] });
     expect(added.status).toBe(403);
     expect(added.body.page).toBe("https://platform.acme.workers.dev/admin/apps/notes");
     expect(apps.apps.has("notes")).toBe(false);
     expect(policy).not.toContain("eve@example.com");
+  });
+
+  test("a test command, saved before or sent now, is ignored rather than refused", async () => {
+    const saved = { build: "make", test: "npm test" };
+    await apps.put(app("pages", { build: saved }));
+    expect((await call(PLATFORM, "pages")).body.build).toEqual({ build: "make" });
+    expect((await call(PLATFORM, "pages/settings", { build: { build: "make all", test: "npm test" } })).body.error).toBeUndefined();
+    expect(apps.apps.get("pages")!.build).toEqual({ build: "make all" });
   });
 
   test("a platform admin moves an app to a new address; its next deploy retires the old one; an app admin cannot", async () => {
@@ -286,7 +294,7 @@ describe("updating and moving", () => {
     domains.push({ hostname: "sean.acme.dev", service: "pages-sean" });
     await apps.put(app("pages"));
     const link = "https://platform.acme.workers.dev/admin/apps/pages?address=sean.acme.dev";
-    for (const body of [{ address: "sean.acme.dev", build: { test: "true" } }, { address: "sean.acme.dev", takeOver: "pages-sean" }]) {
+    for (const body of [{ address: "sean.acme.dev", build: { build: "true" } }, { address: "sean.acme.dev", takeOver: "pages-sean" }]) {
       const asked = await call({ ...SUPER, agent: "claude" }, "pages/settings", body);
       expect(asked.status).toBe(400);
       expect(asked.body).toMatchObject({ takeOver: "pages-sean", confirm: link, error: expect.stringContaining(`Nothing changed: the super admin, signed in, saves the address at ${link} and confirms taking it over there.`) });

@@ -13,7 +13,7 @@
   interface Page {
     app: AppRow;
     admins: string[];
-    build: { install?: string; build?: string; test?: string };
+    build: { install?: string; build?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
     // The domain its prod sends from, whether that is its own address by choice, the domain Resend holds it
@@ -32,7 +32,6 @@
   let removed = $state<RunView>();
   let install = $state('');
   let build = $state('');
-  let test = $state('');
   let address = $state('');
   let admins = $state('');
   // Where it sends from: "default", "own", or a domain Resend holds; sent only when changed.
@@ -60,7 +59,6 @@
     if (first) {
       install = answer.build.install ?? '';
       build = answer.build.build ?? '';
-      test = answer.build.test ?? '';
       address = answer.app.address;
       admins = answer.admins.join(', ');
       sentFrom = sendFrom = answer.email.held ?? (answer.email.own || answer.email.sender ? 'own' : 'default');
@@ -96,7 +94,7 @@
   }
 
   async function saveSettings(confirmed?: string): Promise<string | void> {
-    const commands = { install: install.trim() || undefined, build: build.trim() || undefined, test: test.trim() || undefined };
+    const commands = { install: install.trim() || undefined, build: build.trim() || undefined };
     const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ...(sendFrom !== sentFrom ? { sendFrom } : {}) } : {}) });
     if (answer.takeOver && !confirmed) return void (takeOver = { worker: answer.takeOver, why: answer.error ?? '' });
     report = answer;
@@ -254,7 +252,6 @@
       {#if page.canManage}<Field label="App admins" bind:value={admins} autocomplete="off" hint="They sign in with an emailed code and manage only this app." />{/if}
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="Found from the lockfile" />
       <Field label="Build" bind:value={build} mono autocomplete="off" placeholder="The build script, if any" />
-      <Field label="Test" bind:value={test} mono autocomplete="off" placeholder="The test script, if any" />
       <div><Button variant="primary" onclick={() => saveSettings()}>Save</Button></div>
     </div>
   </section>{/if}

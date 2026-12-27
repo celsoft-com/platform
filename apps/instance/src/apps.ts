@@ -44,7 +44,7 @@ export interface App {
   zone: { id: string; name: string };
   admins: string[];
   // Each command left out is found from the repo; an empty one is skipped.
-  build: { install?: string; build?: string; test?: string };
+  build: { install?: string; build?: string };
   // What the instance made for the app, found again by these on every deploy and on removal.
   resources: { neonProject?: string; region?: string };
   deployed?: { ref: string; commit: string; at: string };

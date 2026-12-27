@@ -36,7 +36,7 @@ const SUPER: Role[] = ["super"];
 
 const name = z.string().describe("The app's name");
 const source = z.string().describe("A Source's name, such as pages-deployed, from the sources tool");
-const build = z.object({ install: z.string().optional(), build: z.string().optional(), test: z.string().optional() }).describe("Build commands replacing the repo's own scripts; leave one out to use the repo's");
+const build = z.object({ install: z.string().optional(), build: z.string().optional() }).describe("Build commands replacing the repo's own scripts; leave one out to use the repo's");
 const seg = (value: unknown) => encodeURIComponent(String(value));
 const without = (args: Args, ...keys: string[]) => Object.fromEntries(Object.entries(args).filter(([k, v]) => !keys.includes(k) && v !== undefined));
 const appPage = (app: unknown, query = "") => `${ADMIN_PATH}/apps/${seg(app)}${query}`;

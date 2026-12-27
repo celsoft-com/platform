@@ -36,7 +36,6 @@
   let sendFrom = $state('default');
   let install = $state('');
   let build = $state('');
-  let test = $state('');
   let report = $state<StepResult>({ done: [] });
 
   async function read() {
@@ -52,7 +51,7 @@
   }
 
   async function add() {
-    const commands = Object.fromEntries(Object.entries({ install, build, test }).filter(([, v]) => v.trim()));
+    const commands = Object.fromEntries(Object.entries({ install, build }).filter(([, v]) => v.trim()));
     const answer = await post<StepResult & { name?: string }>('/admin/api/apps/add', { source, dir, name, address, admins, sendFrom, build: commands });
     report = answer;
     if (answer.error) return answer.error;
@@ -125,12 +124,11 @@
   <section class="sd-panel">
     <div class="sd-panel-head">
       <h2 class="sd-panel-title">Build</h2>
-      <p class="sd-panel-sub">Left empty, each is found from the repo: install by its lockfile, then its build and test scripts.</p>
+      <p class="sd-panel-sub">Left empty, each is found from the repo: install by its lockfile, then its build script. Its tests never run here.</p>
     </div>
     <div class="sd-stack">
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="npm ci" />
       <Field label="Build" bind:value={build} mono autocomplete="off" placeholder="npm run build" />
-      <Field label="Test" bind:value={test} mono autocomplete="off" placeholder="npm run test" />
       <Report done={report.done} error={report.error} />
       <div class="row">
         <Button variant="primary" icon="rocket" onclick={() => add()}>Add and deploy</Button>

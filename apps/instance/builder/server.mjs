@@ -124,7 +124,6 @@ async function build(input) {
   const scripts = JSON.parse(await readFile(join(appDir, "package.json"), "utf8").catch(() => "{}")).scripts ?? {};
   const install = input.install ?? pm.install;
   const buildCommand = input.build ?? (scripts.build ? `${pm.name} run build` : "");
-  const testCommand = input.test ?? (scripts.test ? `${pm.name} run test` : "");
   note(`package manager: ${pm.name}`);
   if (install) await sh(install, REPO);
 
@@ -135,7 +134,6 @@ async function build(input) {
   const { generate } = await fw.load("generate.js");
   const declared = await generate(appDir);
   if (buildCommand) await sh(buildCommand, appDir);
-  if (testCommand) await sh(testCommand, appDir);
 
   let upToDate = true;
   let migrator;

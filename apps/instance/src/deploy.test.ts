@@ -118,6 +118,14 @@ describe("deploying to prod", () => {
     for (const secret of ["wide", "neon", "resend", "re_send_only"]) expect(everything).not.toContain(`"${secret}"`);
   });
 
+  test("a test command saved with the app, as before deploys stopped running tests, is left out of its build", async () => {
+    const saved = { install: "npm ci", build: "npm run build", test: "exit 1" };
+    await deploy(env(), { ...APP, build: saved }, run(), async () => {});
+    expect(world.upload).toBeDefined();
+    const { config: _, ...sent } = builder.received["/build"] as Record<string, unknown>;
+    expect(sent).toEqual({ dir: APP.dir, install: "npm ci", build: "npm run build" });
+  });
+
   test("a second deploy keeps the secrets and the Durable Object migration it already has", async () => {
     const { patch } = await deploy(env(), APP, run(), async () => {});
     const app = { ...APP, ...patch };

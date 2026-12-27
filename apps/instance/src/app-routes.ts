@@ -225,7 +225,7 @@ function agentAdmins(who: Viewer, ctx: AppContext, name: string, asked: unknown,
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
-  for (const key of ["install", "build", "test"] as const) if (typeof input[key] === "string") out[key] = (input[key] as string).trim();
+  for (const key of ["install", "build"] as const) if (typeof input[key] === "string") out[key] = (input[key] as string).trim();
   return out;
 }
 
@@ -283,7 +283,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       app: summary(app, [source]),
       email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
-      build: app.build,
+      build: build(app.build),
       runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse(),
       // Write-only: only whether each is set.
       secrets: secretNames.map((s) => ({ name: s, set: Boolean(declared[s]) })),

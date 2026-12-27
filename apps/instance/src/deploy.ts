@@ -324,7 +324,7 @@ async function startMachine({ env, run, say, carry, source }: Step): Promise<voi
 
 async function build({ env, app, run, say, carry }: Step): Promise<void> {
   await say.doing("Building the app");
-  const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, ...app.build }));
+  const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, install: app.build.install, build: app.build.build }));
   // An older build machine leaves it out, which must never read as an app that takes none.
   if (typeof built.uploads !== "boolean") throw new OldMachine();
   await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);

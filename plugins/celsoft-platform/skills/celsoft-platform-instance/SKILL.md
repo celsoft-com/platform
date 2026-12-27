@@ -215,7 +215,8 @@ Adopt that repo as a Source and add the app as below.
       3. A domain from `email.domains`: one Resend already holds and has verified, in the account's
          domains, typically the address a live site is moving from. It needs no room in the plan, and
          the instance never deletes it.
-   5. **build:** `{"install":"…","build":"…","test":"…"}`; leave it out to use the repo's own scripts.
+   5. **build:** `{"install":"…","build":"…"}`; leave it out to use the repo's lockfile and `build` script.
+      A deploy never runs the app's tests.
 3. **Add:** `api POST apps/add '{"source":"pages-deployed","dir":"","name":"notes","address":"notes.example.com","sendFrom":"default"}'`
    checks everything, then queues the first deploy.
 4. **Secrets** the app names (`Secret <NAME>` in `needs`): the person pastes each on the app's page,
