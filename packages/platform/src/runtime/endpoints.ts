@@ -2,11 +2,12 @@ import { ORPCError, os, type Router } from "@orpc/server";
 import { OpenAPIGenerator } from "@orpc/openapi";
 import { OpenAPIHandler } from "@orpc/openapi/fetch";
 import { experimental_ZodSmartCoercionPlugin, ZodToJsonSchemaConverter } from "@orpc/zod/zod4";
-import type { z } from "zod";
-import { rank, type Access, type Level } from "./access.js";
+import { z } from "zod";
+import { LEVELS, rank, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
-import { bodyLimit, uploadFields } from "./upload.js";
+import { apiInput, bodyLimit, largestFile, openFiles, takesFiles } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
+import { CREATE_UPLOAD, CreatedUpload, MAX_HELD_FILES, NewUpload, UPLOADS_PATH, type HeldUploads } from "./held-uploads.js";
 import type { AnyApp } from "./types.js";
 
 export type { AnyApp };
@@ -86,11 +87,52 @@ export function withInvalidates<T extends Record<string, { method?: Method; inva
   return Object.fromEntries(Object.entries(endpoints).map(([name, e]) => [name, e.invalidates !== undefined || e.method === "GET" ? e : { ...e, invalidates }])) as T;
 }
 
-// Runs one endpoint's function for either door, after its access check, then empties the cached
-// pages it declares; a failed handler empties nothing.
-export async function runEndpoint<App>(e: Endpoint<z.ZodType, z.ZodType, App>, input: unknown, app: App): Promise<unknown> {
-  await requireAccess(e.access, input, app as unknown as AccessCaller);
-  const output = await e.handler(input as z.output<z.ZodType>, app);
+// The uploads each caller holds, by the `app` they were given; kept here rather than on `app`, so
+// app code reaches a held file only as the `File` its endpoint is handed.
+const heldBy = new WeakMap<object, HeldUploads>();
+export const holdUploads = (app: object, held: HeldUploads) => void heldBy.set(app, held);
+export const heldUploads = (app: object) => heldBy.get(app);
+
+// The endpoint an app that takes files gets with them, which creates uploads for its callers, or
+// undefined for an app that takes none. It needs someone signed in, and an API token capped high
+// enough for one of the app's own upload endpoints: one too weak to upload cannot start one either.
+export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any, any>>): Endpoint<any, any, any> | undefined {
+  const taking = Object.values(endpoints).filter((e) => takesFiles(e.input));
+  if (taking.length === 0) return undefined;
+  if (endpoints[CREATE_UPLOAD]) throw new Error(`the platform provides ${CREATE_UPLOAD} to an app that takes files; give the app's own endpoint another name`);
+  const level = LEVELS[Math.min(...taking.map((e) => (typeof e.access === "object" ? rank(e.access.level) : 1))) - 1]!;
+  const maxBytes = Math.max(...taking.map((e) => largestFile(e.input)));
+  return endpoint(
+    {
+      serve: taking.some((e) => e.serve?.includes("mcp")) ? ["api", "mcp"] : ["api"],
+      method: "POST",
+      path: UPLOADS_PATH,
+      description: `Get a one-use URL for each file to send it straight from disk, for a file too large to put in a tool call as base64. Up to ${maxBytes} bytes a file and ${MAX_HELD_FILES} files. Then, within 15 minutes, send each with \`curl -T <file> "<url>"\`, which needs no header and answers with its bytes and sha256. Nothing is published by that: within an hour, call the tool that takes the file and pass { "upload": "<id>" } in its place.`,
+      input: z.object({ files: z.array(NewUpload).min(1).max(MAX_HELD_FILES) }),
+      output: z.object({ uploads: z.array(CreatedUpload) }),
+      access: { level },
+    },
+    async ({ files }, app: object) => {
+      const held = heldUploads(app);
+      if (!held) throw new EndpointError(404, "not found");
+      return { uploads: await held.create(files, maxBytes) };
+    },
+  );
+}
+
+// Runs one endpoint's function for either door on what was sent, after opening its files and
+// checking its access, then empties the cached pages it declares; a failed handler empties nothing.
+export async function runEndpoint<App>(e: Endpoint<z.ZodType, z.ZodType, App>, sent: unknown, app: App): Promise<unknown> {
+  const { input, done, release } = await openFiles(e.input, sent, heldUploads(app as object));
+  let output: z.input<z.ZodType>;
+  try {
+    await requireAccess(e.access, input, app as unknown as AccessCaller);
+    output = await e.handler(input as z.output<z.ZodType>, app);
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  await done();
   if (e.invalidates !== undefined) await invalidate(e.invalidates, input, output, (app as { cache: Cache }).cache);
   return output;
 }
@@ -215,7 +257,7 @@ function apiRouter<App>(endpoints: Record<string, Endpoint<z.ZodType, z.ZodType,
           ...(e.description && { description: e.description }),
           spec: (operation) => ({ ...operation, "x-platform-access": accessSpec(e.access) }),
         })
-        .input(e.input)
+        .input(apiInput(e.input))
         .output(e.output)
         .handler(async ({ input, context }) => {
           try {
@@ -255,8 +297,8 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
   if (names.length === 0) return undefined;
   // Endpoints taking files refuse a body over their files' limits before reading it.
   const limits = names.flatMap((name) => {
-    const fields = uploadFields(endpoints[name]!.input);
-    return Object.keys(fields).length === 0 ? [] : [{ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: bodyLimit(fields) }];
+    const bytes = bodyLimit(endpoints[name]!.input);
+    return bytes === undefined ? [] : [{ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes }];
   });
 
   const router = apiRouter(endpoints, routes);

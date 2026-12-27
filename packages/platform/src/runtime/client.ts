@@ -15,7 +15,9 @@ type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Jsonified<T> = T extends Date ? string : T extends readonly (infer U)[] ? Jsonified<U>[] : T extends object ? { [K in keyof T]: Jsonified<T[K]> } : T;
 
 type EndpointsOf<App> = App extends { endpoints: infer E } ? E : never;
-type InputOf<E> = E extends { input: infer I extends z.ZodType } ? z.input<I> : never;
+// Where an endpoint takes a file, a call passes the File or the id of one sent ahead (create_upload).
+type Sent<T> = T extends File ? T | { upload: string } : T extends readonly (infer U extends File)[] ? (U | { upload: string })[] : T;
+type InputOf<E> = E extends { input: infer I extends z.ZodType } ? { [K in keyof z.input<I>]: Sent<z.input<I>[K]> } : never;
 type OutputOf<E> = E extends { output: infer O extends z.ZodType } ? Jsonified<z.output<O>> : never;
 
 export type Call<App> = <Name extends keyof EndpointsOf<App> & string>(name: Name, input: InputOf<EndpointsOf<App>[Name]>) => Promise<OutputOf<EndpointsOf<App>[Name]>>;

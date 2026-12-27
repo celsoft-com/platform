@@ -1,12 +1,20 @@
 import { EndpointError } from "./endpoint-error.js";
+import { HeldFile } from "./held-uploads.js";
 import { query, type QueryOptions, type QueryResult } from "./jsonpath.js";
 
 // The subset of Cloudflare's R2Bucket binding the helper uses, so the runtime needs no Workers types.
 export interface FilesBucket {
-  put(key: string, value: ReadableStream | ArrayBuffer | string | Blob, options?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }): Promise<unknown>;
-  get(key: string): Promise<StoredObject | null>;
-  delete(key: string): Promise<void>;
+  put(key: string, value: ReadableStream | ArrayBuffer | string | Blob, options?: BucketPutOptions): Promise<unknown>;
+  get(key: string, options?: { range: { offset: number; length: number } }): Promise<StoredObject | null>;
+  delete(keys: string | string[]): Promise<void>;
   list(options: { prefix: string; delimiter: string; cursor?: string; limit?: number }): Promise<{ objects: { key: string; size: number; uploaded: Date }[]; delimitedPrefixes: string[]; truncated: boolean; cursor?: string }>;
+}
+
+interface BucketPutOptions {
+  httpMetadata?: { contentType?: string };
+  customMetadata?: Record<string, string>;
+  // Hex; the bucket refuses bytes with another SHA-256.
+  sha256?: string;
 }
 
 export interface StoredObject {
@@ -74,7 +82,7 @@ export function createFiles(env: FilesBindings): Files {
   const files: Files = {
     async put(path, body, options) {
       const { contentType, metadata } = typeof options === "string" ? { contentType: options, metadata: undefined } : (options ?? {});
-      await bucket().put(key(path), body, { ...(contentType && { httpMetadata: { contentType } }), ...(metadata && { customMetadata: metadata }) });
+      await bucket().put(key(path), body instanceof HeldFile ? body.stream() : body, { ...(contentType && { httpMetadata: { contentType } }), ...(metadata && { customMetadata: metadata }) });
     },
     async get(path) {
       const object = await bucket().get(key(path));
@@ -127,27 +135,31 @@ function clean(path: string): string {
   return parts.join("/");
 }
 
+const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
 // A bucket kept in memory, behaving as R2 does for what the helper uses: tests and local runs.
 export function memoryBucket(): FilesBucket {
   const store = new Map<string, { bytes: Uint8Array<ArrayBuffer>; uploaded: Date; contentType?: string; metadata?: Record<string, string> }>();
   return {
     async put(key, value, options) {
       const bytes = new Uint8Array(await new Response(value).arrayBuffer());
+      if (options?.sha256 && options.sha256 !== hex(await crypto.subtle.digest("SHA-256", bytes))) throw new Error("put: The SHA-256 checksum you specified did not match what we received. (10037)");
       store.set(key, { bytes, uploaded: new Date(), contentType: options?.httpMetadata?.contentType, metadata: options?.customMetadata && { ...options.customMetadata } });
     },
-    async get(key) {
+    async get(key, options) {
       const item = store.get(key);
       if (!item) return null;
+      const { offset, length } = options?.range ?? { offset: 0, length: item.bytes.length };
       return {
-        body: new Response(item.bytes).body!,
+        body: new Response(item.bytes.slice(offset, offset + length)).body!,
         size: item.bytes.length,
         httpMetadata: item.contentType ? { contentType: item.contentType } : {},
         ...(item.metadata && { customMetadata: { ...item.metadata } }),
         text: async () => new TextDecoder().decode(item.bytes),
       };
     },
-    async delete(key) {
-      store.delete(key);
+    async delete(keys) {
+      for (const key of [keys].flat()) store.delete(key);
     },
     async list({ prefix, delimiter, cursor, limit = LIST_LIMIT }) {
       // Entries in key order, a folder standing once where its first key falls, as R2 lists them.

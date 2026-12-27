@@ -1,6 +1,7 @@
 import { organizationPoint } from "@celsoft/platform";
 import { EndpointError } from "@celsoft/platform/client";
 import { testApp } from "@celsoft/platform/testing";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import app from "./worker";
@@ -29,6 +30,29 @@ describe("demo", () => {
     expect(await (await t.as(writer).fetch(`/api/public/notes/${note.id}/attachment`)).text()).toBe("attached");
     const tooBig = await t.as(writer).call("addNote", { body: "big", file: new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.bin") }).catch((e: unknown) => e);
     expect((tooBig as EndpointError).status).toBe(400);
+  });
+
+  it("takes an attachment an AI client's shell sent to a create_upload URL, for the note only its user can add", async () => {
+    const writer = t.as(await t.signUp("shell@example.com"));
+    const tool = async (who: typeof writer, name: string, args: object) => {
+      const { result } = await who.mcp("tools/call", { name, arguments: args });
+      return { failed: Boolean(result!.isError), text: (result!.content as { text: string }[])[0]!.text };
+    };
+    const film = new Uint8Array(6 * 1024 * 1024).fill(7);
+    const sha256 = createHash("sha256").update(film).digest("hex");
+    const [upload] = JSON.parse((await tool(writer, "create_upload", { files: [{ name: "film.mp4", type: "video/mp4", bytes: film.length, sha256 }] })).text).uploads;
+    const { pathname, search } = new URL(upload.url);
+    const put = await t.fetch(pathname + search, { method: "PUT", headers: { "content-length": String(film.length) }, body: film });
+    expect(await put.json()).toEqual({ bytes: film.length, sha256 });
+
+    const other = t.as(await t.signUp("other-shell@example.com"));
+    expect((await tool(other, "addNote", { body: "not mine", file: { upload: upload.upload } })).failed).toBe(true);
+    const note = JSON.parse((await tool(writer, "addNote", { body: "my film", file: { upload: upload.upload } })).text);
+    const served = await writer.fetch(`/api/public/notes/${note.id}/attachment`);
+    expect(served.headers.get("content-type")).toBe("video/mp4");
+    expect(createHash("sha256").update(new Uint8Array(await served.arrayBuffer())).digest("hex")).toBe(sha256);
+    const again = await writer.call("addNote", { body: "again", file: { upload: upload.upload } }).catch((e: unknown) => e);
+    expect((again as EndpointError).status).toBe(404);
   });
 
   it("counts on /stats the notes everyone can read, the same for every visitor", async () => {

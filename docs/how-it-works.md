@@ -123,7 +123,9 @@ flowchart LR
 5. **Failing:** `throw new EndpointError(404, "not found")` sends that status with `{ error }`, and the generated client throws `EndpointError` with the same status and message.
 6. **Browser:** a bundled frontend imports `call` from `.platform/client.ts` and calls `call("listItems", {})`, typed from the endpoints.
 7. **Handler:** optional; it takes every `/api/` request no endpoint answers, for downloads, streaming and webhooks; any other path nothing answers gets the one 404 page.
-8. **Uploads:** an input field `upload({ maxBytes, types })` takes a file, sent as multipart by `call` and as `{ name, type, base64 }` (up to 5 MB) over MCP; the handler gets a checked `File`.
+8. **Uploads:** an input field `upload({ maxBytes, types })` takes a file, sent as multipart by `call` and as `{ name, type, base64 }` (up to 5 MB) over MCP; the handler gets a checked `File`. `z.array(upload())` takes several.
+   - **Larger files:** the platform adds `create_upload`, which gives an AI client or a script a one-use URL to send each file to with `curl -T`; the endpoint is then called with `{ upload: "<id>" }` in the file's place, and its handler sees no difference.
+   - **Private until used:** only the user who created an upload can use it, nothing ever reads it back, and it is deleted once used or after an hour.
 9. **Private by default:** every `/api/*` path needs a signed-in user, except `/api/auth/`, `/api/public/` and `/api/live/`.
 10. **`app`:** `db`, `auth`, `session()`, `requireUser()`, `files`, `email`, `live`, `cache`, `routes`, `cap`, `env` and `waitUntil`, each created on first use.
 11. **Link checks:** `app.routes.serves("/about")` says what answers a GET of a path: `"platform"`, `"page"`, `"endpoint"`, `"file"`, `"fallback"` (index.html, with `spa`) or `null` for a 404; it sends no request.

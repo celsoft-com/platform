@@ -8,10 +8,11 @@ import { AUTH_PATH, createAuth, type Auth } from "./auth.js";
 import { createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
-import { apiHandler, getMatcher, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
+import { apiHandler, createUploadEndpoint, getMatcher, heldUploads, holdUploads, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
 import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
-import { createFiles, type Files, type FilesBindings } from "./files.js";
+import { createFiles, type Files, type FilesBindings, type FilesBucket } from "./files.js";
+import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, type HeldUploadsPlace } from "./held-uploads.js";
 import { isCrossSiteForm, needsSession, rateLimited, type RateLimiter } from "./guard.js";
 import { callerAddress, guardTokenRoutes, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
@@ -75,6 +76,11 @@ export interface PlatformBindings extends EmailBindings, FilesBindings {
   // "on" on previews and in local dev: every response says where its time went, in Server-Timing;
   // "sample" in prod: one request in SAMPLE_EVERY logs it instead.
   TRACE?: string;
+}
+
+// Kept out of PlatformBindings, since no app code gets it.
+interface UploadsBinding {
+  UPLOADS?: FilesBucket;
 }
 
 export interface ExecutionContext {
@@ -180,7 +186,10 @@ export function defineApp<
   const check = messageCheck(options.live?.message);
   const handle = handler ?? (notFound as Handler<Env, Schema>);
   const endpoints = withInvalidates(options.endpoints ?? {}, options.invalidates);
+  const createUpload = createUploadEndpoint(endpoints);
+  const provided = createUpload ? { ...endpoints, [CREATE_UPLOAD]: createUpload } : endpoints;
   const api = apiHandler(endpoints);
+  const apiWithUploads = createUpload ? apiHandler(provided) : api;
   const pages = pageServer(options.pages ?? []);
   const once: Once = { page: (pathname) => Boolean(pages?.routes(pathname)), endpoint: getMatcher(endpoints), files: new Set() };
   requireDeclaredAccess(endpoints);
@@ -197,6 +206,12 @@ export function defineApp<
     const resources = requestResources(request, env, ctx, options, once, trace);
     const app = asCaller(resources);
     try {
+      // The upload URL's secret is all it takes, so it comes before every check of who is calling,
+      // and spends only its sender's address's allowance.
+      if (createUpload && resources.uploads && url.pathname === UPLOADS_PATH && request.method === "PUT") {
+        if (env.API_LIMIT && !(await env.API_LIMIT.limit({ key: callerAddress(request) })).success) return tooMany();
+        return await receiveUpload(request, url, resources.uploads);
+      }
       if (isCrossSiteForm(request, url)) return json({ error: "cross-site form submissions are refused" }, 403);
       // One caller cannot spend everyone's capacity: a token, a person, or else an address.
       const limited = env.API_LIMIT && (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH || pages?.owns(url.pathname)) ? env.API_LIMIT : undefined;
@@ -214,17 +229,17 @@ export function defineApp<
       const live = await liveRoute(request, url, env, current, options);
       if (live) return live;
       if (env.MCP === "on" && env.BETTER_AUTH_SECRET) {
-        const answered = await mcpRoute(url, resources, app);
+        const answered = await mcpRoute(url, resources, app, resources.uploads ? provided : endpoints);
         if (answered) return answered;
       }
       if (env.BETTER_AUTH_SECRET) {
-        const platform = await platformRoute(request, url, env, current, options);
+        const platform = await platformRoute(request, url, env, current, options, createUpload !== undefined);
         if (platform) return platform;
       }
       const moved = env.DB ? (at: URL) => findRedirect(resources.db as unknown as NodePgDatabase<Record<string, unknown>>, at) : undefined;
       const page = await pages?.handle(request, url, current, Boolean(env.BETTER_AUTH_SECRET), pageCache(env, ctx, current), moved);
       if (page) return page;
-      const answered = await api?.handle(request, current);
+      const answered = await (resources.uploads ? apiWithUploads : api)?.handle(request, current);
       if (answered) return answered;
       // Hand-written routes live under /api/; any other path no file, page or platform route
       // answers gets the one 404 page, so a broken link is a 404 and app.routes agrees.
@@ -252,6 +267,8 @@ export function defineApp<
   return {
     // Read by the package to generate the browser client's routes; the app's own types come from here.
     endpoints: (options.endpoints ?? {}) as E,
+    // Read by the deploy, which gives the Worker a bucket to hold uploads in.
+    uploads: createUpload !== undefined,
     // Read by the deploy, which routes these paths to the Worker before static files.
     pages: pages?.claims ?? [],
     // Read by the deploy, which writes them after migrations; requests never do.
@@ -313,6 +330,8 @@ interface RequestResources<Env extends PlatformBindings, Schema extends Record<s
   readonly cache: Cache;
   readonly redirects: Redirects;
   readonly routes: Routes;
+  // Where uploads are held, once the app has accounts and its deploy has made it the bucket.
+  readonly uploads: HeldUploadsPlace | undefined;
   waitUntil(promise: Promise<unknown>): void;
   // Ends the pool after the answer.
   close(): void;
@@ -320,12 +339,15 @@ interface RequestResources<Env extends PlatformBindings, Schema extends Record<s
 
 function requestResources<Env extends PlatformBindings, Schema extends Record<string, unknown>>(
   request: Request,
-  env: Env,
+  bindings: Env,
   ctx: ExecutionContext,
   options: AppOptions<Env, Schema>,
   once: Once,
   trace?: Trace,
 ): RequestResources<Env, Schema> {
+  // The bucket uploads are held in never reaches app code, which gets `env` as app.env.
+  const { UPLOADS: held, ...rest } = bindings as Env & UploadsBinding;
+  const env = rest as unknown as Env;
   const openPool = options.pool ?? defaultPool;
   const origin = env.APP_URL ?? new URL(request.url).origin;
   let pool: Pool | undefined;
@@ -385,6 +407,7 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
     get routes() {
       return (routes ??= createRoutes({ features: features(env), frontend: env.FRONTEND, files: once.files, page: once.page, endpoint: once.endpoint }));
     },
+    uploads: held && env.DB && env.BETTER_AUTH_SECRET ? { db: () => resources.db as unknown as Db, bucket: held, origin, secure: new URL(request.url).protocol === "https:" || env.DEPLOY_TARGET === "dev" || env.DEPLOY_TARGET === "test" } : undefined,
     waitUntil: (promise) => ctx.waitUntil(promise),
     close: () => void (pool && ctx.waitUntil(pool.end())),
   };
@@ -475,6 +498,7 @@ function asCaller<Env extends PlatformBindings, Schema extends Record<string, un
     },
     waitUntil: (promise) => resources.waitUntil(promise),
   };
+  if (resources.uploads) holdUploads(app, createHeldUploads(resources.uploads, async () => (await app.session())?.user.id ?? null));
   return app;
 }
 
@@ -546,6 +570,7 @@ async function mcpRoute<Env extends PlatformBindings, Schema extends Record<stri
   url: URL,
   resources: RequestResources<Env, Schema>,
   app: AppContext<Env, Schema>,
+  endpoints: Record<string, Endpoint<any, any, AppContext<Env, Schema>>>,
 ): Promise<Response | undefined> {
   const { request, origin, options } = resources;
   if (url.pathname.startsWith(WELL_KNOWN)) return resources.auth.handler(request);
@@ -555,7 +580,7 @@ async function mcpRoute<Env extends PlatformBindings, Schema extends Record<stri
   const asUser = asCaller(resources, () => sessionAs(app, userId, "mcp"));
   if (!(await asUser.session())) return mcpChallenge(origin);
   const { serveMcp } = await import("./mcp-server.js");
-  return await serveMcp(request, asUser, resources.appName, withInvalidates(options.endpoints ?? {}, options.invalidates), options.mcp?.instructions);
+  return await serveMcp(request, asUser, resources.appName, endpoints, options.mcp?.instructions);
 }
 
 // Live rooms answer for themselves: the browser client, and joining a room once the app agrees.
@@ -584,6 +609,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   env: Env,
   app: AppContext<Env, Schema>,
   options: AppOptions<Env, Schema>,
+  createsUploads: boolean,
 ): Promise<Response | undefined> {
   const path = url.pathname;
   if (path === "/consent" && env.MCP !== "on") return undefined;
@@ -614,6 +640,11 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     if (!session) return json({ error: "sign in, or send an API token" }, 401);
     const { id, email, name } = session.user;
     return json({ user: { id, email, name, role: (session.user as { role?: string }).role ?? null }, cap: app.cap ?? null });
+  }
+  // Creating uploads is an endpoint of the API's own, for anyone signed in.
+  if (path === UPLOADS_PATH && request.method === "POST" && createsUploads && heldUploads(app)) {
+    await app.requireUser();
+    return undefined;
   }
   if (path.startsWith(PLATFORM_API)) {
     if (env.AUTH_ORGANIZATIONS !== "on") return json({ error: "not found" }, 404);

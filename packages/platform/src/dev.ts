@@ -23,13 +23,15 @@ export interface DevInput {
   // The paths the app's pages claim and its static control points, read from its Worker.
   pages: string[];
   staticPoints: Record<string, StaticPoint>;
+  // Whether an endpoint takes files, so uploads need somewhere to be held.
+  uploads: boolean;
   // Where the person opens the app: the frontend's dev server when the app has one.
   appUrl?: string;
 }
 
 // Runs the app locally: its Worker under wrangler dev, on a Postgres of its own on this machine
 // kept between runs, brought up to date with the schema on every start. Nothing leaves the machine.
-export async function dev({ appDir, config, terminal, pages, staticPoints, appUrl = DEV_URL }: DevInput): Promise<void> {
+export async function dev({ appDir, config, terminal, pages, staticPoints, uploads, appUrl = DEV_URL }: DevInput): Promise<void> {
   const secrets = await devSecrets(appDir, config, terminal);
   const uri = config.database ? await prepareDatabase(appDir, config, terminal, staticPoints) : undefined;
   const vars: Record<string, string> = {
@@ -47,8 +49,9 @@ export async function dev({ appDir, config, terminal, pages, staticPoints, appUr
     accountId: "",
     hyperdriveId: config.database ? "local" : undefined,
     vars,
-    // wrangler dev keeps this bucket on disk locally; nothing is created in Cloudflare.
+    // wrangler dev keeps these buckets on disk locally; nothing is created in Cloudflare.
     bucket: config.files ? `${config.name}-dev` : undefined,
+    uploadsBucket: uploads ? `${config.name}-dev-uploads` : undefined,
     pages,
   }) as Record<string, unknown>;
   terminal.log(`  serving at ${appUrl}; email is captured to this terminal`);

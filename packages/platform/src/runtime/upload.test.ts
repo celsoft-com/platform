@@ -4,9 +4,10 @@ import { createCall } from "./client.js";
 import { EndpointError } from "./endpoint-error.js";
 import { defineApp, endpoint } from "./index.js";
 import { serveMcp } from "./mcp-server.js";
-import { filesFromMcp, mcpInput, upload } from "./upload.js";
+import { mcpInput, openFiles, upload } from "./upload.js";
 
 const ctx = { waitUntil: () => {} };
+const filesFromMcp = async (schema: z.ZodType, args: Record<string, unknown>) => (await openFiles(schema, args)).input as Record<string, unknown>;
 const input = z.object({ path: z.string(), count: z.number(), file: upload({ maxBytes: 10, types: ["image/*"] }), extra: upload().optional() });
 
 const app = defineApp(undefined, {

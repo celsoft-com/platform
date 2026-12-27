@@ -190,9 +190,12 @@ export default defineApp(
         const user = await app.requireUser();
         return app.db.select(columns).from(notes).where(and(eq(notes.userId, user.id), isNull(notes.organizationId))).orderBy(desc(notes.createdAt)).limit(100);
       }),
-      // A personal note with an optional attachment of up to 10 MB, sent as multipart by `call`.
+      // A personal note with an optional attachment of up to 10 MB, sent as multipart by `call`; an AI
+      // client sends a small one as base64, or a larger one through create_upload.
       addNote: endpoint(
         {
+          serve: ["api", "mcp"],
+          description: "Add a personal note for the signed-in user, with an optional attachment.",
           method: "POST",
           path: "/api/notes",
           input: z.object({ body: NoteText, file: upload().optional() }),

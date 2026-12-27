@@ -10,6 +10,8 @@ export interface WranglerInput {
   hyperdriveId: string | undefined;
   vars: Record<string, string>;
   bucket?: string | undefined;
+  // Where uploads on their way to an endpoint are held, for an app that takes files.
+  uploadsBucket?: string | undefined;
   // Paths the app's pages claim; each and everything below it reaches the Worker first.
   pages?: string[] | undefined;
   // Where Cloudflare should run the Worker: next to the database, as a placement hint.
@@ -51,7 +53,7 @@ export function featureVars(config: Config): Record<string, string> {
   return { APP_NAME: config.name, LIVE_ROOMS: config.live ? "on" : "off", ...(config.frontend && { FRONTEND: config.frontend.spa ? "spa" : "files" }), ...(auth && { AUTH_ORGANIZATIONS: auth.organizations ? "on" : "off", AUTH_API_TOKENS: auth.apiTokens ? "on" : "off", AUTH_SIGNUP: auth.signup, MCP: config.mcp ? "on" : "off", ACCESS: config.access ? "on" : "off" }) };
 }
 
-export function wranglerConfig({ config, worker, hostname, accountId, hyperdriveId, vars, bucket, pages = [], placement }: WranglerInput): object {
+export function wranglerConfig({ config, worker, hostname, accountId, hyperdriveId, vars, bucket, uploadsBucket, pages = [], placement }: WranglerInput): object {
   const auth = config.auth;
   const enabled = featureVars(config);
   return {
@@ -80,7 +82,9 @@ export function wranglerConfig({ config, worker, hostname, accountId, hyperdrive
       },
     }),
     ...(hyperdriveId && { hyperdrive: [{ binding: "DB", id: hyperdriveId }] }),
-    ...(bucket && { r2_buckets: [{ binding: "FILES", bucket_name: bucket }] }),
+    ...((bucket || uploadsBucket) && {
+      r2_buckets: [...(bucket ? [{ binding: "FILES", bucket_name: bucket }] : []), ...(uploadsBucket ? [{ binding: "UPLOADS", bucket_name: uploadsBucket }] : [])],
+    }),
     // The room class is always deployed, so turning live off and on never needs a Durable Object migration.
     durable_objects: { bindings: [{ name: "LIVE", class_name: "LiveRoom" }] },
     migrations: [{ tag: "live-rooms-v1", new_sqlite_classes: ["LiveRoom"] }],

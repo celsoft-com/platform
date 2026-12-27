@@ -18,8 +18,9 @@ async function app(scripts: Record<string, string>): Promise<string> {
 describe("generate", () => {
   it("runs the app's own generate script first, so the Worker can import what it writes", async () => {
     const dir = await app({ generate: "node make.mjs" });
-    const { pages } = await generate(dir);
+    const { pages, uploads } = await generate(dir);
     expect(pages).toEqual(["/docs"]);
+    expect(uploads).toBe(false);
     expect(await readFile(join(dir, ".platform/client.ts"), "utf8")).toContain("createCall");
   }, 60_000);
 

@@ -35,6 +35,7 @@ interface TestableApp {
   pages: readonly string[];
   staticPoints: Record<string, StaticPoint>;
   staticFiles: readonly string[];
+  uploads: boolean;
   fetch(request: Request, env: never, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response>;
 }
 
@@ -92,6 +93,7 @@ export async function testApp<App extends TestableApp>(app: App, options: { dir?
     EDGE_CACHE: memoryEdgeCache(),
     ...(url && { DB: { connectionString: url } }),
     ...(config.files && { FILES: bucket }),
+    ...(app.uploads && { UPLOADS: memoryBucket() }),
     ...(config.email && { EMAIL_MODE: "capture", EMAIL_FROM: "noreply@localhost", EMAIL_OUTBOX: emails }),
     ...(config.auth && { BETTER_AUTH_SECRET: randomBytes(32).toString("hex") }),
     ...(config.live && { LIVE: recordingRooms(published) }),

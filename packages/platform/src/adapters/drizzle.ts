@@ -12,6 +12,7 @@ import { withClient } from "./database.js";
 import { applyStaticPoints as writeStaticPoints, type StaticPoint } from "../runtime/access.js";
 import { prepareAccess } from "../runtime/access-sql.js";
 import { prepareCache } from "../runtime/cache.js";
+import { UPLOAD_STATEMENTS } from "../runtime/held-uploads.js";
 import { REDIRECT_STATEMENTS } from "../runtime/redirects.js";
 import type { Answers, Question, Report } from "./drizzle-answers.js";
 
@@ -98,7 +99,7 @@ export class DrizzleMigrator {
     await withClient(databaseUrl, async (client) => {
       const db = drizzle(client);
       await prepareCache(db as never);
-      for (const statement of REDIRECT_STATEMENTS) await db.execute(statement);
+      for (const statement of [...REDIRECT_STATEMENTS, ...UPLOAD_STATEMENTS]) await db.execute(statement);
     });
   }
 

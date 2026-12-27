@@ -107,8 +107,8 @@ export const COMMANDS: { [N in Command["name"]]: Spec<N> } = {
     needs: "app",
     async run(_, { appDir, config, terminal }) {
       // The app's code imports the generated files, so they are fresh for every run.
-      const { pages, staticPoints } = await generate(appDir);
-      await devWithFrontend({ appDir, config, terminal, pages, staticPoints });
+      const { pages, staticPoints, uploads } = await generate(appDir);
+      await devWithFrontend({ appDir, config, terminal, pages, staticPoints, uploads });
     },
   },
 };
