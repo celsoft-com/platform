@@ -88,18 +88,22 @@ answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claim
    instance does; it needs Workers Scripts Edit, Account Settings Read, Access: Apps and Policies Edit, Access:
    Organizations, Identity Providers, and Groups Edit, Hyperdrive Edit, Workers R2 Storage Edit and
    Workers Containers Read on the account, and Zone Read, DNS Edit and Workers Routes Edit on all
-   zones. A token missing any is refused, naming every one missing. `/api/state` then says `reserved`.
+   zones. A token missing any is refused, naming every one missing. The page shows each step as it
+   happens, the last being the instance running with the token; only the browser that submitted it
+   sees them. `/api/state` then says `reserved`.
 5. **Claim:** the person clicks **Sign in as** their email and enters the code Cloudflare emails
    them. They are the **super admin**; `/api/state` says `claimed`.
 6. **GitHub App:** at `https://<instance>/admin` the person names the GitHub org the app repos live
    in, or leaves it empty for their own account, and creates the app on GitHub.
 7. **Install it:** GitHub's install page opens next. The person chooses **Only select repositories**,
-   picks `platform-deployed`, and installs. The instance learns its own repo from that.
+   picks `platform-deployed`, and installs. The instance learns its own repo from that, once it
+   runs with the App's credentials; the page shows both, step by step.
 8. **Neon and Resend keys**, when an app needs a database or email: the person makes a Neon
    organization API key in the [Neon console](https://console.neon.tech) and pastes it at
    `https://<instance>/admin/settings/database`; and a Resend key with **Full access** at
    [Resend API keys](https://resend.com/api-keys), pasted at `https://<instance>/admin/settings/email`.
-   Each is checked when saved and is write-only from then on.
+   Each is checked when saved and is write-only from then on. Saving one restarts the instance; the
+   key's row shows each step until the instance runs with it, and so does `api GET keys`.
 9. **Connect Claude:** section 2.
 
 ### Roles
@@ -372,7 +376,8 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
    [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages).
 3. **Lost the token before pasting it:** Cloudflare shows a token once, so create another and delete
    the unused one.
-4. **Token refused:** the form says why; fix it and submit again.
+4. **Token refused:** the form says why; fix it and submit again. One that says the instance
+   restarted before the token could be saved kept nothing of it: submit the token again.
 5. **Mistyped email, restarted while waiting, or the code expired:** submit a token with the right
    email again, or ask Cloudflare's sign-in for a new code.
 6. **Access not switched on:** if the form says so, open **Zero Trust** in the dashboard, click
@@ -422,6 +427,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `GET look` | The looks, newest first |
 | `POST check` | Check the instance itself and every app's setup now |
 | `GET check` | The checks, newest first |
+| `GET keys` | How saving each of the instance's keys last went, its steps and what stopped it, never a key |
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |
 | `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
 | `GET sources/<name>` | One Source's clone and updates, with their steps and deploys |
@@ -456,6 +462,7 @@ GitHub's errors are written by others.
 | `sources_look` | `POST look` | platform admins |
 | `check` | `POST check` | platform admins |
 | `checks` | `GET check` | platform admins |
+| `keys` | `GET keys` | super admin |
 | `source` `{name}` | `GET sources/<name>` | platform admins |
 | `source_inspect` `{repo}` | `POST sources/inspect` | super admin |
 | `source_adopt` `{repo}` | `POST sources/adopt` | super admin |

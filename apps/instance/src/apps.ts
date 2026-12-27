@@ -8,6 +8,7 @@ import type { Facts } from "./app-setup.ts";
 import type { Run } from "./deploy.ts";
 import type { EmptyingStore } from "./emptying.ts";
 import type { InstanceRun, InstanceRunKind } from "./instance-runs.ts";
+import type { Held } from "./keys.ts";
 import type { Repo } from "./github.ts";
 import type { Update } from "./updates.ts";
 
@@ -216,7 +217,8 @@ export interface AppStore extends EmptyingStore {
   // The instance's own runs of a kind, oldest first.
   instanceRuns(kind: InstanceRunKind): Promise<InstanceRun[]>;
   // Queues one, or answers with the one under way or ended within `within` ms, in one turn, so two at once are one.
-  joinInstanceRun(run: InstanceRun, host: string, within: number): Promise<InstanceRun>;
+  // `held` is a secret the run it queues saves, never put in storage.
+  joinInstanceRun(run: InstanceRun, host: string, within: number, held?: Held): Promise<InstanceRun>;
   // Keeps an Adopt between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;

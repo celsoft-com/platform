@@ -75,8 +75,9 @@ export interface UpdateView extends RunRecord {
 }
 
 // The instance's own runs: a look for newer versions of every Source, or a check of the instance and its apps.
+// Or it saves one of the instance's keys, or finds its repo once its GitHub App is installed.
 export interface InstanceRunView extends RunRecord {
-  kind: "look" | "check";
+  kind: "look" | "check" | "token" | "neon" | "resend" | "app" | "install" | "claim";
 }
 
 export type AnyRun = RunView | UpdateView | InstanceRunView;

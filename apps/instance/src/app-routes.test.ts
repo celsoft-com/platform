@@ -1,3 +1,4 @@
+import { keyRuns } from "./setup-routes.ts";
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { appDomains, appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
@@ -370,6 +371,8 @@ describe("the default sender", () => {
     await nominate(ctx(), SUPER, "blog", []);
     expect(record.sender).toEqual({ app: "blog", domain: "pages.acme.dev" });
     expect(apps.queued).toEqual([expect.objectContaining({ app: "blog", kind: "deploy", target: { kind: "prod" } })]);
+    // Settings, Email shows that deploy, until it is made good.
+    expect((await keyRuns(ctx(), record)).sender).toMatchObject({ app: "blog", nominates: true });
   });
 
   test("an app that has not deployed with email cannot be chosen", async () => {

@@ -6,6 +6,7 @@ import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone }
 import type { Agent, AgentRequest } from "./agents.ts";
 import type { Sender } from "./apps.ts";
 import type { Change } from "./record.ts";
+import type { Say } from "./runs.ts";
 
 // No record means Unclaimed.
 export interface InstanceRecord {
@@ -50,8 +51,6 @@ export interface Progress {
   githubState?: string;
   // ownerId aims the install link at the app's owner; instances made before it was kept have none.
   github?: { slug: string; owner: string; ownerId?: number };
-  neon?: boolean;
-  resend?: boolean;
 }
 
 // Never a whole record written back: each change is applied to the record as stored, in one step.
@@ -74,53 +73,58 @@ export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const policyName = (script: string) => `${script} super admin`;
 
-// Each step it finishes is added to `done`, in words for the person setting up, so a failure shows how far it got.
-export async function reserve(store: Store, self: Self, input: { token: string; email: string; appAdmins?: string[] }, done: string[] = [], fetcher: typeof fetch = fetch): Promise<InstanceRecord> {
-  const token = input.token.trim();
-  const email = input.email.trim().toLowerCase();
-  if (!token) throw new SetupError("Paste the token you created.");
-  if (!EMAIL.test(email)) throw new SetupError("Enter a valid email address.");
-  const cf = new Cloudflare(token, fetcher);
-  const { account, script } = await findSelf(cf, self.version);
-  done.push(`Token accepted: it reaches the account running this instance, the Worker ${script}.`);
-  await checkToken(cf, account, script, done, false);
+// Who the instance is to be reserved for, and the Worker it is.
+export interface Reservation {
+  email: string;
+  account: string;
+  script: string;
+  appAdmins: string[];
+  resetting: boolean;
+}
 
+// Reserves the instance for an email with the token that will become its own, which the caller saves after.
+export async function reserve(store: Store, host: string, cf: Cloudflare, { email, account, script, appAdmins, resetting }: Reservation, say: Say): Promise<void> {
+  await checkToken(cf, account, script, say, false);
+
+  await say.doing("Switching Cloudflare Access on for the account");
   const org = (await cf.organization(account)) ?? (await cf.createOrganization(account));
-  done.push(`Cloudflare Access is on for the account, team ${org.auth_domain}.`);
+  await say.done(`Cloudflare Access is on for the account, team ${org.auth_domain}.`);
+  await say.doing("Setting up sign-in with an emailed code");
   const idp = (await cf.identityProviders(account)).find((p) => p.type === "onetimepin") ?? (await cf.createOneTimePin(account));
-  done.push("Sign-in with an emailed code is on.");
+  await say.done("Sign-in with an emailed code is on.");
+  await say.doing(`Letting ${email} sign in`);
   // A reset keeps complete setup's progress and the platform admins, who keep signing in.
   const before = await store.get();
-  const admins = [...new Set([...(before?.admins ?? []), ...(input.appAdmins ?? [])])];
+  const admins = [...new Set([...(before?.admins ?? []), ...appAdmins])];
   const name = policyName(script);
   const policy = await cf.savePolicy(account, (await cf.policies(account)).find((p) => p.name === name)?.id, name, [email, ...admins]);
-  done.push(admins.length ? `Only ${email} and the platform and app admins may sign in.` : `Only ${email} may sign in.`);
-  const domain = `${self.host}${ADMIN_PATH}`;
+  await say.done(admins.length ? `Only ${email} and the platform and app admins may sign in.` : `Only ${email} may sign in.`);
+  const domain = `${host}${ADMIN_PATH}`;
+  await say.doing(`Protecting ${domain} with Cloudflare Access`);
   const app = await cf.saveApp(account, (await cf.apps(account)).find((a) => a.domain === domain)?.id, { name: script, domain, idp: idp.id, policy: policy.id });
   if (!(await cf.apps(account)).some((a) => a.domain === domain)) throw new SetupError(`Cloudflare accepted the Access application for ${domain} but does not list it; submit again.`);
-  done.push(`Cloudflare Access protects ${domain}.`);
+  await say.done(`Cloudflare Access protects ${domain}.`);
 
+  await say.doing(`Reserving the instance for ${email}`);
+  // Someone reserved before may have signed in meanwhile, and only a reset replaces them.
+  if (!resetting && (await store.get())?.state === "claimed") throw new SetupError("This instance was claimed meanwhile; sign in, or reset it at /reset.");
   // Saved before the token: saving the token deploys a new version of this Worker, which restarts its storage.
   await store.change({ kind: "set", fields: { state: "reserved", email, account, script, authDomain: org.auth_domain, aud: app.aud } });
   const record = await store.get();
   if (record?.email !== email) throw new SetupError("The reservation could not be saved in this instance's storage; submit again.");
-  done.push(`Reserved for ${email}.`);
-
-  await cf.setSecret(account, script, TOKEN_SECRET, token);
-  if (!(await cf.secrets(account, script)).some((s) => s.name === TOKEN_SECRET)) throw new SetupError("Cloudflare accepted the token as this instance's secret but does not list it; submit again.");
-  done.push("Token saved as this instance's secret.");
-  return record;
+  await say.done(`Reserved for ${email}.`);
 }
 
 // The token must hold every permission the instance uses, from claiming to deploying apps; every
 // one is checked, so one edit of the token can fix all that is missing. Claiming skips Access: an
 // account that never used it refuses every Access call until claiming switches it on.
-export async function checkToken(cf: Cloudflare, account: string, script: string, done: string[], access = true): Promise<void> {
+export async function checkToken(cf: Cloudflare, account: string, script: string, say: Say, access = true): Promise<void> {
   const missing = new Set<string>();
   const check = async (label: string, run: () => Promise<unknown>): Promise<boolean> => {
     try {
+      if (label) await say.doing(`Checking the token: ${label}`);
       await run();
-      if (label) done.push(`${label}: reachable.`);
+      if (label) await say.done(`${label}: reachable.`);
       return true;
     } catch (error) {
       if (!(error instanceof MissingPermission)) throw error;
@@ -137,14 +141,16 @@ export async function checkToken(cf: Cloudflare, account: string, script: string
   await check("R2 storage", () => cf.buckets(account));
   await check("Containers", () => cf.containerApplications(account));
   let zones: Zone[] = [];
+  await say.doing("Checking the token: the account's domains");
   if (await check("", async () => (zones = await cf.zones(account)))) {
     if (!zones.length) throw new SetupError("The token reaches none of this account's domains; edit it in Cloudflare so its zone permissions cover all zones, then paste it again.");
     let reached = true;
-    for (const zone of zones) {
+    for (const [i, zone] of zones.entries()) {
+      await say.doing(`Checking the token on ${zone.name}, domain ${i + 1} of ${zones.length}`);
       reached = (await check("", () => cf.dnsRecords(zone.id))) && reached;
       reached = (await check("", () => cf.routes(zone.id))) && reached;
     }
-    if (reached) done.push(`DNS and Worker routes: reachable on all ${zones.length} domains (${zones.map((z) => z.name).join(", ")}).`);
+    if (reached) await say.done(`DNS and Worker routes: reachable on all ${zones.length} domains (${zones.map((z) => z.name).join(", ")}).`);
   }
   if (missing.size) {
     const unchecked = missing.has(APP_PERMISSIONS.zones) ? ` Without ${APP_PERMISSIONS.zones}, ${APP_PERMISSIONS.dns} and ${APP_PERMISSIONS.routes} could not be checked; make sure it has those too.` : "";
@@ -155,10 +161,15 @@ export async function checkToken(cf: Cloudflare, account: string, script: string
 }
 
 // The token must reach the account running this very Worker: the script whose serving deployment is this version.
-async function findSelf(cf: Cloudflare, version: string): Promise<{ account: string; script: string }> {
+export async function findSelf(cf: Cloudflare, version: string): Promise<{ account: string; script: string }> {
   for (const { id: account } of await cf.accounts()) {
-    for (const { id: script } of await cf.scripts(account)) {
-      if ((await cf.servingVersions(account, script)).includes(version)) return { account, script };
+    const scripts = (await cf.scripts(account)).map((s) => s.id);
+    // Someone waits on this, and an account can hold many Workers.
+    for (let i = 0; i < scripts.length; i += 6) {
+      const few = scripts.slice(i, i + 6);
+      const serving = await Promise.all(few.map((script) => cf.servingVersions(account, script)));
+      const found = serving.findIndex((versions) => versions.includes(version));
+      if (found >= 0) return { account, script: few[found]! };
     }
   }
   throw new SetupError("This token does not reach the Cloudflare account running this instance; create it in that account.");

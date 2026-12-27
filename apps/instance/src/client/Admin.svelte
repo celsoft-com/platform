@@ -1,16 +1,19 @@
 <!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Button, Dialog, Field, Icon, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Notices from './Notices.svelte';
-  import { instanceTime } from './clock.svelte';
+  import { heard, instanceTime } from './clock.svelte';
   import Report from './Report.svelte';
+  import RunSteps from './RunSteps.svelte';
+  import { active as going, recent } from './runs';
   import Apps from './Apps.svelte';
   import AddApp from './AddApp.svelte';
   import AppPage from './AppPage.svelte';
   import Sources from './Sources.svelte';
   import { InstanceSettings } from './settings';
-  import { get, post, type Build, type Notice, type SourceRow, type StepResult } from './api';
+  import { get, LOOKS_MISSED, post, type AnyRun, type Build, type Notice, type SourceRow, type StepResult } from './api';
 
   interface State {
     build: Build;
@@ -19,6 +22,9 @@
     setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
     settings?: InstanceSettings;
     configured?: Record<string, boolean>;
+    // How saving each key last went, and making another app the default sender.
+    runs?: Record<string, AnyRun>;
+    now?: string;
     // The apps that send email, any of which can be the default sender, and the domain they send from now.
     senders?: { name: string; address: string }[];
     sending?: string;
@@ -56,7 +62,7 @@
 
   let state = $state<State>();
   let failed = $state('');
-  let report = $state<StepResult>({ done: [] });
+  let report = $state<StepResult & { doing?: { what: string; since: string } }>({ done: [] });
   let token = $state('');
   let owner = $state('');
   // Which page shows, kept in the address so it survives a reload: Apps (its list, Add app, or one
@@ -108,24 +114,60 @@
   });
   let settings = $state<InstanceSettings>();
 
-  async function load() {
+  // ended: a run did, rather than something the person saved.
+  async function load(ended = false) {
     const answer = await get<State>('/admin/api/state');
     if ('error' in answer) return (failed = answer.error);
+    heard(answer.now);
     state = answer;
     onbuild(answer.build);
-    if (answer.settings) settings = InstanceSettings.parse(answer.settings);
+    // Never under someone changing a setting.
+    if (answer.settings && !(ended && active === 'settings')) settings = InstanceSettings.parse(answer.settings);
+    missed = 0;
+    follow();
   }
+
+  // While a key is being saved, its steps appear as they happen, whoever started it, through the restart it causes.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let gone = false;
+  let missed = 0;
+  function follow() {
+    clearTimeout(timer);
+    if (!gone && Object.values(state?.runs ?? {}).some(going)) timer = setTimeout(poll, 2000);
+  }
+  async function poll() {
+    const answer = await get<{ runs: Record<string, AnyRun>; now: string }>('/admin/api/keys');
+    if (!state || gone) return;
+    if ('error' in answer) {
+      if (!answer.passing || ++missed >= LOOKS_MISSED) return void (report = { done: [], error: answer.error });
+      return follow();
+    }
+    missed = 0;
+    heard(answer.now);
+    const before = state.runs ?? {};
+    state.runs = answer.runs;
+    // What it saved shows elsewhere on the page.
+    if (Object.entries(answer.runs).some(([key, run]) => going(before[key]) && !going(run))) return load(true);
+    follow();
+  }
+  onDestroy(() => ((gone = true), clearTimeout(timer)));
 
   // GitHub sends the super admin back here after creating or installing the app.
   async function returned() {
     const params = new URLSearchParams(location.search);
     if (path === '/admin/github/created') {
+      // GitHub's code works once, so a reload shows the run it started instead of trying it again.
+      history.replaceState(null, '', (current = '/admin'));
+      report = { done: [], doing: { what: 'Taking the new GitHub App from GitHub', since: instanceTime() } };
       // A made app goes straight on to GitHub's install page.
       const answer = await post<StepResult & { install?: string }>('/admin/api/github/created', { code: params.get('code'), state: params.get('state') });
       if (answer.install && !answer.error) return void (location.href = answer.install);
       report = answer;
     }
-    if (path === '/admin/github/installed') report = await post('/admin/api/github/installed', { installation_id: params.get('installation_id') });
+    if (path === '/admin/github/installed') {
+      const answer = await post('/admin/api/github/installed', { installation_id: params.get('installation_id') });
+      report = { done: [], error: answer.error };
+    }
     if (path === '/admin/github/authorized') {
       // GitHub's answer to Adopt a Source: the instance makes the Source's repo, and its row shows the clone.
       adopted = params.get('error')
@@ -152,8 +194,9 @@
   const needsInstall = $derived(state?.setup && !needsToken && !needsGithub && state.instance && !state.instance.repo);
 
   async function saveToken() {
-    report = await post('/admin/api/token', { token });
-    if (report.error) return report.error;
+    const answer = await post('/admin/api/token', { token });
+    report = answer.error ? answer : { done: [] };
+    if (answer.error) return answer.error;
     token = '';
     await load();
   }
@@ -180,6 +223,8 @@
     neonKey: { label: 'Open Neon', url: () => 'https://console.neon.tech' },
     resendKey: { label: 'Open Resend API keys', url: () => 'https://resend.com/api-keys' },
   };
+  // The run that saves each key.
+  const RUN_OF: Record<string, string> = { token: 'token', neonKey: 'neon', resendKey: 'resend' };
   const open = (url: string | undefined) => void window.open(url, '_blank', 'noopener');
 
   // A key is write-only: typed into the dialog, sent once straight to the Worker, then cleared. It never
@@ -214,6 +259,8 @@
       {#if failed}
         <p class="body">{failed}</p>
         <Button variant="primary" onclick={() => location.reload()}>Sign in</Button>
+      {:else}
+        <Report doing={report.doing} />
       {/if}
     </section>
   </main>
@@ -253,6 +300,15 @@
       {/if}
     </section>
   </main>
+{:else if needsToken && going(state.runs?.token)}
+  <main class="page">
+    <section class="sd-panel card">
+      <p class="label step">Cloudflare token</p>
+      <h1 class="display">Saving the token</h1>
+      <p class="body intro">Cloudflare restarts the instance with its new token, which takes a moment; this page goes on by itself.</p>
+      <RunSteps run={state.runs!.token!} />
+    </section>
+  </main>
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
@@ -262,8 +318,20 @@
       <ul class="body-sm permissions">{#each state.permissions ?? [] as p}<li>{p}</li>{/each}</ul>
       <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
       <Field label="Token" bind:value={token} mono autocomplete="off" hint="If Cloudflare's page says it could not add a permission, add it there by hand." />
+      {#if state.runs?.token?.state === 'failed' && !report.error}<RunSteps run={state.runs.token} />{/if}
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => saveToken()}>Check and save</Button>
+    </section>
+  </main>
+{:else if (needsGithub || needsInstall) && (going(state.runs?.app) || going(state.runs?.install))}
+  <main class="page">
+    <section class="sd-panel card">
+      <p class="label step">Setup, step {needsGithub && !state.runs?.install ? 1 : 2} of 2</p>
+      <h1 class="display">Setting up the GitHub App</h1>
+      <p class="body intro">Cloudflare restarts the instance with the App's credentials, which takes a moment; this page goes on by itself.</p>
+      {#if state.runs?.app}<RunSteps run={state.runs.app} />{/if}
+      {#if state.runs?.install}<RunSteps run={state.runs.install} />{/if}
+      <Report error={report.error} />
     </section>
   </main>
 {:else if needsGithub}
@@ -273,6 +341,8 @@
       <h1 class="display">Create the GitHub App</h1>
       <p class="body intro">The instance gets its own private GitHub App, which manages each Source's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
       <Field label="GitHub org where your app repos live" bind:value={owner} mono autocomplete="off" placeholder="celsoft-com" />
+      {#if state.runs?.app?.state === 'failed'}<RunSteps run={state.runs.app} />{/if}
+      {#if state.runs?.install?.state === 'failed'}<RunSteps run={state.runs.install} />{/if}
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => createApp()}>Create on GitHub</Button>
     </section>
@@ -283,6 +353,7 @@
       <p class="label step">Setup, step 2 of 2</p>
       <h1 class="display">Install the GitHub App</h1>
       <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each Source's repo is added to the same installation when you adopt it.</p>
+      {#if state.runs?.install?.state === 'failed'}<RunSteps run={state.runs.install} />{/if}
       <Report done={report.done} error={report.error} />
       <Button variant="primary" block onclick={() => (location.href = state!.instance!.install)}>Install on GitHub</Button>
     </section>
@@ -362,6 +433,7 @@
             <span class="sd-setting-desc">No app sends email yet; the first one deployed with email becomes the default sender.</span>
           {/if}
         </div>
+        {@render runRow('sender', settings?.email.sender)}
       </div>
     {:else}
       {@render keyRow(page, s)}
@@ -379,10 +451,16 @@
       <div class="sd-setting-control key">
         <span class="mono">{set ? '•••••••• set' : 'Not set'}</span>
         <Button size="sm" variant="quiet" icon="link" onclick={() => open(makers[s.key]?.url())}>{makers[s.key]?.label}</Button>
-        <Button size="sm" onclick={() => replace(page, s.key, s.title)}>{set ? 'Replace' : 'Add'}</Button>
+        <Button size="sm" disabled={going(state?.runs?.[RUN_OF[s.key]!])} onclick={() => replace(page, s.key, s.title)}>{set ? 'Replace' : 'Add'}</Button>
       </div>
       {#if page.errors[s.key]}<span class="sd-field-error">{page.errors[s.key]}</span>{/if}
+      {@render runRow(RUN_OF[s.key]!)}
     </div>
+{/snippet}
+
+{#snippet runRow(key: string, name?: string)}
+  {@const run = state?.runs?.[key]}
+  {#if run && recent(run)}<div class="run"><RunSteps {run} {name} /></div>{/if}
 {/snippet}
 
 {#snippet agentsPage(_page: SettingsPage)}
@@ -409,6 +487,7 @@
         {#if s.description}<span class="sd-setting-desc">{s.description}</span>{/if}
       </div>
       <div class="sd-setting-control"><span class="mono">{settings?.github[s.key as 'app' | 'owner']}</span></div>
+      {#if s.key === 'app'}{@render runRow('app')}{/if}
     </div>
   {/each}
   {#if inst}
@@ -430,6 +509,7 @@
           <Button size="sm" icon="link" onclick={() => (location.href = inst.install)}>Install on GitHub</Button>
         {/if}
       </div>
+      {@render runRow('install')}
     </div>
     {#if check && !('error' in check)}
       <div class="sd-setting">
@@ -468,6 +548,7 @@
 {/if}
 
 <style>
+  .run { grid-column: 1 / -1; padding-top: var(--space-2); }
   .key { display: flex; align-items: center; gap: var(--space-3); }
   .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
   .card { width: 100%; max-width: 480px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }

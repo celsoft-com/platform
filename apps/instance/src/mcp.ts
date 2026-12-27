@@ -45,6 +45,8 @@ const appPage = (app: unknown, query = "") => `${ADMIN_PATH}/apps/${seg(app)}${q
 type RunAnswer = { id?: string; log?: string[] };
 const unlogged = (run: RunAnswer | undefined) => (run?.log ? { ...without(run as Args, "log"), log: `${run.log.length} lines; app_log gives them` } : run);
 type UpdateAnswer = RunAnswer & { deploys?: { app: string; run?: RunAnswer }[] };
+const unloggedKeys = (a: Args) => (a.runs ? { ...a, runs: Object.fromEntries(Object.entries(a.runs as Record<string, RunAnswer>).map(([key, run]) => [key, unlogged(run)])) } : a);
+
 const unloggedUpdate = (update: UpdateAnswer) => ({
   ...(update.log ? { ...without(update as Args, "log"), log: `${update.log.length} lines; the Sources page shows them` } : update),
   ...(update.deploys ? { deploys: update.deploys.map((d) => ({ ...d, run: unlogged(d.run) })) } : {}),
@@ -58,7 +60,7 @@ export const TOOLS: Record<string, Tool> = {
     roles: ALL,
     route: () => ["GET", "state"],
     page: () => ADMIN_PATH,
-    answer: (a) => (Array.isArray(a.notices) ? { ...a, notices: a.notices.map((n: Args) => (n.run ? { ...n, run: unloggedUpdate(n.run as UpdateAnswer) } : n)) } : a),
+    answer: (a) => unloggedKeys(Array.isArray(a.notices) ? { ...a, notices: a.notices.map((n: Args) => (n.run ? { ...n, run: unloggedUpdate(n.run as UpdateAnswer) } : n)) } : a),
   },
   apps: {
     description: "The apps you see, each with its address, Source and last run; and for platform admins emptying, the file buckets of what was removed that the instance deletes once their files have expired, each with the date it is gone by.",
@@ -164,6 +166,14 @@ export const TOOLS: Record<string, Tool> = {
     input: z.object({}),
     roles: MANAGERS,
     route: () => ["GET", "check"],
+  },
+  keys: {
+    description: "How saving each of the instance's own keys last went, by key: token, neon, resend, app (the GitHub App's credentials), install (finding the instance's repo once the App is installed), and sender (the deploy that makes an app the default sender). Each has the steps done, the one under way and since when, and what stopped it, never a key. Only the super admin starts them, signed in.",
+    input: z.object({}),
+    roles: SUPER,
+    route: () => ["GET", "keys"],
+    page: () => `${ADMIN_PATH}/settings/cloudflare`,
+    answer: unloggedKeys,
   },
   source: {
     description: "One Source's updates, and its first clone, newest first: each with the steps done, the one under way and since when, warnings, the error that stopped it, and each app's deploy it started. Follow source_update with it until state is done or failed. An app's build log is left out; app_log gives it.",

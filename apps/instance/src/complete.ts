@@ -1,11 +1,10 @@
-// Complete setup: the steps the super admin takes on the admin page so the instance can
-// deploy apps. Each step checks its own work and adds what it confirmed to `done`.
+// What setup and Settings share: the instance's secrets as this version has them, whether its token
+// works, starting its GitHub App, and whom Cloudflare Access lets in.
 
 import { appAdmins, type AppStore } from "./apps.ts";
 import { ACCESS_COOKIE, Cloudflare, SetupError } from "./cloudflare.ts";
-import { parse } from "jsonc-parser";
-import { appInstallUrl, convert, installationRepos, manifest, manifestAction, GitHubRepo, type GitHubApp } from "./github.ts";
-import { checkToken, EMAIL, policyName, TOKEN_SECRET, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
+import { manifest, manifestAction } from "./github.ts";
+import { EMAIL, policyName, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
 
 export const SECRETS = { github: "GITHUB_APP", neon: "NEON_API_KEY", resend: "RESEND_API_KEY" } as const;
 
@@ -33,7 +32,7 @@ export async function claimed(ctx: Context): Promise<InstanceRecord> {
 
 export function stored(ctx: Context): Cloudflare {
   const token = ctx.secrets.CLOUDFLARE_API_TOKEN;
-  if (!token) throw new SetupError("This instance has no Cloudflare token. If you just saved one, wait a few seconds for the new version to deploy, then reload; otherwise create one on the Wider token step.");
+  if (!token) throw new SetupError("This instance has no Cloudflare token. If one was just saved, the instance is still restarting with it; otherwise create one at /admin.");
   return new Cloudflare(token, ctx.fetcher, true);
 }
 
@@ -54,27 +53,9 @@ async function progress(ctx: Context, change: Partial<Progress>, fields: Partial
 }
 
 // Storage restarts when the Worker is redeployed, so a step reads back what it saved.
-async function saved(ctx: Context, next: InstanceRecord | undefined, keys: (keyof InstanceRecord)[]): Promise<void> {
+export async function saved(ctx: Context, next: InstanceRecord | undefined, keys: (keyof InstanceRecord)[]): Promise<void> {
   const back = await ctx.store.get();
   if (keys.some((key) => JSON.stringify(back?.[key]) !== JSON.stringify(next?.[key]))) throw new SetupError("This step could not be saved in this instance's storage; try again.");
-}
-
-async function saveSecret(cf: Cloudflare, record: InstanceRecord, name: string, value: string, done: string[], what: string): Promise<void> {
-  await cf.setSecret(record.account, record.script, name, value);
-  if (!(await cf.secrets(record.account, record.script)).some((s) => s.name === name)) throw new SetupError(`Cloudflare accepted ${what} as a secret but does not list it; try again.`);
-  done.push(`Saved ${what} as this instance's secret ${name}.`);
-}
-
-// Replaces the instance's token, from Settings or once the old one stopped working.
-export async function replaceToken(ctx: Context, input: string, done: string[]): Promise<void> {
-  const record = await claimed(ctx);
-  const token = input.trim();
-  if (!token) throw new SetupError("Paste the token you created.");
-  const cf = new Cloudflare(token, ctx.fetcher);
-  if (!(await cf.accounts()).some((a) => a.id === record.account)) throw new SetupError("This token does not reach the Cloudflare account running this instance; create it in that account.");
-  done.push("Reaches the account running this instance.");
-  await checkToken(cf, record.account, record.script, done);
-  await saveSecret(cf, record, TOKEN_SECRET, token, done, "the token");
 }
 
 // The form that sends the manifest to GitHub, and the state GitHub must hand back with its code.
@@ -85,75 +66,6 @@ export async function githubStart(ctx: Context, owner: string): Promise<{ action
   const state = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   await progress(ctx, { githubState: state });
   return { action: manifestAction(name, state), manifest: manifest(ctx.self.host, record.script) };
-}
-
-// Once the app is made, the admin goes straight on to install it on the instance's repo.
-export async function githubCreated(ctx: Context, code: string, state: string, done: string[]): Promise<{ install: string }> {
-  const record = await claimed(ctx);
-  if (!state || state !== record.setup?.githubState) throw new SetupError("This link did not come from this instance's latest GitHub step; start the GitHub App step again.");
-  const { ownerId, ...app } = await convert(code, ctx.fetcher);
-  done.push(`GitHub App ${app.slug} created under ${app.owner}.`);
-  await saveSecret(stored(ctx), record, SECRETS.github, JSON.stringify(app), done, "the GitHub App's credentials");
-  await progress(ctx, { githubState: undefined, github: { slug: app.slug, owner: app.owner, ownerId } });
-  return { install: appInstallUrl(app, ownerId) };
-}
-
-const INSTANCE_WORKER = "apps/instance/src/worker.ts";
-
-// GitHub's return from installing the app: the instance's repo is the one it was given that runs the instance.
-export async function githubInstalled(ctx: Context, installationId: string, done: string[]): Promise<void> {
-  const record = await claimed(ctx);
-  if (!record.setup?.github) throw new SetupError("Create the GitHub App first.");
-  const secret = ctx.secrets.GITHUB_APP;
-  if (!secret) throw new SetupError("The GitHub App's credentials are still deploying; wait a few seconds, then reload this page.");
-  const app = JSON.parse(secret) as GitHubApp;
-  if (record.repo && (await new GitHubRepo(record.repo.owner, record.repo.name, app, ctx.fetcher).installed())) {
-    done.push(`The app is on this instance's repo, ${record.repo.owner}/${record.repo.name}.`);
-    return;
-  }
-  const id = Number(installationId);
-  if (!Number.isInteger(id) || id <= 0) throw new SetupError("GitHub did not say where the app was installed; install it from this page again.");
-  const found = await installationRepos(app, id, ctx.fetcher);
-  if (found.selection !== "selected") throw new SetupError(`The app was given all repositories. In its installation settings, ${found.settings}, choose Only select repositories, pick this instance's repo, and save.`);
-  const instances = found.repos.filter((r) => r.wrangler && (parse(r.wrangler, [], { allowTrailingComma: true }) as { main?: string } | undefined)?.main === INSTANCE_WORKER);
-  const named = instances.length > 1 ? instances.filter((r) => (parse(r.wrangler!, [], { allowTrailingComma: true }) as { name?: string }).name === record.script) : instances;
-  const listed = found.repos.map((r) => `${r.owner}/${r.name}`).join(", ") || "none";
-  if (named.length !== 1) throw new SetupError(`None of the repos the app was given (${listed}) is the one this instance runs from. In its installation settings, ${found.settings}, add the repo Deploy to Cloudflare made, and save.`);
-  const repo = named[0]!;
-  await saved(ctx, await ctx.store.change({ kind: "set", fields: { repo: { owner: repo.owner, name: repo.name, branch: repo.defaultBranch } } }), ["repo"]);
-  done.push(`This instance's repo is ${repo.owner}/${repo.name}; updates merge into its ${repo.defaultBranch}.`);
-}
-
-async function keyCheck(ctx: Context, url: string, key: string, refused: (status: number, body: Record<string, unknown> | undefined) => string | undefined): Promise<void> {
-  // Called unbound, as Workers' fetch requires.
-  const response = await (0, ctx.fetcher)(url, { headers: { authorization: `Bearer ${key}`, accept: "application/json", "user-agent": "celsoft-platform-instance" } });
-  if (response.ok) return;
-  const body = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
-  throw new SetupError(refused(response.status, body) ?? `Refused (${response.status}${body?.message ? `: ${String(body.message)}` : ""}).`);
-}
-
-export async function neon(ctx: Context, input: string, done: string[]): Promise<void> {
-  const record = await claimed(ctx);
-  const key = input.trim();
-  if (!key) throw new SetupError("Paste the Neon API key.");
-  await keyCheck(ctx, "https://console.neon.tech/api/v2/projects?limit=1", key, (status, body) =>
-    status === 401 ? "Neon did not accept this key; check it was copied whole." : `Neon refused the key (${status}${body?.message ? `: ${String(body.message)}` : ""}).`,
-  );
-  done.push("Neon accepted the key and lists the organization's projects.");
-  await saveSecret(stored(ctx), record, SECRETS.neon, key, done, "the Neon key");
-  await progress(ctx, { neon: true });
-}
-
-export async function resend(ctx: Context, input: string, done: string[]): Promise<void> {
-  const record = await claimed(ctx);
-  const key = input.trim();
-  if (!key) throw new SetupError("Paste the Resend API key.");
-  await keyCheck(ctx, "https://api.resend.com/domains", key, (status, body) =>
-    body?.name === "restricted_api_key" ? "This key can only send email; create one with Full access." : status === 401 || status === 400 ? "Resend did not accept this key; check it was copied whole." : undefined,
-  );
-  done.push("Resend accepted the key with full access.");
-  await saveSecret(stored(ctx), record, SECRETS.resend, key, done, "the Resend key");
-  await progress(ctx, { resend: true });
 }
 
 export async function admins(ctx: Context, input: string, done: string[]): Promise<void> {

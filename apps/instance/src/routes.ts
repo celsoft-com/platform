@@ -16,7 +16,8 @@ import { notices } from "./notices.ts";
 import { RELEASE_ASSET } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
-import { ADMIN_PATH, reserve, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
+import { githubCreated, githubInstalled, keyRuns, neon, replaceToken, resend, submitReservation } from "./setup-routes.ts";
+import { ADMIN_PATH, roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { skillRoute } from "./skill.ts";
 import { TOKEN_URL } from "./token-links.ts";
 
@@ -77,7 +78,13 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
       return json({ done: [], error } satisfies StepResult, 409);
     }
     const input = await body(request);
-    return attempt(async (done) => reserve(store, self, { token: text(input.token), email: text(input.email), appAdmins: await appAdmins(ctx.apps) }, done, fetcher));
+    return attempt(async (done) => submitReservation(ctx, { token: text(input.token), email: text(input.email), resetting: pathname === "/api/reset" }, done));
+  }
+  // How reserving goes, for whoever started it: these pages are public, and its steps name the account's domains.
+  const reserving = /^\/api\/reserving\/([\w-]+)$/.exec(pathname)?.[1];
+  if (reserving && !post) {
+    const run = (await ctx.apps.instanceRuns("claim")).find((r) => r.id === reserving);
+    return run ? json({ run, now: new Date().toISOString() }) : json({ error: "There is no such run." }, 404);
   }
 
   if (pathname === "/github/webhook" && post) {
@@ -242,6 +249,8 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       senders: await senders(ctx),
       sending: record.sender?.domain,
       configured: { token: !!ctx.secrets.CLOUDFLARE_API_TOKEN, neonKey: !!ctx.secrets.NEON_API_KEY, resendKey: !!ctx.secrets.RESEND_API_KEY },
+      runs: await keyRuns(ctx, record),
+      now: new Date().toISOString(),
       tokenUrl: TOKEN_URL,
       permissions: ALL_PERMISSIONS,
       ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record), sources: await sourceRows(ctx, record) } : {}),
@@ -257,7 +266,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     // A page that opens shares a look just made; someone asking again gets a new one.
     const recent = (await body(request)).recent === true;
     return attempt(async (done) => {
-      const { run, already } = await startInstanceRun(ctx, kind, who.email, recent ? RECENT_MS : 0);
+      const { run, already } = await startInstanceRun(ctx, kind, who.email, { within: recent ? RECENT_MS : 0 });
       const what = { look: "look for newer versions", check: "check of the instance and its apps" }[kind];
       done.push(!already ? `Started a ${what}.` : run.finishedAt ? `The last ${what} is under a minute old.` : `A ${what} is under way already, by ${run.by}.`);
       return { run: run.id };
@@ -268,6 +277,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   if (route === "connect") return connectRoute(request, who, ctx);
 
   if (who.role !== "super") return json({ error: "Only the super admin can change this instance's setup." }, 403);
+  if (route === "keys" && request.method === "GET") return json({ runs: await keyRuns(ctx, record), now: new Date().toISOString() });
   if (who.agent) return json({ error: "An agent never changes the instance's credentials or admins; the super admin does that signed in." }, 403);
 
   if (request.method !== "POST") return json({ error: "Not found." }, 404);
@@ -275,7 +285,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
 
   switch (route) {
     case "token":
-      return attempt((done) => complete.replaceToken(ctx, text(input.token), done));
+      return attempt((done) => replaceToken(ctx, who, text(input.token), done));
     case "github/start":
       try {
         return json(await complete.githubStart(ctx, text(input.owner)));
@@ -284,19 +294,19 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
         throw error;
       }
     case "github/created":
-      return attempt((done) => complete.githubCreated(ctx, text(input.code), text(input.state), done));
+      return attempt((done) => githubCreated(ctx, who, text(input.code), text(input.state), done));
     case "github/installed":
-      return attempt((done) => complete.githubInstalled(ctx, text(input.installation_id), done));
+      return attempt(() => githubInstalled(ctx, who, text(input.installation_id)));
     case "settings": {
       const changes = (input.changes ?? {}) as Record<string, unknown>;
       switch (input.category) {
         case "cloudflare":
-          return attempt((done) => complete.replaceToken(ctx, text(changes.token), done));
+          return attempt((done) => replaceToken(ctx, who, text(changes.token), done));
         case "database":
-          return attempt((done) => complete.neon(ctx, text(changes.neonKey), done));
+          return attempt((done) => neon(ctx, who, text(changes.neonKey), done));
         case "email":
           if (changes.sender !== undefined) return attempt((done) => nominate(ctx, who, text(changes.sender), done));
-          return attempt((done) => complete.resend(ctx, text(changes.resendKey), done));
+          return attempt((done) => resend(ctx, who, text(changes.resendKey), done));
         case "admins":
           return attempt((done) => complete.admins(ctx, (Array.isArray(changes.emails) ? changes.emails : []).map(String).join("\n"), done));
         case "addresses":

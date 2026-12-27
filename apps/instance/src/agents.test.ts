@@ -39,10 +39,10 @@ describe("changes made at once", () => {
   });
 
   test("a field set to undefined is removed, and progress merges into setup", async () => {
-    record = { ...record!, available: { ref: "v2", commit: "b" }, setup: { neon: true } };
-    await store.change({ kind: "set", fields: { source: { ref: "v2", commit: "b" }, available: undefined }, progress: { resend: true } });
+    record = { ...record!, available: { ref: "v2", commit: "b" }, setup: { githubState: "s" } };
+    await store.change({ kind: "set", fields: { source: { ref: "v2", commit: "b" }, available: undefined }, progress: { github: { slug: "g", owner: "acme" } } });
     expect(record).not.toHaveProperty("available");
-    expect(record).toMatchObject({ source: { ref: "v2", commit: "b" }, setup: { neon: true, resend: true } });
+    expect(record).toMatchObject({ source: { ref: "v2", commit: "b" }, setup: { githubState: "s", github: { slug: "g", owner: "acme" } } });
   });
 
   test("a request approved twice makes one agent and says the second is gone", async () => {

@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
-import { MemoryApps } from "./memory-apps.ts";
+import type { InstanceRun } from "./instance-runs.ts";
+import { KEY_RUNS } from "./keys.ts";
+import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { applyChange, type Change } from "./record.ts";
 import { handle } from "./routes.ts";
 import { ADMIN_PATH, TOKEN_SECRET, type InstanceRecord, type Self, type Store } from "./setup.ts";
@@ -123,6 +125,7 @@ const rsa = () => crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulus
 
 let cf: FakeCloudflare;
 let store: MemoryStore;
+let apps: MemoryApps;
 
 // Like Workers' fetch, refuses to run as another object's method.
 function strict(this: unknown, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -138,14 +141,29 @@ let elsewhere: (url: URL, init?: RequestInit) => Promise<Response | undefined> |
 // The Worker sees the secrets Cloudflare holds for it, as a new version would after each one is saved.
 const context = (over: Partial<{ store: Store; apps: MemoryApps; self: Self; fetcher: typeof fetch; assets: { fetch: (r: Request) => Promise<Response> } }> = {}) => ({
   store,
-  apps: new MemoryApps(),
+  apps,
   self: SELF,
   secrets: cf.secrets,
   fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => (await elsewhere(new URL(String(input)), init)) ?? strict(input, init)) as typeof fetch,
   ...over,
 });
 
-const request = (path: string, init?: { json?: unknown; jwt?: string; method?: string; body?: string; headers?: Record<string, string> }) =>
+// Follows the run an answer names to its end, and answers as it ended.
+async function settled(response: Promise<Response> | Response, over: Parameters<typeof context>[0] = {}): Promise<Response> {
+  const first = await response;
+  const body = (await first.clone().json().catch(() => ({}))) as { run?: string };
+  for (const kind of [...KEY_RUNS, "install"] as const) {
+    if (!body.run || (await apps.instanceRuns(kind)).at(-1)?.id !== body.run) continue;
+    const { done, error } = await driveInstance(context(over), kind);
+    return Response.json({ ...body, done, ...(error ? { error } : {}) }, { status: error ? 400 : 200 });
+  }
+  return first;
+}
+
+const request = (path: string, init?: Parameters<typeof ask>[1]) => settled(ask(path, init));
+
+// Only what the instance answers at once; a run it starts is still queued.
+const ask = (path: string, init?: { json?: unknown; jwt?: string; method?: string; body?: string; headers?: Record<string, string> }) =>
   handle(
     new Request(`https://${HOST}${path}`, {
       method: init?.method ?? (init?.json !== undefined ? "POST" : "GET"),
@@ -164,6 +182,7 @@ beforeEach(async () => {
   cf = new FakeCloudflare();
   cf.keys = await rsa();
   store = new MemoryStore();
+  apps = new MemoryApps();
   elsewhere = () => undefined;
 });
 
@@ -181,7 +200,7 @@ describe("unclaimed", () => {
     const response = await submit("Ann@Example.com");
     expect(response.status).toBe(200);
     const { done } = await answer(response);
-    for (const step of ["Token accepted", "Cloudflare Access is on", "Sign-in with an emailed code is on", "Only ann@example.com may sign in", "Cloudflare Access protects", "Reserved for ann@example.com", "Token saved"]) expect(done.join("\n")).toContain(step);
+    for (const step of ["Token accepted", "Cloudflare Access is on", "Sign-in with an emailed code is on", "Only ann@example.com may sign in", "Cloudflare Access protects", "Reserved for ann@example.com", "Saved the token", "This instance runs with the token now"]) expect(done.join("\n")).toContain(step);
     expect(store.record).toEqual({ state: "reserved", email: "ann@example.com", account: "acct", script: "platform", authDomain: TEAM, aud: "aud-1" });
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(cf.idps).toEqual([{ id: expect.any(String), type: "onetimepin" }]);
@@ -241,7 +260,7 @@ describe("refused tokens", () => {
   });
 
   test("a token for an account not running this instance", async () => {
-    const response = await handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ self: { version: "not-deployed-here", host: HOST } }));
+    const response = await settled(handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ self: { version: "not-deployed-here", host: HOST } })), { self: { version: "not-deployed-here", host: HOST } });
     expect((await answer(response)).error).toContain("does not reach the Cloudflare account running this instance");
     expect(store.record).toBeUndefined();
   });
@@ -256,7 +275,7 @@ describe("refused tokens", () => {
 
   test("a reservation the instance cannot read back is reported, not lost", async () => {
     const forgetful: Store = { get: async () => undefined, change: async () => undefined };
-    const response = await handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ store: forgetful }));
+    const response = await settled(handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ store: forgetful })), { store: forgetful });
     expect((await answer(response)).error).toContain("could not be saved in this instance's storage");
     expect(cf.secrets[TOKEN_SECRET]).toBeUndefined();
   });
@@ -271,7 +290,7 @@ describe("refused tokens", () => {
 
   test("an unexpected failure is reported as one", async () => {
     const broken: typeof fetch = async (input, init) => (String(input).includes("/deployments") ? Response.json({ success: true, result: null }) : cf.fetch(input, init));
-    const response = await handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ fetcher: broken }));
+    const response = await settled(handle(new Request(`https://${HOST}/api/reserve`, { method: "POST", body: JSON.stringify({ token: TOKEN, email: "ann@example.com" }) }), context({ fetcher: broken })), { fetcher: broken });
     expect(response.status).toBe(400);
     expect((await answer(response)).error).toContain("Something went wrong that setup did not expect: TypeError");
   });
@@ -903,5 +922,218 @@ describe("connector", () => {
     expect((await rpc(second, "tools/list")).result.tools.length).toBeGreaterThan(0);
     await call("/admin/api/agents/revoke", { jwt: ann, json: { id: store.record!.agents![0]!.id } });
     expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${second}` } })).status).toBe(401);
+  });
+});
+
+describe("saving a key, step by step", () => {
+  let ann: string;
+  const admin = (route: string, json?: unknown) => ask(`/admin/api/${route}`, { jwt: ann, ...(json !== undefined ? { json } : {}) });
+  const keys = async () => (await answer<{ runs: Record<string, InstanceRun> }>(admin("keys"))).runs;
+  const NEON = "Hw4cRt6YuB1nMx5EkV9s";
+
+  beforeEach(async () => {
+    await submit("ann@example.com");
+    ann = await jwt(cf.keys!, { email: "ann@example.com" });
+    await admin("state");
+    elsewhere = async (url) => (url.host === "console.neon.tech" ? Response.json({ projects: [] }) : undefined);
+  });
+
+  const paste = () => answer<Step & { run: string }>(admin("settings", { category: "database", changes: { neonKey: NEON } }));
+
+  test("the answer names a run, whose steps show in order as they finish, the same to every page that asks", async () => {
+    const { run } = await paste();
+    expect((await keys()).neon).toMatchObject({ id: run, state: "queued", by: "ann@example.com", done: ["Neon accepted the key and lists the organization's projects."] });
+    const seen: string[] = [];
+    await driveInstance(context(), "neon", async (r) => {
+      seen.push(r.doing?.what ?? "");
+      expect((await keys()).neon).toMatchObject({ state: "running", done: r.done, doing: r.doing });
+    });
+    expect([...new Set(seen)]).toEqual(["Saving the Neon key as this instance's secret NEON_API_KEY"]);
+    expect((await keys()).neon).toMatchObject({
+      state: "done",
+      done: ["Neon accepted the key and lists the organization's projects.", "Saved the Neon key as this instance's secret NEON_API_KEY.", "This instance runs with the Neon key now."],
+    });
+  });
+
+  test("it is done only once the instance runs with the key, and says it waits until then", async () => {
+    await paste();
+    const before = { ...cf.secrets };
+    const waiting: string[] = [];
+    // The version before the restart does not have the key.
+    const old = { ...context(), secrets: before };
+    const run = await driveInstance(old, "neon", async (r) => {
+      waiting.push(r.doing?.what ?? "");
+      if (r.doing?.what.startsWith("Waiting")) Object.assign(before, cf.secrets);
+    });
+    expect(waiting).toContain("Waiting for Cloudflare to restart this instance with the Neon key");
+    expect(run).toMatchObject({ state: "done" });
+  });
+
+  test("a restart Cloudflare never makes fails after ten minutes, naming the step and what to do", async () => {
+    await paste();
+    const run = await driveInstance({ ...context(), secrets: { ...cf.secrets } }, "neon");
+    expect(run).toMatchObject({ state: "failed", stopped: "Waiting for Cloudflare to restart this instance with the Neon key" });
+    expect(run.error).toContain("does not run with the Neon key after 10 minutes");
+    expect(run.error).toContain("paste it again");
+  });
+
+  test("a restart before the key was sent loses it, and says to paste it again", async () => {
+    await paste();
+    apps.secretsHeld.clear();
+    const run = await driveInstance(context(), "neon");
+    expect(run.state).toBe("failed");
+    expect(run.error).toBe("The instance restarted before the Neon key could be saved, and never keeps one it has not saved; paste it again.");
+    expect(cf.secrets.NEON_API_KEY).toBeUndefined();
+  });
+
+  test("a restart as Cloudflare saves the key goes on in the version that has it", async () => {
+    await paste();
+    const run = await driveInstance({ ...context(), fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answered = await cf.fetch(input, init);
+      if (init?.method !== "PUT") return answered;
+      apps.secretsHeld.clear();
+      throw Object.assign(new Error("reset"), { durableObjectReset: true });
+    }) as typeof fetch }, "neon");
+    expect(run).toMatchObject({ state: "done" });
+    expect(run.done.at(-1)).toBe("This instance runs with the Neon key now.");
+  });
+
+  test("a refusal names the step it stopped, and the key before stays", async () => {
+    await paste();
+    cf.denied.add(PERMISSIONS.scripts);
+    const run = await driveInstance(context(), "neon");
+    expect(run).toMatchObject({ state: "failed", stopped: "Saving the Neon key as this instance's secret NEON_API_KEY" });
+    expect(run.error).toContain(PERMISSIONS.scripts);
+  });
+
+  test("a second key of the same kind waits its turn, and says so", async () => {
+    await paste();
+    expect((await paste()).error).toBe("Another Neon key is still being saved. Try again in a moment.");
+  });
+
+  test("a key is never in storage, nor any part of it in what a run says, while it is saved or after", async () => {
+    await paste();
+    const kept: string[] = [];
+    const keep = async () => void kept.push(JSON.stringify([...apps.instance.neon.data]), await (await admin("keys")).text(), await (await admin("state")).text());
+    await keep();
+    await driveInstance(context(), "neon", keep);
+    await keep();
+    expect(kept.length).toBeGreaterThan(6);
+    for (const text of kept) for (let i = 0; i + 6 <= NEON.length; i++) expect(text).not.toContain(NEON.slice(i, i + 6));
+    expect(apps.secretsHeld.size).toBe(0);
+  });
+
+  test("checking a replacement token shows each permission and domain as it is checked", async () => {
+    await admin("token", { token: WIDE });
+    const seen: string[] = [];
+    const run = await driveInstance(context(), "token", async (r) => void (seen.at(-1) !== r.doing?.what && seen.push(r.doing?.what ?? "")));
+    expect(seen).toEqual(expect.arrayContaining(["Checking the token: Workers", "Checking the token on acme.dev, domain 1 of 2", "Checking the token on acme.app, domain 2 of 2", "Saving the token as this instance's secret CLOUDFLARE_API_TOKEN"]));
+    expect(run.done[0]).toBe("Reaches the account running this instance.");
+    expect(run.done.at(-1)).toBe("This instance runs with the token now.");
+  });
+
+  test("only the super admin sees them, an agent of theirs too, and no agent starts one", async () => {
+    await request("/admin/api/settings", { jwt: ann, json: { category: "admins", changes: { emails: ["bob@example.com"] } } });
+    const bob = await jwt(cf.keys!, { email: "bob@example.com" });
+    expect((await ask("/admin/api/keys", { jwt: bob })).status).toBe(403);
+    expect((await ask("/admin/api/keys")).status).toBe(401);
+  });
+});
+
+describe("the GitHub App, step by step", () => {
+  let ann: string;
+  const admin = (route: string, json?: unknown) => ask(`/admin/api/${route}`, { jwt: ann, ...(json !== undefined ? { json } : {}) });
+
+  beforeEach(async () => {
+    await submit("ann@example.com");
+    ann = await jwt(cf.keys!, { email: "ann@example.com" });
+    await admin("state");
+    const key = await githubStyleKey();
+    elsewhere = async (url) => {
+      if (url.host !== "api.github.com") return undefined;
+      if (url.pathname.endsWith("/conversions")) return Response.json({ id: 7, slug: "platform-acme", owner: { login: "acme", id: 2 }, pem: key.pem, webhook_secret: "hook", client_id: "c", client_secret: "s" });
+      if (url.pathname === "/app/installations/11") return Response.json({ repository_selection: "selected", account: { login: "acme", type: "Organization" } });
+      if (url.pathname.endsWith("/access_tokens")) return Response.json({ token: "t" });
+      if (url.pathname === "/installation/repositories") return Response.json({ repositories: [{ name: "platform-deployed", default_branch: "main", owner: { login: "acme" } }] });
+      if (url.pathname.endsWith("/contents/wrangler.jsonc")) return new Response(`{ "name": "platform", "main": "apps/instance/src/worker.ts" }`);
+      return undefined;
+    };
+    const { action } = await answer<{ action: string }>(admin("github/start", { owner: "acme" }));
+    const made = await answer<Step & { install: string }>(admin("github/created", { code: "code", state: new URL(action).searchParams.get("state") }));
+    // Straight on to GitHub, before the credentials are saved.
+    expect(made.install).toContain("https://github.com/apps/platform-acme/installations/new");
+    expect(store.record?.setup?.github).toBeUndefined();
+  });
+
+  test("installed before its credentials are here, it waits for them, then finds the repo", async () => {
+    await admin("github/installed", { installation_id: "11" });
+    const said: string[] = [];
+    const run = await driveInstance(context(), "install", async (r) => {
+      if (said.at(-1) !== r.doing?.what) said.push(r.doing?.what ?? "");
+      if (r.doing?.what.startsWith("Waiting")) await driveInstance(context(), "app");
+    });
+    expect(said).toEqual(["Waiting for this instance to run with the GitHub App's credentials", "Finding this instance's repo among those the App was given"]);
+    expect(run).toMatchObject({ state: "done", done: ["This instance's repo is acme/platform-deployed; updates merge into its main."] });
+    expect(store.record).toMatchObject({ repo: { owner: "acme", name: "platform-deployed" }, setup: { github: { slug: "platform-acme", owner: "acme", ownerId: 2 } } });
+  });
+
+  test("credentials that could not be saved stop it, saying why", async () => {
+    cf.denied.add(PERMISSIONS.scripts);
+    expect(await driveInstance(context(), "app")).toMatchObject({ state: "failed", stopped: "Saving the GitHub App's credentials as this instance's secret GITHUB_APP" });
+    await admin("github/installed", { installation_id: "11" });
+    const run = await driveInstance(context(), "install");
+    expect(run.error).toContain("The GitHub App's credentials were not saved: ");
+    expect(run.error).toContain(PERMISSIONS.scripts);
+  });
+});
+
+describe("claiming, step by step", () => {
+  const reserve = () => answer<Step & { run: string }>(ask("/api/reserve", { json: { token: TOKEN, email: "ann@example.com" } }));
+  const reserving = (id: string) => answer<{ run: InstanceRun; error?: string }>(ask(`/api/reserving/${id}`));
+
+  test("whoever started it sees each step by its id, midway too, and nobody else sees any", async () => {
+    const { run, done } = await reserve();
+    expect(done).toEqual(["Token accepted: it reaches the account running this instance, the Worker platform."]);
+    const seen: string[] = [];
+    await driveInstance(context(), "claim", async (r) => {
+      seen.push(r.doing?.what ?? "");
+      expect((await reserving(run)).run).toMatchObject({ done: r.done, doing: r.doing });
+      const everyone = await (await ask("/api/state")).text();
+      for (const hidden of [run, "acme.dev", ...r.done]) expect(everyone).not.toContain(hidden);
+    });
+    expect([...new Set(seen)].slice(-6)).toEqual([
+      "Switching Cloudflare Access on for the account",
+      "Setting up sign-in with an emailed code",
+      "Letting ann@example.com sign in",
+      `Protecting ${HOST}${ADMIN_PATH} with Cloudflare Access`,
+      "Reserving the instance for ann@example.com",
+      "Saving the token as this instance's secret CLOUDFLARE_API_TOKEN",
+    ]);
+    expect((await reserving(run)).run.state).toBe("done");
+    expect((await ask("/api/reserving/another")).status).toBe(404);
+  });
+
+  test("a failure names the step it stopped", async () => {
+    const { run } = await reserve();
+    cf.denied.add(PERMISSIONS.apps);
+    await driveInstance(context(), "claim");
+    expect((await reserving(run)).run).toMatchObject({ state: "failed", stopped: "Letting ann@example.com sign in" });
+  });
+
+  test("one queued before another claimed the instance does not take it from them", async () => {
+    await reserve();
+    store.record = { state: "claimed", email: "bob@example.com", account: "acct", script: "platform", authDomain: TEAM, aud: "aud-1" };
+    const run = await driveInstance(context(), "claim");
+    expect(run.error).toContain("claimed meanwhile");
+    expect(store.record.email).toBe("bob@example.com");
+    expect(cf.secrets[TOKEN_SECRET]).toBeUndefined();
+  });
+
+  test("the super admin sees the token still being saved once signed in", async () => {
+    await reserve();
+    const run = driveInstance(context(), "claim");
+    await run;
+    const jwtAnn = await jwt(cf.keys!, { email: "ann@example.com" });
+    expect((await answer<{ runs: Record<string, InstanceRun> }>(ask("/admin/api/state", { jwt: jwtAnn }))).runs.token).toMatchObject({ kind: "claim", state: "done" });
   });
 });

@@ -141,6 +141,7 @@ describe("in step with the instance", () => {
       "GET apps/<name>",
       ...appActions.map((a) => `POST apps/<name>/${a}`),
       ...INSTANCE_RUNS.flatMap((kind) => [`GET ${kind}`, `POST ${kind}`]),
+      "GET keys",
       "GET sources",
       "GET sources/<name>",
       ...[...code("source-routes.ts").matchAll(/route === "(\w+)"\) return adopts/g)].map((m) => `POST sources/${m[1]}`),

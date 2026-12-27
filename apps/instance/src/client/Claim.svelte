@@ -1,8 +1,12 @@
 <!-- Claiming the instance: reserve it with a token and an email, then sign in as that email. Also /reset. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Button, Field } from './lib/service-dark';
+  import { heard } from './clock.svelte';
   import Report from './Report.svelte';
-  import { get, post, type Build } from './api';
+  import RunSteps from './RunSteps.svelte';
+  import { active } from './runs';
+  import { get, LOOKS_MISSED, post, type Build, type InstanceRunView, type StepResult } from './api';
 
   interface State {
     build: Build;
@@ -27,18 +31,49 @@
     if ('error' in answer) return (failed = answer.error);
     state = answer;
     onbuild(answer.build);
-    if (state.stage !== 'claimed' && resetting) location.href = '/';
+    if (state.stage !== 'claimed' && resetting && !active(run)) location.href = '/';
   }
-  load();
+
+  // Reserving goes on without the page, and shows only here, in the browser that started it: anyone can
+  // open these pages, and its steps name the account's domains.
+  const KEPT = 'platform-reserving';
+  let run = $state<InstanceRunView>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let missed = 0;
+  async function follow() {
+    const id = sessionStorage.getItem(KEPT);
+    if (!id) return;
+    const answer = await get<{ run: InstanceRunView; now: string }>(`/api/reserving/${id}`);
+    if ('error' in answer) {
+      if (!answer.passing) sessionStorage.removeItem(KEPT);
+      else if (++missed < LOOKS_MISSED) timer = setTimeout(follow, 2000);
+      else error = answer.error;
+      return;
+    }
+    missed = 0;
+    heard(answer.now);
+    const ended = active(run) && !active(answer.run);
+    run = answer.run;
+    if (active(run)) timer = setTimeout(follow, 2000);
+    else if (ended) {
+      if (run.state === 'done') replacing = false;
+      await load();
+    }
+  }
+  follow().then(load);
+  onDestroy(() => clearTimeout(timer));
 
   async function reserve() {
-    const result = await post(resetting ? '/api/reset' : '/api/reserve', { token, email });
+    const result = await post<StepResult & { run?: string }>(resetting ? '/api/reset' : '/api/reserve', { token, email });
     done = result.done ?? [];
     error = result.error ?? '';
     if (error) return error;
     token = '';
-    replacing = false;
-    await load();
+    done = [];
+    run = undefined;
+    sessionStorage.setItem(KEPT, result.run!);
+    clearTimeout(timer);
+    await follow();
   }
 </script>
 
@@ -46,6 +81,11 @@
   <section class="sd-panel card">
     {#if failed}
       <p class="sd-field-error">{failed}</p>
+    {:else if run && active(run)}
+      <h1 class="display">{resetting ? 'Resetting the super admin' : 'Reserving this instance'}</h1>
+      <p class="body intro">For <strong>{run.by}</strong>. It goes on if you leave, and ends with the instance restarting with its token.</p>
+      <RunSteps {run} />
+      {#if error}<Report {error} />{/if}
     {:else if state}
       {#if state.stage === 'claimed' && !resetting}
         <h1 class="display">Platform</h1>
@@ -55,7 +95,7 @@
       {:else if state.stage === 'reserved' && !replacing}
         <h1 class="display">One step left: sign in</h1>
         <p class="body intro">Sign in as <strong>{state.reserved}</strong>, the email you entered. Cloudflare emails a code to that address; enter it on Cloudflare's sign-in page and you become the super admin.</p>
-        <Report {done} />
+        {#if run}<RunSteps {run} />{/if}
         <Button variant="primary" block onclick={() => (location.href = '/admin')}>Sign in as {state.reserved}</Button>
         <Button variant="quiet" block onclick={() => (replacing = true)}>Wrong email, or no code arriving?</Button>
       {:else}
@@ -72,6 +112,7 @@
         <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
         <Field label="Token" bind:value={token} mono autocomplete="off" hint="The token named platform, not the build token Cloudflare made for this Worker. If Cloudflare's page says it could not add a permission, add it there by hand." />
         <Field label="Your email" type="email" bind:value={email} autocomplete="email" />
+        {#if run?.state === 'failed' && !error}<RunSteps {run} />{/if}
         <Report {done} {error} />
         <Button variant="primary" block onclick={() => reserve()}>{resetting ? 'Reset' : 'Reserve'}</Button>
         {#if replacing}<Button variant="quiet" block onclick={() => (replacing = false)}>Back</Button>{/if}

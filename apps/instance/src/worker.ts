@@ -9,6 +9,7 @@ import type { Secrets } from "./complete.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
 import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
+import type { Held, KeyCarry } from "./keys.ts";
 import { readRelease } from "./release.ts";
 import { advance, enqueue, join, runs, type Place } from "./runs.ts";
 import { handle } from "./routes.ts";
@@ -203,20 +204,28 @@ export class SourceUpdates extends DurableObject<Env> {
 
 // The instance's own runs of one kind, run as an app's runs are.
 export class InstanceRuns extends DurableObject<Env> {
+  // The secrets runs save, by run, in memory only, so a restart before one is saved loses it.
+  private held = new Map<string, Held>();
+
   async list(): Promise<InstanceRun[]> {
     return runs(this.ctx.storage);
   }
 
-  async join(run: InstanceRun, host: string, within: number): Promise<InstanceRun> {
+  async join(run: InstanceRun, host: string, within: number, held?: Held): Promise<InstanceRun> {
     await this.ctx.storage.put("host", host);
-    return join(this.ctx.storage, run, within, await this.ctx.storage.getAlarm(), Date.now());
+    // Before the run is queued, which starts it.
+    if (held) this.held.set(run.id, held);
+    const joined = await join(this.ctx.storage, run, within, await this.ctx.storage.getAlarm(), Date.now());
+    if (joined.id !== run.id) this.held.delete(run.id);
+    return joined;
   }
 
   async alarm(): Promise<void> {
-    await advance<InstanceRun, Place>(this.ctx.storage, {
+    await advance<InstanceRun, Place<KeyCarry>>(this.ctx.storage, {
       now: () => Date.now(),
       start: () => ({ step: 0, tries: 0, carry: {} }),
-      step: async (run, _progress, save) => instanceStep(context(this.env, (await this.ctx.storage.get<string>("host")) ?? ""), run, save),
+      step: async (run, progress, save) => instanceStep(context(this.env, (await this.ctx.storage.get<string>("host")) ?? ""), run, save, progress, this.held.get(run.id)),
+      ended: async (run) => void this.held.delete(run.id),
     });
   }
 }
@@ -274,7 +283,7 @@ function apps(env: Env): AppStore {
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
     forgetUpdates: (source) => updates(source).forget(),
     instanceRuns: (kind) => instance(kind).list(),
-    joinInstanceRun: (run, host, within) => instance(run.kind).join(run, host, within),
+    joinInstanceRun: (run, host, within, held) => instance(run.kind).join(run, host, within, held),
     hold: (key, value) => stub.hold(key, value),
     take: (key) => stub.take(key),
     owns: (resource) => stub.owns(resource),

@@ -136,9 +136,9 @@ export async function retireRoute(ctx: AppContext, who: Viewer, body: Record<str
   return { worker, app: taker.name, dryRun: false, run: run.id };
 }
 
-// Queues a deploy of the Source's newest commit, answering its run; `done` starts the run with what was confirmed for it.
-async function queueDeploy(ctx: AppContext, app: string, source: Source | undefined, by: string, done: string[] = []): Promise<{ run: string }> {
-  const run = { ...newRun(app, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", by), done };
+// Queues a deploy of the Source's newest commit, answering its run.
+async function queueDeploy(ctx: AppContext, app: string, source: Source | undefined, by: string, more: Partial<Run> = {}): Promise<{ run: string }> {
+  const run = { ...newRun(app, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", by), ...more };
   await ctx.apps.enqueue(run, ctx.self.host);
   return { run: run.id };
 }
@@ -411,7 +411,7 @@ export async function nominate(ctx: AppContext, who: Viewer, name: string, done:
   const sender = { app: name, domain: ready ? own : (record.sender?.domain ?? app.sending) };
   await ctx.store.change({ kind: "set", fields: { sender } });
   if (ready) return void done.push(`${name} is the default sender; other apps send from ${own}, each from its next deploy.`);
-  const queued = await queueDeploy(ctx, name, await ctx.apps.source(app.source), who.email);
+  const queued = await queueDeploy(ctx, name, await ctx.apps.source(app.source), who.email, { nominates: true });
   done.push(`${name} is the default sender. Queued a deploy that ${app.mailDomain ? `sends from ${own}` : `makes its sending domain ${own}`}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
   return queued;
 }
@@ -587,7 +587,7 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   }
   done.push(`Added ${name}.`);
   // Its page opens on that run, so what was checked here is its first steps.
-  const queued = await queueDeploy(ctx, name, source, who.email, [...done]);
+  const queued = await queueDeploy(ctx, name, source, who.email, { done: [...done] });
   done.push(`Queued its first deploy of ${full}.`);
   return { name, ...queued };
 }

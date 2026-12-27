@@ -5,7 +5,7 @@
   import Report from './Report.svelte';
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
-  import { active, when } from './runs';
+  import { active, recent, when } from './runs';
   import { get, LOOKS_MISSED, post, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
 
   let { go, returned }: { go: (path: string) => void; returned?: StepResult & { doing?: { what: string; since: string } } } = $props();
@@ -116,8 +116,6 @@
     await load();
   }
 
-  // An update that ended well shows for a day; one that did not, until the next.
-  const shown = (s: SourceRow) => s.last && (s.last.state !== 'done' || Date.now() - Date.parse(s.last.finishedAt ?? '') < 86_400_000);
   // Merged, but not everything runs it: updating again takes it from there.
   const unfinished = (s: SourceRow) => !s.available && s.last?.state === 'failed' && (s.last.commit || s.last.again);
 
@@ -210,7 +208,7 @@
           </div>
         </div>
         {#if refused?.name === s.name}<Report error={refused.error} />{/if}
-        {#if shown(s) && s.last}
+        {#if s.last && recent(s.last)}
           {@const last = s.last}
           <div class="update">
             <RunSteps run={last}>

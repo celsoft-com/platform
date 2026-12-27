@@ -37,7 +37,8 @@ tests check it.
 4. **Open it:** visit the Worker's address, which shows the setup form.
 5. **Reserve it:** click **Create token**. The Cloudflare dashboard opens with every permission the
    instance needs filled in, the zone ones on all zones; create it, copy it, paste it into the form
-   with your email, and submit. This one token does everything, deploying apps included.
+   with your email, and submit. This one token does everything, deploying apps included. The page
+   shows each step as it happens, up to the instance running with the token.
 6. **Claim it:** the page lists what setup did and says one step is left. Click **Sign in as**
    your email, enter the code Cloudflare emails to that same address, and you are the super admin.
 
@@ -49,8 +50,8 @@ The token you claimed with already does everything, so there is no token step.
 1. **GitHub App:** name the GitHub org your app repos live in, or leave it empty for your own
    account, then create the app on GitHub.
 2. **Install it:** GitHub's install page opens next. Choose **Only select repositories**, pick the
-   repo Deploy to Cloudflare made, and install. The instance learns its own repo from that; each
-   Source's repo joins the same installation when you adopt it.
+   repo Deploy to Cloudflare made, and install. The instance learns its own repo from that, once it
+   runs with the app's credentials, each step shown on the page; each Source's repo joins the same installation when you adopt it.
 
 Then you are in the admin interface: Apps, Sources, and Settings, where you connect Neon (a Neon
 organization API key) and Resend (an API key with Full access) and name platform admins whenever
@@ -139,7 +140,8 @@ read only, there too: it only lets an update show how Cloudflare's build of the 
    **Workers & Pages** in the Cloudflare dashboard.
 3. **Lost the token before pasting it:** Cloudflare shows a token once, so create another and
    delete the unused one.
-4. **Token refused:** the form says why; fix it and submit again.
+4. **Token refused:** the form says why; fix it and submit again. One that says
+   the instance restarted before the token could be saved kept nothing of it: submit it again.
 5. **Mistyped email, restarted while waiting, or the code expired:** submit a token with the right
    email again, or ask Cloudflare's sign-in for a new code.
 6. **Access not switched on:** if the form says so, open **Zero Trust** in the dashboard, click

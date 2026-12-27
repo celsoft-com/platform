@@ -5,6 +5,7 @@ import { sameTarget, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
 import type { AppContext } from "./app-routes.ts";
 import { instanceStep, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
+import { KEY_RUNS, type Held, type KeyCarry } from "./keys.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { active, advance, join, runs, type Place } from "./runs.ts";
 import type { Update } from "./updates.ts";
@@ -16,7 +17,9 @@ export class MemoryApps implements AppStore {
   queued: Run[] = [];
   history = new Map<string, Run[]>();
   updated = new Map<string, Update[]>();
-  instance: Record<InstanceRunKind, MemoryStorage> = { look: new MemoryStorage(), check: new MemoryStorage() };
+  instance: Record<InstanceRunKind, MemoryStorage> = Object.fromEntries((["look", "check", "install", ...KEY_RUNS] as const).map((kind) => [kind, new MemoryStorage()])) as Record<InstanceRunKind, MemoryStorage>;
+  // Secrets handed to runs, by run; gone when the instance restarts.
+  secretsHeld = new Map<string, Held>();
   private turn: Promise<InstanceRun> = Promise.resolve({} as InstanceRun);
   held = new Map<string, unknown>();
   owned = new Set<string>();
@@ -90,9 +93,13 @@ export class MemoryApps implements AppStore {
     return runs<InstanceRun>(this.instance[kind]);
   }
   // One at a time, as a Durable Object's storage has it.
-  joinInstanceRun(run: InstanceRun, _host: string, within: number) {
+  joinInstanceRun(run: InstanceRun, _host: string, within: number, held?: Held) {
     const storage = this.instance[run.kind];
-    return (this.turn = this.turn.then(() => join(storage, run, within, storage.alarm, Date.now())));
+    return (this.turn = this.turn.then(async () => {
+      const joined = await join(storage, run, within, storage.alarm, Date.now());
+      if (held && joined.id === run.id) this.secretsHeld.set(run.id, held);
+      return joined;
+    }));
   }
   async hold(key: string, value: unknown) {
     this.held.set(key, structuredClone(value));
@@ -120,13 +127,17 @@ export class MemoryApps implements AppStore {
 
 // Runs one of the instance's own runs to its end, `during` called after each thing it says.
 export async function driveInstance(ctx: AppContext, kind: InstanceRunKind, during?: (run: InstanceRun) => Promise<unknown>): Promise<InstanceRun> {
-  const storage = (ctx.apps as MemoryApps).instance[kind];
+  const apps = ctx.apps as MemoryApps;
+  const storage = apps.instance[kind];
   const last = async () => (await runs<InstanceRun>(storage)).at(-1);
   while (active(await last())) {
-    await advance<InstanceRun, Place>(storage, {
-      now: () => Date.now(),
+    // Time passes as its waits do.
+    const now = Math.max(Date.now(), storage.alarm ?? 0);
+    await advance<InstanceRun, Place<KeyCarry>>(storage, {
+      now: () => now,
       start: () => ({ step: 0, tries: 0, carry: {} }),
-      step: (run, _progress, save) => instanceStep(ctx, run, async (r) => (await save(r), void (await during?.(structuredClone(r))))),
+      step: (run, progress, save) => instanceStep(ctx, run, async (r) => (await save(r), void (await during?.(structuredClone(r)))), progress, apps.secretsHeld.get(run.id), now),
+      ended: async (run) => void apps.secretsHeld.delete(run.id),
     });
   }
   return (await last())!;

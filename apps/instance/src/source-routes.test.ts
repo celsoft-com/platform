@@ -380,7 +380,7 @@ describe("a Source's life", () => {
 describe("looking for newer versions", () => {
   const NEW = { "celsoft-com/pages": { tag: "v3", commit: "3".repeat(40) }, "celsoft-com/platform": { tag: "v9", commit: "9".repeat(40) } };
   // As the page does on opening, and as its button does.
-  const open = () => startInstanceRun(ctx(), "look", "pat@example.com", 60_000);
+  const open = () => startInstanceRun(ctx(), "look", "pat@example.com", { within: 60_000 });
   const again = () => startInstanceRun(ctx(), "look", "pat@example.com");
   const page = async () => (await call(PLATFORM, "")).body;
 

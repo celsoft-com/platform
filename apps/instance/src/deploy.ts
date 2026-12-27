@@ -24,6 +24,8 @@ export interface Run extends RunRecord {
   data?: true;
   // The Worker outside the instance, whose address the app took, that this retires.
   worker?: string;
+  // Makes the app the default sender, by making its sending domain.
+  nominates?: true;
   // Someone asked for it from what every admin page shows at the top, where it shows how it goes.
   asked?: true;
 }
