@@ -30,7 +30,8 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
   only the framework, `packages/platform`, is published to npm, for apps.
 - **Builds use the app's framework:** the instance's build machine (`apps/instance/builder/`) loads
   `dist/config.js`, `dist/generate.js`, `dist/adapters/drizzle.js` and `dist/wrangler-config.js` from
-  the framework version an app installed, and resolves `wrangler` from the framework's dependencies;
+  the framework version an app installed (`dist/config.js` and `dist/adapters/drizzle.js` again on the
+  machine that migrates, which installs that version from npm), and resolves `wrangler` from the framework's dependencies;
   keep them, and their exports, working across versions.
 - **Guide:** [SETUP.md](SETUP.md) is an org's initial setup of its instance; keep it current
   with section 16.

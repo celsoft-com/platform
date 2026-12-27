@@ -20,6 +20,15 @@ export interface Project {
   pg_version: number;
 }
 
+interface Operation {
+  id: string;
+  status: string;
+}
+
+// How often Neon is asked whether a change to a database is made, for up to two minutes.
+const CHANGE_LOOK_MS = 500;
+const CHANGE_LOOKS = 240;
+
 export class Neon {
   constructor(
     private readonly key: string,
@@ -108,6 +117,24 @@ export class Neon {
 
   deleteDatabase(project: string, branch: string, name: string) {
     return this.call<unknown>(`delete the database ${name}`, "DELETE", `/projects/${project}/branches/${branch}/databases/${encodeURIComponent(name)}`);
+  }
+
+  // Changes a role's password and answers with the new one, once the old one no longer logs in.
+  async resetPassword(project: string, branch: string, role: string, sleep: (ms: number) => Promise<void>): Promise<string> {
+    const made = await this.call<{ role: { password: string }; operations: Operation[] }>("change the database's password", "POST", `/projects/${project}/branches/${branch}/roles/${encodeURIComponent(role)}/reset_password`);
+    for (const { id } of made.operations) {
+      for (let looks = 1; ; looks++) {
+        // The change goes on whether or not Neon answers just now, and Hyperdrive must hear of it.
+        const status = await this.call<{ operation: Operation }>("check that the database's password changed", "GET", `/projects/${project}/operations/${id}`).then(
+          ({ operation }) => operation.status,
+          (error: Error) => error.message,
+        );
+        if (status === "finished" || status === "skipped") break;
+        if (["failed", "error", "cancelled"].includes(status) || looks === CHANGE_LOOKS) throw new SetupError(`Neon did not finish changing the database's password (${status}); deploy again.`);
+        await sleep(CHANGE_LOOK_MS);
+      }
+    }
+    return made.role.password;
   }
 
   // The direct (unpooled) address of a branch's database: Hyperdrive pools connections itself.

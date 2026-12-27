@@ -28,8 +28,9 @@
   // The throwaway machine each app is built in, holding none of the instance's credentials. A deploy
   // of the instance replaces running machines only after the grace period, an hour, longer than a
   // whole run, so it never kills a build under way.
+  // An app with a database uses two at once: the machine it is built in, and one to migrate on.
   // Cloudflare's largest named size: CPU is billed only as it is used, so more cores cost a build little.
-  "containers": [{ "class_name": "Builder", "image": "./apps/instance/builder/Dockerfile", "instance_type": "standard-4", "max_instances": 5, "rollout_active_grace_period": 3600 }],
+  "containers": [{ "class_name": "Builder", "image": "./apps/instance/builder/Dockerfile", "instance_type": "standard-4", "max_instances": 10, "rollout_active_grace_period": 3600 }],
   // Checks apps that follow a branch or take releases for something new to deploy.
   "triggers": { "crons": ["*/15 * * * *"] },
   "observability": { "enabled": true }

@@ -1,21 +1,24 @@
 // The build machine's server. The instance drives it one step at a time over HTTP: the source,
-// the build, the database migrations, the Worker bundle and the static files' upload. Everything
-// here runs beside the app's own code, so the instance trusts nothing it says: it only ever holds
-// what belongs to this one app.
+// the build, the Worker bundle and the static files' upload. Everything here runs beside the app's
+// own code, so the instance trusts nothing it says: it only ever holds what belongs to this one app.
+// The same server is also a run's migrate machine, a fresh one that never builds: it gets only the
+// app's migrations and the framework from npm, never the app's install, so the database's address
+// it is given sits beside no code of the app's.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 const WORK = process.env.BUILDER_WORK ?? "/work";
 const REPO = join(WORK, "repo");
 const OUT = join(WORK, "out");
+const MIGRATE = join(WORK, "migrate");
 const TAIL = 200;
 
 // Which build machine this is, by its own files, so the instance never uses one from another of its
@@ -23,6 +26,8 @@ const TAIL = 200;
 const VERSION = createHash("sha256").update(await readFile(join(import.meta.dirname, "Dockerfile"))).update(await readFile(join(import.meta.dirname, "server.mjs"))).digest("hex");
 
 let app; // what /build found, for the steps after it
+// What this machine is for, set by its first step: "build" or "migrate", never both.
+let role;
 const log = [];
 
 function note(line) {
@@ -118,7 +123,13 @@ async function files(dir) {
   return entries.filter((e) => e.isFile()).map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join("/")).sort();
 }
 
+function take(wanted) {
+  if (role && role !== wanted) throw new Failed(`this machine is a ${role} machine, and a ${wanted} machine is always another`);
+  role = wanted;
+}
+
 async function build(input) {
+  take("build");
   // Started in place of the machine that was sent the source.
   if (!(await readdir(REPO)).length) throw new Stopped("this machine holds no source");
   const appDir = join(REPO, input.dir || ".");
@@ -140,11 +151,9 @@ async function build(input) {
   if (buildCommand) await sh(buildCommand, appDir);
 
   let upToDate = true;
-  let migrator;
   if (config.database) {
     const { DrizzleMigrator } = await fw.load("adapters/drizzle.js");
-    migrator = new DrizzleMigrator(appDir, config);
-    upToDate = await migrator.upToDate();
+    upToDate = await new DrizzleMigrator(appDir, config).upToDate();
   }
   const { wranglerConfig } = await fw.load("wrangler-config.js");
   const wrangler = wranglerConfig({
@@ -157,17 +166,70 @@ async function build(input) {
     bucket: config.files ? "bucket" : undefined,
     pages: declared.pages,
   });
-  app = { appDir, fw, config, declared, migrator, wrangler };
-  return { framework: fw.version, manager: pm.name, upToDate, pages: declared.pages, uploads: declared.uploads === true, staticPoints: Object.keys(declared.staticPoints ?? {}), wrangler };
+  app = { appDir, fw, config, wrangler };
+  const points = declared.staticPoints ?? {};
+  return { framework: fw.version, drizzle: installed(fw.pkg, "drizzle-orm"), manager: pm.name, upToDate, pages: declared.pages, uploads: declared.uploads === true, staticPoints: Object.keys(points), points, wrangler };
 }
 
-async function migrate({ uri, forgetKeys }) {
-  const { migrator, config, declared } = need();
-  if (!migrator) return {};
+// A package's version as the framework resolves it, for the migrate machine to install the same.
+function installed(from, name) {
+  let dir;
+  try {
+    dir = dirname(createRequire(from).resolve(name));
+  } catch {
+    return undefined;
+  }
+  // Up from its entry file, since a package need not export its package.json.
+  for (; dir !== dirname(dir); dir = dirname(dir)) {
+    const file = join(dir, "package.json");
+    const pkg = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+    if (pkg.name === name) return pkg.version;
+  }
+  return undefined;
+}
+
+// Only a published version from the registry is installed, never a path, URL or tag.
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+// The app's migrations from its source: the drizzle/ folder alone is kept, the rest deleted unread.
+async function migrations(request, dir) {
+  take("migrate");
+  if (isAbsolute(dir) || dir.split("/").includes("..")) throw new Failed("not a folder of the repo");
+  await rm(MIGRATE, { recursive: true, force: true });
+  await rm(REPO, { recursive: true, force: true });
+  await mkdir(REPO, { recursive: true });
+  await mkdir(join(MIGRATE, "app"), { recursive: true });
+  await receive(request);
+  const from = join(REPO, dir, "drizzle");
+  if (existsSync(from)) await cp(from, join(MIGRATE, "app", "drizzle"), { recursive: true });
+  await rm(REPO, { recursive: true, force: true });
+  note(`migrations received: ${(await files(join(MIGRATE, "app", "drizzle"))).length} files`);
+  return {};
+}
+
+// Installs the app's framework version from npm, running no package's install scripts, and
+// applies the migrations with it.
+async function migrate({ framework, drizzle, config: text, uri, forgetKeys, points = {} }) {
+  take("migrate");
+  // Started in place of the machine that was sent the migrations.
+  if (!existsSync(join(MIGRATE, "app"))) throw new Stopped("this machine holds no migrations");
+  if (!SEMVER.test(framework ?? "") || (drizzle !== undefined && !SEMVER.test(drizzle))) throw new Failed("a framework version must be a published version");
+  const fwDir = join(MIGRATE, "framework");
+  await mkdir(fwDir, { recursive: true });
+  await writeFile(join(fwDir, "package.json"), JSON.stringify({ private: true }));
+  const packages = [`@celsoft/platform@${framework}`, ...(drizzle ? [`drizzle-orm@${drizzle}`] : [])];
+  await sh(`npm install --ignore-scripts --omit=optional --no-audit --no-fund --no-save ${packages.join(" ")}`, fwDir);
+  const root = join(fwDir, "node_modules", "@celsoft", "platform");
+  const load = (file) => import(pathToFileURL(join(root, "dist", file)).href);
+  const { parseConfig } = await load("config.js");
+  const config = parseConfig(text, "platform.jsonc");
+  if (!config.database) return {};
+  const { DrizzleMigrator } = await load("adapters/drizzle.js");
+  const migrator = new DrizzleMigrator(join(MIGRATE, "app"), config);
   await migrator.migrate(uri);
   note("migrations applied");
   if (config.auth) {
-    await migrator.prepareAccess(uri, declared.staticPoints ?? {});
+    await migrator.prepareAccess(uri, points);
     note("access triggers and static control points written");
   }
   await migrator.prepareTables(uri);
@@ -369,12 +431,14 @@ function need() {
 
 const routes = {
   "/source": async (request) => {
+    take("build");
     await rm(REPO, { recursive: true, force: true });
     await mkdir(REPO, { recursive: true });
     await receive(request);
     note("source unpacked");
     return {};
   },
+  "/migrations": (request, url) => migrations(request, url.searchParams.get("dir") || "."),
   "/build": (input) => build(json(input)),
   "/migrate": (input) => migrate(json(input)),
   "/bundle": () => bundle(),
@@ -388,6 +452,7 @@ const routes = {
 // the same input, gets the answer of the one already running or finished, and any other step
 // waits its turn. A new source starts the build over.
 const BUILD_STEPS = new Set(["/build", "/migrate", "/bundle", "/upload"]);
+const UPLOADS = new Set(["/source", "/migrations"]);
 let answers = new Map();
 let queue = Promise.resolve();
 
@@ -407,11 +472,11 @@ function turn(work) {
   return answer;
 }
 
-async function answer(path, request) {
+async function answer(path, request, url) {
   const route = routes[path];
-  if (path === "/source") {
+  if (UPLOADS.has(path)) {
     answers = new Map();
-    return turn(() => route(request));
+    return turn(() => route(request, url));
   }
   const input = await text(request);
   if (!BUILD_STEPS.has(path)) return turn(() => route(input));
@@ -431,7 +496,7 @@ createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/") return reply(200, { ok: true, version: VERSION });
   if (request.method === "GET" && url.pathname === "/log") return reply(200, { log: log.slice(-TAIL) });
   if (request.method !== "POST" || !routes[url.pathname]) return reply(404, { error: "not found" });
-  reply(...(await answer(url.pathname, request)));
+  reply(...(await answer(url.pathname, request, url)));
 }).listen(Number(process.env.PORT ?? 8080), () => note("builder listening"));
 
 process.on("uncaughtException", (error) => note(error.stack ?? String(error)));

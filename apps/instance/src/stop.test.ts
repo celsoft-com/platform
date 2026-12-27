@@ -101,10 +101,11 @@ const stop = async (run: string, who = ANN, app = "pages") => {
   const response = await appRoute(new Request(`https://${HOST}/`, { method: "POST", body: JSON.stringify({ run }) }), `${app}/stop`, who, ctx());
   return (await response.json()) as { done: string[]; error?: string };
 };
-// Runs a deploy until its machine is asked for `path`, whose answer does not come; hands back that alarm.
-async function until(id: string, path: string) {
-  machine(id).hangAt = path;
-  const times = () => machine(id).asked.filter((p) => p === path).length;
+// Runs a deploy until its machine, `on` when not the one it builds on, is asked for `path`, whose answer
+// does not come; hands back that alarm.
+async function until(id: string, path: string, on = id) {
+  machine(on).hangAt = path;
+  const times = () => machine(on).asked.filter((p) => p === path).length;
   const before = times();
   while (active(await read(id))) {
     let ended = false;
@@ -245,20 +246,22 @@ describe("a deploy under way", () => {
 
   test.each(["/migrate", "/bundle"])("is not stopped once it changes the app, at %s: that step and the rest finish, and it says so", async (path) => {
     const id = await queue();
-    const { step } = await until(id, path);
-    const machineOfIt = machine(id);
+    const on = path === "/migrate" ? `${id}-migrate` : id;
+    const { step } = await until(id, path, on);
+    const machineOfIt = machine(on);
     machineOfIt.destroyed = false;
     expect((await stop(id)).error).toBe("This deploy is changing pages now, so it goes on to its end: stopped part way, it could leave pages broken.");
     expect(await read(id)).toMatchObject({ state: "running", changing: true });
     expect(machineOfIt.destroyed).toBe(false);
     // Its machine is lost then, so it builds again, and cannot be stopped then either: the database has moved on.
-    machineOfIt.hangAt = "/build";
+    machineOfIt.hangAt = undefined;
+    machine(id).hangAt = "/build";
     await machineOfIt.destroy();
     await step;
     const building = await until(id, "/build");
     expect((await stop(id)).error).toContain("goes on to its end");
-    machineOfIt.hangAt = undefined;
-    await machineOfIt.destroy();
+    machine(id).hangAt = undefined;
+    await machine(id).destroy();
     await building.step;
     await settle();
     expect(await read(id)).toMatchObject({ state: "done" });

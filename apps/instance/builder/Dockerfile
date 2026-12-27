@@ -1,6 +1,6 @@
-# The throwaway machine an app is built in. It holds none of the instance's credentials: the
-# instance hands it the app's source and, for the app alone, its database address and a one-hour
-# token for uploading its static files; the instance itself provisions and deploys.
+# The throwaway machine an app is built in, and another, never the same one, that its database is
+# migrated on. Neither holds the instance's credentials: the first gets the app's source and a one-hour
+# token for uploading its static files, the second the app's migrations and its database's address.
 FROM node:24-bookworm-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates \

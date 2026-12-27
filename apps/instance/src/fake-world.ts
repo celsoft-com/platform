@@ -56,7 +56,7 @@ export class World {
   refuseHeld = false;
   refuseAttach: string[] = [];
   records: { id: string; type: string; name: string; content: string; comment?: string }[] = [];
-  hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[] = [];
+  hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string; password?: string } }[] = [];
   buckets = new Set<string>();
   // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
   holding = new Set<string>();
@@ -66,6 +66,8 @@ export class World {
   databases = new Map<string, string[]>();
   // How many more database changes Neon refuses while a new branch starts.
   neonBusy = 0;
+  // The password of each branch's owner, by branch, a copy starting with prod's; "pw" until first changed.
+  passwords = new Map<string, string>();
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
   // How many sending domains Resend's plan holds.
@@ -77,6 +79,20 @@ export class World {
   // Files as one ref has them, where it differs from files.
   filesAt: Record<string, Record<string, string>> = {};
   containerApps: { id: string; name: string; durable_objects: { namespace_id: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
+
+  private nextPassword = 1;
+  private changing?: { branch: string; password: string; looks: number };
+  // How many looks at a new password's change find it still under way, the old one logging in until then.
+  changeLooks = 0;
+  password = (branch: string) => this.passwords.get(branch) ?? "pw";
+
+  // Whether an address logs in to the branch it names.
+  logsIn(uri: string): boolean {
+    const url = new URL(uri);
+    const at = { "ep-1": "br-main", "ep-3": "br-previews" }[url.hostname.split(".")[0]!];
+    const branches = [...this.projects.values()].flatMap((p) => p.branches).filter((b) => (at ? b.id === at : !["br-main", "br-previews"].includes(b.id)));
+    return branches.some((b) => this.password(b.id) === decodeURIComponent(url.password));
+  }
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input));
@@ -204,6 +220,7 @@ export class World {
         if (method === "GET") return Response.json({ branches: project.branches });
         const b = (body as { branch: { name: string; init_source?: string } }).branch;
         const branch = { id: `br-${b.name}`, name: b.name, default: false, ...(b.init_source ? { init_source: b.init_source } : {}) };
+        this.passwords.set(branch.id, this.password("br-main"));
         project.branches.push(branch);
         return Response.json({ branch });
       }
@@ -220,10 +237,21 @@ export class World {
         this.databases.set(branch!, name ? extra.filter((d) => d !== name) : [...extra, (body as { database: { name: string } }).database.name]);
         return Response.json({});
       }
+      if ((m = /\/branches\/([^/]+)\/roles\/neondb_owner\/reset_password$/.exec(path)) && method === "POST") {
+        const password = `pw+${this.nextPassword++}/`;
+        this.changing = { branch: m[1]!, password, looks: this.changeLooks };
+        return Response.json({ role: { name: "neondb_owner", password }, operations: [{ id: "op-1", status: "running" }] });
+      }
+      if (path.endsWith("/operations/op-1")) {
+        const { branch, password } = this.changing!;
+        const finished = this.changing!.looks-- <= 0;
+        if (finished) this.passwords.set(branch, password);
+        return Response.json({ operation: { id: "op-1", status: finished ? "finished" : "running" } });
+      }
       if (path.endsWith("/connection_uri")) {
-        const branch = url.searchParams.get("branch_id");
-        if (branch === "br-previews") return Response.json({ uri: `postgresql://neondb_owner:pw@ep-3.us-east-2.aws.neon.tech/${url.searchParams.get("database_name")}?sslmode=require` });
-        return Response.json({ uri: branch === "br-main" ? DB_URI : BRANCH_URI });
+        const branch = url.searchParams.get("branch_id")!;
+        const uri = branch === "br-main" ? DB_URI : branch === "br-previews" ? `postgresql://neondb_owner:pw@ep-3.us-east-2.aws.neon.tech/${url.searchParams.get("database_name")}?sslmode=require` : BRANCH_URI;
+        return Response.json({ uri: uri.replace(":pw@", `:${encodeURIComponent(this.password(branch))}@`) });
       }
     }
 
@@ -298,7 +326,7 @@ export class FakeBuilder implements Builder {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const body = path === "/source" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
+    const body = path === "/source" || path === "/migrations" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
     this.received[path] = body;
     this.asked.push(path);
     if (path === this.hangAt) return new Promise<Response>((_, cut) => (this.cut = () => cut(new Error("Container suddenly disconnected"))));
@@ -310,7 +338,7 @@ export class FakeBuilder implements Builder {
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
     if (path === "/") return Response.json({ ok: true, version: this.versions.length > 1 ? this.versions.shift() : this.versions[0] });
-    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
+    if (path === "/build") return Response.json({ framework: "0.58.1", drizzle: "0.45.4", points: { docs: {} }, manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});

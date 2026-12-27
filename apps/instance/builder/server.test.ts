@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,10 +73,10 @@ test("a source cut off part way holds up nothing: sent again, it is unpacked", a
 });
 
 test("another step asked for while one runs waits its turn instead of being refused", async () => {
-  const [build, migrate] = await Promise.all([post("/build", BUILD), post("/migrate", { uri: "postgres://x" })]);
+  const [build, bundle] = await Promise.all([post("/build", BUILD), post("/bundle", {})]);
   expect(build.status).toBe(400);
   // A machine with no build is not the one that built, as after Cloudflare replaced it.
-  expect(migrate).toEqual({ status: 503, body: expect.objectContaining({ error: "this machine holds no build", stopped: true }) });
+  expect(bundle).toEqual({ status: 503, body: expect.objectContaining({ error: "this machine holds no build", stopped: true }) });
 });
 
 test("a build runs its command to the end however long it takes, answering only then", async () => {
@@ -118,6 +118,60 @@ test("a build never runs the app's tests, by its test script or a test command s
   const { log } = (await (await fetch(`${base}/log`)).json()) as { log: string[] };
   expect(log).toContain("built");
   expect(log.join("\n")).not.toContain("tested");
+});
+
+// The app's repo as GitHub's tarball has it, with migrations in one of its folders.
+async function tarball() {
+  const root = join(work, "acme-pages-abc123");
+  await mkdir(join(root, "apps", "web", "drizzle", "meta"), { recursive: true });
+  await writeFile(join(root, "apps", "web", "drizzle", "0000_first.sql"), "select 1;");
+  await writeFile(join(root, "apps", "web", "drizzle", "meta", "_journal.json"), "{}");
+  await writeFile(join(root, "apps", "web", "package.json"), JSON.stringify({ scripts: { preinstall: "exit 1" } }));
+  return execFileSync("tar", ["-cz", "-C", work, "acme-pages-abc123"]);
+}
+const sendMigrations = async (dir: string) => fetch(`${base}/migrations?${new URLSearchParams({ dir })}`, { method: "POST", body: await tarball() }).then(async (r) => ({ status: r.status, body: await r.json() }));
+const MIGRATE = { framework: "0.0.1", config: "{}", uri: "postgres://owner:secret@db/app" };
+
+test("a machine that built, whose build may have left a listener behind, takes no migrations and never the database's address", async () => {
+  await appWith({ build: "(while :; do sleep 1; done) >/dev/null 2>&1 & echo $! > listener.pid" });
+  expect((await post("/build", { config: "{}", install: "true" })).status).toBe(200);
+  const listener = Number(await readFile(join(work, "repo", "listener.pid"), "utf8"));
+  try {
+    expect(process.kill(listener, 0)).toBe(true);
+    const refused = { status: 400, body: { error: "this machine is a build machine, and a migrate machine is always another" } };
+    expect(await sendMigrations("apps/web")).toMatchObject(refused);
+    expect(await post("/migrate", MIGRATE)).toMatchObject(refused);
+  } finally {
+    process.kill(listener);
+  }
+});
+
+test("a machine that migrates keeps only the app's migrations, and never builds", async () => {
+  expect(await sendMigrations("apps/web")).toEqual({ status: 200, body: {} });
+  expect((await readdir(join(work, "migrate"), { recursive: true })).sort()).toEqual(["app", "app/drizzle", "app/drizzle/0000_first.sql", "app/drizzle/meta", "app/drizzle/meta/_journal.json"]);
+  await expect(readdir(join(work, "repo"))).rejects.toThrow("ENOENT");
+  const refused = { status: 400, body: { error: "this machine is a migrate machine, and a build machine is always another" } };
+  expect(await post("/build", BUILD)).toMatchObject(refused);
+  expect(await post("/source", "")).toMatchObject(refused);
+});
+
+test("a machine that migrates installs only published versions, and says so when it was sent no migrations", async () => {
+  expect(await post("/migrate", MIGRATE)).toMatchObject({ status: 503, body: { error: "this machine holds no migrations", stopped: true } });
+  expect(await sendMigrations("../..")).toMatchObject({ status: 400, body: { error: "not a folder of the repo" } });
+  await sendMigrations("apps/web");
+  for (const version of ["file:../evil", "1.0.0; curl evil", "latest", "https://evil.example/x.tgz"]) {
+    expect(await post("/migrate", { ...MIGRATE, framework: version })).toMatchObject({ status: 400, body: { error: "a framework version must be a published version" } });
+    expect(await post("/migrate", { ...MIGRATE, drizzle: version })).toMatchObject({ status: 400, body: { error: "a framework version must be a published version" } });
+  }
+});
+
+test("a build says which drizzle-orm the app has, though that package does not export its package.json", async () => {
+  await appWith({});
+  const drizzle = join(work, "repo", "node_modules", "drizzle-orm");
+  await mkdir(drizzle, { recursive: true });
+  await writeFile(join(drizzle, "package.json"), JSON.stringify({ name: "drizzle-orm", version: "0.45.4", exports: { ".": "./index.js" } }));
+  await writeFile(join(drizzle, "index.js"), "");
+  expect((await post("/build", { config: "{}", install: "true" })).body).toMatchObject({ drizzle: "0.45.4", points: {} });
 });
 
 test("a build script that fails stops the build, leaving nothing to deploy", async () => {

@@ -90,7 +90,7 @@ export const RESTART_WAIT_MS = 10 * 60_000;
 // How long GitHub is given to put the App on a repo the instance just made.
 export const REACH_WAIT_MS = 60_000;
 
-// Apps an update checks or deploys at once, each deploy on a build machine of its own, of which there are five.
+// Apps an update checks or deploys at once, each deploy on up to two machines of its own, of which there are ten.
 const AT_ONCE = 4;
 
 const DEPLOY_LOOK: Wait = { wait: 3_000 };

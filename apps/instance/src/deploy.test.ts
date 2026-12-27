@@ -15,6 +15,7 @@ let world: World;
 // Removes an app at once, `done` holding what it says.
 const remove = (env: DeployEnv, app: Placed, data: boolean, done: string[]) => removeApp(env, app, data, new Reporter({ done, warnings: [] as string[] } as Run, async () => {}));
 let builder: FakeBuilder;
+let migrator: FakeBuilder;
 
 const APP: Placed = {
   name: "pages",
@@ -37,7 +38,7 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   cf: new Cloudflare("wide", world.fetch, true),
   neon: new Neon("neon", world.fetch),
   resend: new Resend("resend", world.fetch),
-  builder: () => builder,
+  builder: (id) => (id.endsWith("-migrate") ? migrator : builder),
   machine: async () => "new",
   appSecrets: {},
   owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
@@ -65,6 +66,7 @@ let sender: Sender | undefined;
 beforeEach(() => {
   world = new World();
   builder = new FakeBuilder();
+  migrator = new FakeBuilder();
   owned = new Set();
   emptying = new MemoryApps();
   emptying.owned = owned;
@@ -114,12 +116,13 @@ describe("deploying to prod", () => {
     expect(subdomain.map((c) => c.body)).toEqual([{ enabled: false, previews_enabled: false }]);
   });
 
-  test("the build machine gets the source, the instance's reading of platform.jsonc and the app's own database, nothing else", async () => {
+  test("the build machine gets the source, the instance's reading of platform.jsonc and never the database's address, nothing else", async () => {
     await deploy(env(), APP, run(), async () => {});
     expect(builder.received["/source"]).toBe("tarball-bytes");
     const sent = builder.received["/build"] as { config: string };
     expect(JSON.parse(sent.config)).toMatchObject({ name: "pages", hostname: "pages.acme.dev" });
-    expect(builder.received["/migrate"]).toEqual({ uri: DB_URI, forgetKeys: true });
+    expect(builder.asked).not.toContain("/migrate");
+    expect(JSON.stringify(builder.received)).not.toContain("neondb_owner");
     expect(builder.received["/upload"]).toEqual({ account: "acct", jwt: "session-jwt", buckets: [["h1"]] });
     const everything = JSON.stringify(builder.received);
     for (const secret of ["wide", "neon", "resend", "re_send_only"]) expect(everything).not.toContain(`"${secret}"`);
@@ -140,7 +143,7 @@ describe("deploying to prod", () => {
     await deploy(env(), app, r, async () => {});
     expect(binding("secret_text")).toEqual([]);
     expect(world.upload!.metadata.migrations).toBeUndefined();
-    expect(builder.received["/migrate"]).toEqual({ uri: DB_URI, forgetKeys: false });
+    expect(migrator.received["/migrate"]).toMatchObject({ forgetKeys: false });
     expect(world.domains).toHaveLength(1);
   });
 
@@ -155,6 +158,91 @@ describe("deploying to prod", () => {
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("The app needs STRIPE_KEY; set it under the app's Secrets");
     await deploy(env({ appSecrets: { STRIPE_KEY: "sk_live" } }), APP, run(), async () => {});
     expect(binding("secret_text")).toContainEqual({ type: "secret_text", name: "STRIPE_KEY", text: "sk_live" });
+  });
+});
+
+describe("the database's address", () => {
+  const address = () => (migrator.received["/migrate"] as { uri: string }).uri;
+  const hyperdrive = () => world.hyperdrives[0]!.origin.password;
+
+  test("goes only to a machine that never built, with the migrations, and stops working when they end", async () => {
+    const r = run();
+    world.changeLooks = 2;
+    world.files["apps/web/platform.jsonc"] = PAGES;
+    await deploy(env(), { ...APP, dir: "apps/web" }, r, async () => {});
+    expect(migrator.asked.filter((p) => p !== "/start" && p !== "/")).toEqual(["/migrations", "/migrate"]);
+    expect(migrator.received["/migrations"]).toBe("tarball-bytes");
+    expect(migrator.received["/migrate"]).toEqual({ framework: "0.58.1", drizzle: "0.45.4", points: { docs: {} }, config: expect.any(String), uri: DB_URI, forgetKeys: true });
+    expect(migrator.destroyed).toBe(true);
+    expect(world.logsIn(address())).toBe(false);
+    expect(hyperdrive()).toBe(world.password("br-main"));
+    expect(r.done.join("\n")).toMatch(/Changed the database's password, so the address the migrations used no longer works; .* up to \d+ seconds/);
+  });
+
+  test("stops working when the migrations fail too, and the run says why they did", async () => {
+    migrator.failAt = "/migrate";
+    const r = run();
+    await expect(deploy(env(), APP, r, async () => {})).rejects.toThrow("Migrating stopped");
+    expect(migrator.destroyed).toBe(true);
+    expect(world.logsIn(address())).toBe(false);
+    expect(hyperdrive()).toBe(world.password("br-main"));
+    expect(world.upload).toBeUndefined();
+  });
+
+  test("stops working when the machine is shut down as it migrates, and the run goes on with another address", async () => {
+    migrator.shutDownAt = ["/migrate"];
+    const uris: string[] = [];
+    const fetched = migrator.fetch.bind(migrator);
+    migrator.fetch = async (request) => {
+      const answer = await fetched(request);
+      if (request.url.endsWith("/migrate")) uris.push(address());
+      return answer;
+    };
+    const { steps } = await alarms(APP, run());
+    expect(steps).toEqual([0, 1, 2, 3, 1, 2, 3, 4, 5, 6]);
+    expect(new Set(uris).size).toBe(2);
+    expect(uris.map((uri) => world.logsIn(uri))).toEqual([false, false]);
+    expect(hyperdrive()).toBe(world.password("br-main"));
+  });
+
+  test("is known to be out before it is sent, so a run cut off there still ends it", async () => {
+    const r = run();
+    const { progress } = await alarms(APP, r, undefined, 3);
+    migrator.hangAt = "/migrate";
+    // The step cut off is gone with its Durable Object, so it hears nothing of the machine going.
+    migrator.destroy = async () => void (migrator.destroyed = true);
+    const kept = await cutOff(APP, r, { ...structuredClone(progress), step: 3, tries: 1 });
+    expect(kept.carry.database!.lent).toBe(true);
+    expect(world.logsIn(address())).toBe(true);
+    await expect(runStep(env(), APP, r, async () => {}, { ...kept, tries: STEP_TRIES + 1 })).rejects.toThrow("was cut off");
+    expect(world.logsIn(address())).toBe(false);
+    expect(hyperdrive()).toBe(world.password("br-main"));
+  });
+
+  test("Hyperdrive refusing the new password for a moment is asked again; refusing for good stops the deploy, saying so", async () => {
+    const real = world.fetch;
+    let refusals = 2;
+    world.fetch = async (input, init) => (init?.method === "PUT" && String(input).includes("/hyperdrive/") && refusals-- > 0 ? Response.json({ success: false, errors: [{ code: 2012, message: "could not connect" }] }, { status: 400 }) : real(input, init));
+    await deploy(env(), APP, run(), async () => {});
+    expect(hyperdrive()).toBe(world.password("br-main"));
+    refusals = Infinity;
+    await expect(deploy(env(), { ...APP, resources: { neonProject: "proj-1" } }, run({ id: "r2" }), async () => {})).rejects.toThrow("Hyperdrive could not be given the new one for pages");
+  });
+
+  test("Neon not answering for a moment while the password changes is asked again, so Hyperdrive still gets the new one", async () => {
+    const real = world.fetch;
+    let failures = 2;
+    world.fetch = async (input, init) => (String(input).includes("/operations/") && failures-- > 0 ? new Response("bad gateway", { status: 502 }) : real(input, init));
+    await deploy(env(), APP, run(), async () => {});
+    expect(world.calls.filter((c) => c.url.pathname.endsWith("/reset_password"))).toHaveLength(1);
+    expect(hyperdrive()).toBe(world.password("br-main"));
+  });
+
+  test("a run the instance before this version began starts over, since what it kept names no database branch", async () => {
+    const r = run();
+    const { steps, progress } = await alarms(APP, r, { step: 3, tries: 1, carry: { database: { uri: DB_URI, hyperdrive: "h", forgetKeys: false } } as never, patch: {} });
+    expect(steps[1]).toBe(0);
+    expect(progress.carry.database).toMatchObject({ project: "proj-1", branch: "br-main" });
   });
 });
 
@@ -279,7 +367,7 @@ describe("refusals", () => {
 });
 
 // A run's steps, one to an alarm: each starts from a copy of what the last kept, as from storage.
-async function alarms(app: Placed, r: Run, from: Progress = { step: 0, tries: 1, carry: {}, patch: {} }) {
+async function alarms(app: Placed, r: Run, from: Progress = { step: 0, tries: 1, carry: {}, patch: {} }, before = Infinity) {
   let progress = structuredClone(from);
   const steps: number[] = [];
   for (;;) {
@@ -288,6 +376,7 @@ async function alarms(app: Placed, r: Run, from: Progress = { step: 0, tries: 1,
     if (!more) return { progress, steps };
     if (more !== true) continue;
     progress = { ...structuredClone(progress), step: progress.step + 1, tries: 1 };
+    if (progress.step === before) return { progress, steps };
   }
 }
 
@@ -309,11 +398,11 @@ describe("steps across alarms", () => {
     expect(progress.patch).toMatchObject({ resources: { neonProject: "proj-1" }, deployed: { commit: COMMIT } });
     expect(binding("secret_text").map((b: { name: string }) => b.name).sort()).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
     expect(binding("hyperdrive")).toEqual([{ type: "hyperdrive", name: "DB", id: "h-pages" }]);
-    expect(builder.received["/migrate"]).toEqual({ uri: DB_URI, forgetKeys: true });
+    expect(migrator.received["/migrate"]).toMatchObject({ uri: DB_URI, forgetKeys: true });
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pages.acme.dev", service: "pages" })]);
     expect(builder.destroyed).toBe(true);
     // The run shows no secret the steps carried between them.
-    expect(JSON.stringify(r)).not.toContain(DB_URI);
+    expect(JSON.stringify([r, progress])).not.toContain("neondb_owner");
   });
 
   test("a build cut off is tried again: the machine is asked for the build again, and nothing before it is done again", async () => {
@@ -409,10 +498,10 @@ describe("steps across alarms", () => {
 
   test("a machine gone after the build, its steps answered by Cloudflare, is started again and built again", async () => {
     builder.gone = true;
-    builder.shutDownAt = ["/migrate"];
+    builder.shutDownAt = ["/bundle"];
     const r = run();
     const { steps } = await alarms(APP, r);
-    expect(steps).toEqual([0, 1, 2, 3, 1, 2, 3, 4, 5, 6]);
+    expect(steps).toEqual([0, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6]);
     expect(builder.asked.filter((p) => p === "/build")).toHaveLength(2);
     expect(r.url).toBe("https://pages.acme.dev");
   });
@@ -432,8 +521,8 @@ describe("steps across alarms", () => {
     const two = run({ id: "r2", app: "blog" });
     await Promise.all([deploy(env({ builder: machine }), APP, one, async () => {}), deploy(env({ builder: machine }), BLOG, two, async () => {})]);
     expect([one.url, two.url]).toEqual(["https://pages.acme.dev", "https://blog.acme.dev"]);
-    expect([...machines.keys()]).toEqual(["r1", "r2"]);
-    for (const m of machines.values()) expect(m.asked.filter((p) => p === "/build")).toHaveLength(2);
+    expect([...machines.keys()]).toEqual(["r1", "r2", "r1-migrate", "r2-migrate"]);
+    for (const id of ["r1", "r2"]) expect(machine(id).asked.filter((p) => p === "/build")).toHaveLength(2);
   });
 
   test("a machine from the version of the instance before is never used: the run waits, saying so, and goes on with the right one", async () => {
@@ -512,7 +601,7 @@ describe("steps across alarms", () => {
       },
       destroy: () => builder.destroy(),
     };
-    for (storage.alarm = 0; storage.alarm !== null; ) await advance<Run, Progress>(storage, { pulse, now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (r, progress, save) => runStep(env({ builder: () => machine }), APP, r, save, progress) });
+    for (storage.alarm = 0; storage.alarm !== null; ) await advance<Run, Progress>(storage, { pulse, now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (r, progress, save) => runStep(env({ builder: (id) => (id.endsWith("-migrate") ? migrator : machine) }), APP, r, save, progress) });
     const [done] = await runs<Run>(storage);
     expect(done).toMatchObject({ state: "done", url: "https://pages.acme.dev" });
     expect(builder.asked.filter((p) => p === "/start")).toHaveLength(1);
@@ -561,7 +650,7 @@ describe("previews", () => {
     expect(world.projects.get("proj-1")!.branches).toContainEqual({ id: "br-previews", name: "previews", default: false, init_source: "schema-only" });
     expect(branches()).toEqual(["main", "previews"]);
     expect(world.databases.get("br-previews")).toEqual(["pr_4"]);
-    expect(builder.received["/migrate"]).toMatchObject({ uri: expect.stringMatching(/@ep-3\..*\/pr_4\?/) });
+    expect(migrator.received["/migrate"]).toMatchObject({ uri: expect.stringMatching(/@ep-3\..*\/pr_4\?/) });
     expect(world.scripts.get("pages--pr-4")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
     expect(r.done).toContain("Previews of pages do not get its secrets, so this one runs without STRIPE_KEY.");
     expect([...world.buckets]).toEqual(["pages--previews"]);
@@ -573,6 +662,12 @@ describe("previews", () => {
     await deploy(env(SECRET), PROJECT, preview(5), async () => {});
     expect(branches()).toEqual(["main", "previews"]);
     expect(world.hyperdrives.map((h) => h.origin.database)).toEqual(["pr_4", "pr_5"]);
+    // They log in as one owner, so the password changed for one is given to both; prod's stays as it was.
+    expect(world.hyperdrives.map((h) => h.origin.password)).toEqual(Array(2).fill(world.password("br-previews")));
+    const { uri } = migrator.received["/migrate"] as { uri: string };
+    expect(new URL(uri).password).not.toBe(new URL(DB_URI).password);
+    expect(world.logsIn(uri)).toBe(false);
+    expect(world.logsIn(DB_URI)).toBe(true);
 
     const done = await cleanup(env(), { ...PROJECT, previews: [4, 5] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
     expect(done.patch).toEqual({ previews: [5] });
@@ -583,7 +678,13 @@ describe("previews", () => {
 
   test("with previews copying prod, one gets a copy of the prod database and the app's secrets", async () => {
     await deploy(env(SECRET), COPYING, preview(), async () => {});
-    expect(builder.received["/migrate"]).toEqual({ uri: BRANCH_URI, forgetKeys: true });
+    // Its branch came with prod's password, which its machine never sees.
+    const { uri, forgetKeys } = migrator.received["/migrate"] as { uri: string; forgetKeys: boolean };
+    expect(forgetKeys).toBe(true);
+    expect(new URL(uri).host).toBe(new URL(BRANCH_URI).host);
+    expect(new URL(uri).password).not.toBe(new URL(DB_URI).password);
+    expect(world.logsIn(uri)).toBe(false);
+    expect(world.logsIn(DB_URI)).toBe(true);
     expect(binding("secret_text")).toContainEqual({ type: "secret_text", name: "STRIPE_KEY", text: "sk_live" });
     expect(branches()).toEqual(["main", "pr-4"]);
     await cleanup(env(), { ...COPYING, previews: [4] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
@@ -614,11 +715,11 @@ test("every stretch of a deploy, and of cleaning a preview up, says what it is d
     return doing;
   };
   const from = ["Reading celsoft-com/pages from GitHub", "Checking that pages.acme.dev is free for this app", "Preparing its email", "Preparing the database"];
-  const rest = ["Connecting the Worker pages to its database", "Preparing the file bucket pages--files", "Starting the build machine", "Building the app", "Migrating the database", "Bundling the Worker"];
+  const rest = ["Connecting the Worker pages to its database", "Preparing the file bucket pages--files", "Starting the build machine", "Building the app", "Starting a machine to migrate the database on", "Migrating the database", "Changing the database's password", "Bundling the Worker"];
   const first = await said((save) => deploy(env(), APP, run(), save));
-  expect(first.slice(0, 11)).toEqual([...from, "Making the app's own Neon project", ...rest]);
+  expect(first.slice(0, 13)).toEqual([...from, "Making the app's own Neon project", ...rest]);
   const app = { ...APP, resources: { neonProject: "proj-1" } };
-  expect((await said((save) => deploy(env(), app, run(), save))).slice(0, 11)).toEqual([...from, "Backing up the prod database", ...rest]);
+  expect((await said((save) => deploy(env(), app, run(), save))).slice(0, 13)).toEqual([...from, "Backing up the prod database", ...rest]);
   const target = { kind: "preview" as const, pr: 4 };
   const preview = run({ target, ref: "feature", commit: PR_COMMIT });
   expect(await said((save) => deploy(env(), app, { ...preview }, save))).toEqual(expect.arrayContaining(["Making the branch previews keep their empty databases on", "Making the preview's empty database pr_4"]));
