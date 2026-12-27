@@ -58,11 +58,14 @@ describe("the instance's MCP tools", () => {
       "GET apps/notes": { runs: [run] },
       "GET apps": { apps: [{ name: "notes", last: run }] },
       "GET state": { notices: [{ id: "notes/prod", run }, { id: "source/notes", run: update }] },
-      "GET sources": { sources: [{ name: "notes", last: update }] },
+      "GET sources": { sources: [{ name: "notes", last: update }], look: run },
+      "GET runs": { runs: [run, update] },
+      "GET runs/u1": { run: update, updates: [update] },
+      "GET check": { runs: [run] },
       "GET sources/notes": { runs: [update] },
     });
     const errors = (value: unknown): string[] => (value && typeof value === "object" ? Object.entries(value).flatMap(([key, v]) => (key === "error" ? [String(v)] : errors(v))) : []);
-    for (const [name, count, args] of [["app", 1, { name: "notes" }], ["apps", 1, {}], ["state", 3, {}], ["sources", 2, {}], ["source", 2, { name: "notes" }]] as const) {
+    for (const [name, count, args] of [["app", 1, { name: "notes" }], ["apps", 1, {}], ["state", 3, {}], ["sources", 3, {}], ["source", 2, { name: "notes" }], ["runs", 3, {}], ["run", 4, { run: "u1" }], ["checks", 1, {}]] as const) {
       const found = errors((await tool(name, args)).answer);
       expect(found, name).toHaveLength(count);
       for (const error of found) {
