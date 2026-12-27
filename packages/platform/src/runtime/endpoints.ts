@@ -9,6 +9,7 @@ import { apiInput, bodyLimit, largestFile, openFiles, takesFiles } from "./uploa
 import { EndpointError, refusal } from "./endpoint-error.js";
 import { CREATE_UPLOAD, CreatedUpload, MAX_HELD_FILES, NewUpload, UPLOADS_PATH, type HeldUploads } from "./held-uploads.js";
 import type { AnyApp } from "./types.js";
+import { size, sizeBeside } from "./size.js";
 
 export type { AnyApp };
 
@@ -110,7 +111,7 @@ export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any
       serve: [...(overApi.length > 0 ? ["api" as const] : []), ...(overMcp ? ["mcp" as const] : [])],
       method: "POST",
       path: UPLOADS_PATH,
-      description: `Get a one-use URL for each file to send it straight from disk, for a file too large to put in a tool call as base64. Up to ${maxBytes} bytes a file and ${MAX_HELD_FILES} files. Then, within 15 minutes, send each with \`curl -T <file> "<url>"\`, which needs no header and answers with its bytes and sha256. Nothing is published by that: within an hour, call the tool that takes the file and pass { "upload": "<id>" } in its place.`,
+      description: `Get a one-use URL for each file to send it straight from disk, for a file too large to put in a tool call as base64. Up to ${size(maxBytes)} a file and ${MAX_HELD_FILES} files. Then, within 15 minutes, send each with \`curl -T <file> "<url>"\`, which needs no header and answers with its bytes and sha256. Nothing is published by that: within an hour, call the tool that takes the file and pass { "upload": "<id>" } in its place.`,
       input: z.object({ files: z.array(NewUpload).min(1).max(MAX_HELD_FILES) }),
       output: z.object({ uploads: z.array(CreatedUpload) }),
       access: { level },
@@ -333,7 +334,7 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
         return Response.json(await document);
       }
       const limit = limits.find((l) => l.method === request.method && l.pattern.test(pathname));
-      if (limit && length > limit.bytes) return Response.json({ error: `the request is ${length} bytes; this endpoint takes at most ${limit.bytes}` }, { status: 413 });
+      if (limit && length > limit.bytes) return Response.json({ error: `the request is ${sizeBeside(length, limit.bytes)}; this endpoint takes up to ${size(limit.bytes)}` }, { status: 413 });
       const { matched, response } = await handler.handle(request, { context: { app } });
       if (!matched || !response) return undefined;
       if (response.ok) return response;

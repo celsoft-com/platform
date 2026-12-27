@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { EndpointError } from "./endpoint-error.js";
 import { MAX_HELD_FILES, type HeldUploads } from "./held-uploads.js";
+import { size, sizeBeside } from "./size.js";
 
 // The most one upload may be: a Worker's request body limit on Cloudflare's free and Pro plans.
 export const MAX_UPLOAD = 100 * 1024 * 1024;
@@ -33,7 +34,7 @@ export function upload(options: UploadOptions = {}) {
   const types = options.types ?? [];
   if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_UPLOAD) throw new Error(`upload's maxBytes is a whole number of bytes from 1 to ${MAX_UPLOAD} (100 MB); got ${maxBytes}`);
   const schema = z.file().superRefine((file, ctx) => {
-    if (file.size > maxBytes) ctx.addIssue({ code: "custom", message: `the file is ${file.size} bytes; this takes at most ${maxBytes}` });
+    if (file.size > maxBytes) ctx.addIssue({ code: "custom", message: `the file is ${sizeBeside(file.size, maxBytes)}; this takes files up to ${size(maxBytes)}` });
     if (!allowed(types, file.type)) ctx.addIssue({ code: "custom", message: `the file's type ${JSON.stringify(file.type)} is not one of ${types.join(", ")}` });
   });
   uploads.set(schema.def.checks!.at(-1)!, { maxBytes, types });
@@ -132,7 +133,7 @@ export const mcpInput = (input: z.ZodType, held = false): z.ZodType =>
   asSent(input, ({ limits, list, description }) => {
     const max = Math.min(limits.maxBytes, MAX_MCP_UPLOAD);
     const base64 = z.object({ name: z.string().min(1).max(255), type: z.string().max(255).default(""), base64: z.string().max(base64Length(max)) });
-    const each = held ? `as base64 up to ${max} bytes, or as { upload }, the id create_upload gave for one sent to its URL, up to ${limits.maxBytes} bytes` : `as base64, up to ${max} bytes`;
+    const each = held ? `as base64 up to ${size(max)}, or as { upload }, the id create_upload gave for one sent to its URL, up to ${size(limits.maxBytes)}` : `as base64, up to ${size(max)}`;
     const what = list ? `files, each ${each}` : `a file, ${each}`;
     return { schema: held ? z.union([base64, HeldId]) : base64, description: description ? `${description} (${what})` : what };
   });
@@ -193,6 +194,6 @@ function decode(name: string, limits: Limits, sent: Base64File): File {
     throw new EndpointError(400, `${name}: base64 is not valid`);
   }
   const file = new File([bytes as BlobPart], sent.name, { type: sent.type });
-  if (file.size > MAX_MCP_UPLOAD && limits.maxBytes > MAX_MCP_UPLOAD) throw new EndpointError(413, `${name}: the file is ${file.size} bytes; over MCP this takes at most ${MAX_MCP_UPLOAD}`);
+  if (file.size > MAX_MCP_UPLOAD && limits.maxBytes > MAX_MCP_UPLOAD) throw new EndpointError(413, `${name}: the file is ${sizeBeside(file.size, MAX_MCP_UPLOAD)}; over MCP this takes files up to ${size(MAX_MCP_UPLOAD)}`);
   return file;
 }

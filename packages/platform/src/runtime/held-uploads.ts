@@ -4,6 +4,7 @@ import { hashToken } from "./access.js";
 import { EndpointError } from "./endpoint-error.js";
 import type { FilesBucket } from "./files.js";
 import { rows, type Db } from "./shared.js";
+import { size, sizeBeside } from "./size.js";
 
 // Files on their way to an endpoint, for a sender that cannot put them in the call itself, such as
 // an AI client's shell. A signed-in user creates an upload and gets an id and a one-use URL; the
@@ -48,7 +49,7 @@ const MEDIA_TYPE = /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+([ \t]*;[ \t]*[\w!#$&^.+-]+=("[
 export const NewUpload = z.object({
   name: z.string().min(1).max(255).regex(/^\P{Cc}+$/u, "has control characters").describe("The file's name, or its path below the place it goes, such as icons/a.png"),
   type: z.string().max(255).regex(MEDIA_TYPE, "is a media type such as text/javascript").describe("Its media type, such as video/mp4 or text/javascript; the file is stored and served as this"),
-  bytes: z.int().min(0).describe("Its exact size"),
+  bytes: z.int().min(0).describe("Its exact size in bytes"),
   sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, "is 64 hex digits").describe("Its SHA-256 in hex, as `shasum -a 256 <file>` prints it"),
 });
 export type NewUpload = z.output<typeof NewUpload>;
@@ -98,7 +99,7 @@ export function createHeldUploads({ db, bucket, origin, secure }: HeldUploadsPla
       const userId = await caller();
       if (!userId) throw new EndpointError(401, "sign in first");
       const big = files.find((f) => f.bytes > maxBytes);
-      if (big) throw new EndpointError(413, `${big.name} is ${big.bytes} bytes; this app takes files of at most ${maxBytes}`);
+      if (big) throw new EndpointError(413, `${big.name} is ${sizeBeside(big.bytes, maxBytes)}; this app takes files up to ${size(maxBytes)}`);
       await clean(db(), bucket);
       const made = await Promise.all(
         files.map(async (file) => {
@@ -112,7 +113,7 @@ export function createHeldUploads({ db, bucket, origin, secure }: HeldUploadsPla
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`platform_upload ${userId}`}, 0))`);
         const [held] = await rows<{ files: string; bytes: string }>(tx, sql`select count(*) as files, coalesce(sum(bytes), 0) as bytes from platform_upload where user_id = ${userId} and origin = ${origin} and not ${EXPIRED}`);
         if (Number(held!.files) + files.length > MAX_HELD_FILES || Number(held!.bytes) + total > MAX_HELD_BYTES) {
-          throw new EndpointError(429, `you may have ${MAX_HELD_FILES} uploads and ${MAX_HELD_BYTES} bytes waiting at once, and have ${held!.files} and ${held!.bytes}; use those, or wait up to an hour for them to expire`);
+          throw new EndpointError(429, `you may have ${MAX_HELD_FILES} uploads and ${size(MAX_HELD_BYTES)} waiting at once, and have ${held!.files} and ${sizeBeside(Number(held!.bytes), MAX_HELD_BYTES)}, with ${files.length} and ${size(total)} more asked for; use those, or wait up to an hour for them to expire`);
         }
         const values = made.map((u) => sql`(${u.id}, ${userId}, ${origin}, ${u.hash}, ${u.name}, ${u.type.toLowerCase()}, ${u.bytes}, ${u.sha256.toLowerCase()})`);
         await tx.execute(sql`insert into platform_upload (id, user_id, origin, secret_hash, name, type, bytes, sha256) values ${sql.join(values, sql`, `)}`);
@@ -188,7 +189,7 @@ export async function receiveUpload(request: Request, url: URL, { db, bucket, or
   try {
     const length = request.headers.get("content-length");
     if (length === null && request.body) throw new EndpointError(411, "send the file with its Content-Length, as `curl -T <file>` does");
-    if (Number(length ?? 0) !== bytes) throw new EndpointError(Number(length) > bytes ? 413 : 400, `this file is ${Number(length ?? 0)} bytes; the upload was created for ${bytes}`);
+    if (Number(length ?? 0) !== bytes) throw new EndpointError(Number(length) > bytes ? 413 : 400, `this file is ${sizeBeside(Number(length ?? 0), bytes)}; the upload was created for ${size(bytes)}`);
     sent = true;
     try {
       await bucket.put(upload.id, request.body ?? "", { sha256: upload.sha256 });

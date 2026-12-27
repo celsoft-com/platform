@@ -1,6 +1,7 @@
 import { EndpointError } from "./endpoint-error.js";
 import { HeldFile } from "./held-uploads.js";
 import { query, type QueryOptions, type QueryResult } from "./jsonpath.js";
+import { size, sizeBeside } from "./size.js";
 
 // The subset of Cloudflare's R2Bucket binding the helper uses, so the runtime needs no Workers types.
 export interface FilesBucket {
@@ -109,7 +110,7 @@ export function createFiles(env: FilesBindings): Files {
       if (!object) return null;
       if (object.size > QUERY_FILE_LIMIT) {
         await object.body.cancel();
-        throw new EndpointError(413, `${path} is ${object.size} bytes; a query reads files of at most ${QUERY_FILE_LIMIT}`);
+        throw new EndpointError(413, `${path} is ${sizeBeside(object.size, QUERY_FILE_LIMIT)}; a query reads files up to ${size(QUERY_FILE_LIMIT)}`);
       }
       let data: unknown;
       try {

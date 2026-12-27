@@ -36,7 +36,7 @@ describe("Uploads", () => {
   it("U2: a file over maxBytes or of another type is a 400 before the handler runs", async () => {
     const big = await call("put", { path: "/x", count: 1, file: image("01234567890") }).catch((e: unknown) => e);
     expect((big as EndpointError).status).toBe(400);
-    expect((big as EndpointError).message).toMatch(/at most 10/);
+    expect((big as EndpointError).message).toMatch(/up to 10 bytes/);
     const text = await call("put", { path: "/x", count: 1, file: image("hi", "text/plain") }).catch((e: unknown) => e);
     expect((text as EndpointError).message).toMatch(/not one of image\/\*/);
   });
@@ -57,7 +57,7 @@ describe("Uploads", () => {
     const args = await filesFromMcp(input, sent as Record<string, unknown>);
     expect(args.file).toBeInstanceOf(File);
     expect((args.file as File).name).toBe("a.png");
-    await expect(filesFromMcp(input, { file: { name: "a", type: "image/png", base64: btoa("01234567890") } })).rejects.toThrow(/at most 10/);
+    await expect(filesFromMcp(input, { file: { name: "a", type: "image/png", base64: btoa("01234567890") } })).rejects.toThrow(/up to 10 bytes/);
     await expect(filesFromMcp(input, { file: { name: "a", type: "text/plain", base64: btoa("x") } })).rejects.toThrow(/not one of/);
     expect((mcpInput(z.object({ f: upload({ maxBytes: 50 * 1024 * 1024 }) })) as z.ZodObject).safeParse({ f: { name: "a", base64: "A".repeat(8 * 1024 * 1024) } }).success).toBe(false);
   });

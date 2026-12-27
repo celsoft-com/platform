@@ -159,7 +159,7 @@ describe("Held uploads", () => {
     const { body } = await create(p, [about("a.txt", "text/plain", "hello")]);
     const [u] = body.uploads;
     expect((await put(u.url, "jello")).status).toBe(422);
-    expect((await put(u.url, "hello and more")).status).toBe(413);
+    expect(await put(u.url, "hello and more")).toMatchObject({ status: 413, body: { error: "this file is 14 bytes; the upload was created for 5 bytes" } });
     expect((await put(u.url, "hi")).status).toBe(400);
     // A length that lies about the bytes sent.
     expect((await put(u.url, "hello and more", { headers: { "content-length": "5" } })).status).toBe(422);
@@ -223,7 +223,7 @@ describe("Held uploads", () => {
     const text = await sent(p, "a.txt", "text/plain", "hello");
     expect(await post("/api/picture", { file: { upload: text } }, p)).toMatchObject({ status: 400, body: { error: expect.stringMatching(/not one of image/) } });
     const big = await sent(p, "big.png", "image/png", "x".repeat(101));
-    expect(await post("/api/picture", { file: { upload: big } }, p)).toMatchObject({ status: 400, body: { error: expect.stringMatching(/at most 100/) } });
+    expect(await post("/api/picture", { file: { upload: big } }, p)).toMatchObject({ status: 400, body: { error: expect.stringMatching(/takes files up to 100 bytes/) } });
     expect((await post("/api/docs/not-mine/file", { file: { upload: text } }, p)).status).toBe(404);
     failOn = "a.txt";
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -270,7 +270,14 @@ describe("Held uploads", () => {
     }
     const { sha256: _, ...unhashed } = about("a.txt", "text/plain", "x");
     expect((await create(p, [unhashed])).status).toBe(400);
+  });
+
+  it("H13b: a file too large is refused in sizes people read, far over the limit and one byte over", async () => {
+    const p = await person();
+    const refused = async (bytes: number) => (await create(p, [{ ...about("big.mp4", "video/mp4", "x"), bytes }])).body.error;
     expect((await create(p, [{ ...about("a.txt", "text/plain", "x"), bytes: 10 * 1024 * 1024 + 1 }])).status).toBe(413);
+    expect(await refused(140 * 1024 * 1024)).toBe("big.mp4 is 140 MB; this app takes files up to 10 MB");
+    expect(await refused(10 * 1024 * 1024 + 1)).toBe("big.mp4 is 10 MB and 1 byte; this app takes files up to 10 MB");
   });
 
   it("H14: no route, app.files or app.env reaches a held file, and the URL answers nothing but a PUT", async () => {
