@@ -65,6 +65,24 @@ describe("auth rate limits", () => {
     expect((await send("/api/auth/sign-in/email", { email: owner.email, password: PASSWORD }, { ip: "198.51.100.2", env: limits })).status).toBe(200);
   });
 
+  it("password guesses from one IPv6 network count as one client's, whichever address sends each", async () => {
+    const limits = { AUTH_LIMIT: limiter(10), AUTH_CLIENT_LIMIT: limiter(100) };
+    const guess = async (ip: string) => (await send("/api/auth/sign-in/email", { email: owner.email, password: "wrong-password" }, { ip, env: limits })).status;
+    const answers: number[] = [];
+    for (let i = 1; i <= 150; i++) answers.push(await guess(`2001:db8:1:2::${i.toString(16)}`));
+    expect(answers).toEqual([...Array(10).fill(401), ...Array(140).fill(429)]);
+    expect(await guess("2001:db8:1:2:a:b:c:d")).toBe(429);
+    expect(await guess("2001:db8:1:3::1")).toBe(401);
+  }, 30_000);
+
+  it("one IPv6 network has one ceiling across every account it tries", async () => {
+    const limits = { AUTH_LIMIT: limiter(10), AUTH_CLIENT_LIMIT: limiter(3) };
+    const guess = async (ip: string) => (await send("/api/auth/sign-in/email", { email: address(), password: "x-password" }, { ip, env: limits })).status;
+    for (let i = 1; i <= 3; i++) expect(await guess(`2001:db8::${i}`)).toBe(401);
+    expect(await guess("2001:db8:0:0:9::1")).toBe(429);
+    expect(await guess("2001:db8:0:1::1")).toBe(401);
+  });
+
   it("one address has a ceiling across every account it tries", async () => {
     const limits = { AUTH_LIMIT: limiter(10), AUTH_CLIENT_LIMIT: limiter(3) };
     for (let i = 0; i < 3; i++) expect((await send("/api/auth/sign-in/email", { email: address(), password: "x-password" }, { ip: "198.51.100.3", env: limits })).status).toBe(401);

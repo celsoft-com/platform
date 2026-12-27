@@ -177,6 +177,14 @@ describe("rate limit", () => {
     expect(keys).toEqual(["address 203.0.113.7"]);
   });
 
+  it("counts an IPv6 address as its /64 network, however it is written", async () => {
+    const { keys, API_LIMIT } = limiter(() => true);
+    for (const ip of ["2001:db8:1:2::1", "2001:db8:1:2:a:b:c:d", "2001:db8::1", "2001:db8:0:0:a::2", "::1", "2001:db8:1:3::"]) {
+      await app.fetch(new Request("https://x/api/things", { headers: { "cf-connecting-ip": ip } }), { API_LIMIT }, fakeCtx().ctx);
+    }
+    expect(keys).toEqual(["2001:db8:1:2", "2001:db8:1:2", "2001:db8:0:0", "2001:db8:0:0", "0:0:0:0", "2001:db8:1:3"].map((network) => `address ${network}::/64`));
+  });
+
   it("never counts static paths, and lets callers under the limit through", async () => {
     const { keys, API_LIMIT } = limiter(() => true);
     expect((await app.fetch(new Request("https://x/api/things"), { API_LIMIT }, fakeCtx().ctx)).status).toBe(200);
@@ -211,6 +219,9 @@ describe("rate limit", () => {
       expect(keys).toEqual([]);
       expect(queries).toEqual([]);
       expect((await send(API_LIMIT, "fake-3", "198.51.100.10")).status).toBe(401);
+      expect((await send(API_LIMIT, "fake-4", "2001:db8:5:6::1")).status).toBe(401);
+      expect((await send(API_LIMIT, "fake-5", "2001:db8:5:6::2")).status).toBe(429);
+      expect((await send(API_LIMIT, "fake-6", "2001:db8:5:7::1")).status).toBe(401);
     });
   });
 });

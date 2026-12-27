@@ -43,6 +43,18 @@ export interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+// The client a limit counts: its IPv4 address, or its IPv6 network, since one IPv6 customer holds at
+// least a whole /64 and could send every request from a new address of it.
+export function clientAddress(request: Request): string {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (!ip.includes(":")) return ip;
+  const [head = "", tail] = ip.split("::");
+  const groups = head ? head.split(":") : [];
+  const end = tail ? tail.split(":") : [];
+  while (groups.length + end.length < 8) groups.push("0");
+  return `${[...groups, ...end].slice(0, 4).join(":")}::/64`;
+}
+
 // Guessing passwords is limited per account from each address, so posts from elsewhere never lock
 // its owner out; asking for confirmation mail again, per address mailed; signing up, resetting, and
 // the routes that take the signed-in person's password again, per client. Every client also has one
@@ -60,7 +72,7 @@ const LIMITED: Record<string, "email and ip" | "email" | "ip"> = {
 export async function rateLimited(request: Request, pathname: string, limiter: RateLimiter | undefined, clientLimiter?: RateLimiter): Promise<boolean> {
   const by = LIMITED[pathname];
   if (!limiter || !by || request.method !== "POST") return false;
-  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const ip = clientAddress(request);
   if (clientLimiter && !(await clientLimiter.limit({ key: `auth ${ip}` })).success) return true;
   let subject = ip;
   if (by !== "ip") {

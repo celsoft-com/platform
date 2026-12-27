@@ -3,7 +3,7 @@ import { and, eq, sql as drizzleSql } from "drizzle-orm";
 import { apikey, user } from "../schema.js";
 import { hashToken, LEVELS, type Level } from "./access.js";
 import { AUTH_PATH } from "./auth.js";
-import type { RateLimiter } from "./guard.js";
+import { clientAddress, type RateLimiter } from "./guard.js";
 import type { Session } from "./types.js";
 
 // Personal API tokens: who a token proves, the rate limit it spends, and the token routes the
@@ -23,7 +23,7 @@ export function methodLevel(method: string): Level {
 
 export const tooMany = () => Response.json({ error: "too many requests; slow down" }, { status: 429, headers: { "retry-after": "60" } });
 
-export const callerAddress = (request: Request) => `address ${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+export const callerAddress = (request: Request) => `address ${clientAddress(request)}`;
 
 // The API token a request carries, when tokens are on: on /api/ outside /api/auth/, where a
 // token can never make more tokens or change the account, and on page reads.
