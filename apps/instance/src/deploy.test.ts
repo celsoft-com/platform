@@ -116,8 +116,8 @@ describe("deploying to prod", () => {
   });
 
   test("a second deploy keeps the secrets and the Durable Object migration it already has", async () => {
-    await deploy(env(), APP, run(), async () => {});
-    const app = { ...APP, resources: { neonProject: "proj-1", region: "aws-us-east-2" } };
+    const { patch } = await deploy(env(), APP, run(), async () => {});
+    const app = { ...APP, ...patch };
     const r = run({ id: "r2" });
     await deploy(env(), app, r, async () => {});
     expect(binding("secret_text")).toEqual([]);

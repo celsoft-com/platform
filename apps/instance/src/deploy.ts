@@ -195,9 +195,16 @@ async function checkStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run)
     }
     if ("wait" in answer) return answer;
     why = answer.deploy;
+  } else if (run.target.kind === "preview" && !app.previews.includes(run.target.pr)) {
+    // Its pull request closed while this waited its turn; made again, nothing would ever clean it up.
+    await say.done(`${nameOf(app.name, run.target)} was removed, so there is nothing to check.`);
+    return false;
   } else why = [app.deployed || run.target.kind === "preview" ? OLDER : "it has not deployed yet"];
   await say.done(`${nameOf(app.name, run.target)} needs a new deploy: ${why.join("; ")}. This goes on with it.`);
   run.kind = "deploy";
+  // What the app holds now, which may be newer than when this was queued.
+  const now = facts ?? (run.target.kind === "prod" ? app.deployed : undefined);
+  if (now) Object.assign(run, { ref: now.ref, commit: now.commit });
   progress.carry = {};
   // The caller goes on to the step after this one: a deploy's first.
   progress.step = -1;
@@ -274,7 +281,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   // Email first: a sending domain Resend has no room for stops the run before anything changes.
   if (f.email) {
-    const { mail, token } = await prepareEmail(env, app, f, target, workerSecrets.includes("EMAIL_API_KEY"), say);
+    const { mail, token } = await prepareEmail(env, app, f, target, workerSecrets.includes("EMAIL_API_KEY") ? factsOf({ ...app, ...patch }, target)?.mail ?? undefined : undefined, say);
     carry.mail = mail;
     if (token) generated.EMAIL_API_KEY = token;
   }
@@ -318,7 +325,7 @@ async function migrate({ env, run, say, carry }: Step): Promise<void> {
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
 
-async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<void> {
+async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const builder = env.builder(run.id);
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
@@ -367,6 +374,8 @@ async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<vo
   await cf.uploadScript(account, n.worker, form);
   patch.setups = { ...app.setups, [targetKey(run.target)]: facts };
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
+  // Only now that the Worker has its key is any before it needless.
+  if (facts.mail?.key) await dropKeys(env.resend!, [hostname], facts.mail.key).catch((error: Error) => say.warn(`Could not delete the app's sending keys from before: ${error.message}`));
   await builder.destroy().catch(() => undefined);
 }
 

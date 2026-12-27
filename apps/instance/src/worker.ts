@@ -3,11 +3,11 @@
 
 import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
-import { deployEnv, type AppContext } from "./app-routes.ts";
+import { appStep, deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import { runChecks } from "./checks.ts";
 import type { Secrets } from "./complete.ts";
-import { runStep, sameTarget, type Progress, type Run } from "./deploy.ts";
+import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
 import { readRelease } from "./release.ts";
 import { advance, enqueue, runs } from "./runs.ts";
@@ -160,13 +160,9 @@ export class AppRuns extends DurableObject<Env> {
       ended: async (run, { patch }) => void (Object.keys(patch).length && (await state.patchApp(run.app, patch))),
       step: async (run, progress, save) => {
         const record = await state.read();
-        const app = await state.app(run.app);
-        if (!record || !app) throw new Error(`${run.app} is no longer an app here.`);
-        const source = await state.source(app.source);
-        if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
+        if (!record) throw new Error("the instance's record could not be read");
         const host = (await this.ctx.storage.get<string>("host")) ?? "";
-        const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
-        return runStep(env, { ...app, repo: source.repo }, run, save, progress);
+        return appStep(context(this.env, host), record, host, run, save, progress);
       },
     });
   }

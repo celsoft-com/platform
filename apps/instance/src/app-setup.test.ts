@@ -216,6 +216,60 @@ describe("an app's setup", () => {
     expect((await check()).done.at(-1)).toBe("Everything the app needs is in place now.");
   });
 
+  const preview = { kind: "preview", pr: 4 } as const;
+  const previewed = async () => expect((await drive(newRun({ target: preview, ref: "feature", commit: "b".repeat(40) }))).state).toBe("done");
+
+  test("a preview cleaned up while its check waited its turn is not made again", async () => {
+    await previewed();
+    await drive(newRun({ kind: "cleanup", target: preview }));
+    world.calls = [];
+    expect(await check({ target: preview })).toMatchObject({ state: "done", kind: "check", done: ["pages's preview 4 was removed, so there is nothing to check."] });
+    expect(writes()).toEqual([]);
+  });
+
+  test("a preview that emails from a domain prod has left is deployed again, and that domain never made again", async () => {
+    world.files["platform.jsonc"] = world.files["platform.jsonc"]!.replace(/\}\s*$/, ', "previews": { "sendEmailTo": ["ann@example.com"] } }');
+    await previewed();
+    expect(app.setups!["pr-4"]!.mail).toMatchObject({ key: expect.any(String) });
+    world.mailDomains = [{ id: "md-new", name: "mail.acme.dev", status: "verified", records: [] }];
+    await save({ sending: "mail.acme.dev" });
+    const run = await check({ target: preview });
+    expect(run).toMatchObject({ state: "done", kind: "deploy" });
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["mail.acme.dev"]);
+    expect(app.setups!["pr-4"]!.mail!.from).toBe("mail.acme.dev");
+  });
+
+  test("a check that goes on as a deploy deploys what the app holds then, not when it was queued", async () => {
+    const newer = "d".repeat(40);
+    await save({ setups: { prod: { ...app.setups!.prod!, commit: newer, at: "2026-12-28T00:00:00.000Z" } } });
+    expect(await check({ commit: COMMIT })).toMatchObject({ kind: "deploy", commit: newer });
+  });
+
+  test("an address the super admin chose to take over is taken by the check's deploy, not left to a person", async () => {
+    world.domains = [{ id: "x", hostname: "pages.acme.dev", service: "old-site", zone_id: "z1" }];
+    await save({ takeOver: "old-site" });
+    expect(await check()).toMatchObject({ state: "done", kind: "deploy" });
+    expect(world.domains.map((d) => d.service)).toEqual(["pages"]);
+  });
+
+  test("a sending key whose token was lost with a failed deploy is made again, and the one in use kept until then", async () => {
+    const used = app.setups!.prod!.mail!.key;
+    // As the version before left it: nothing says which key the Worker holds.
+    await save({ setups: undefined });
+    builder.failAt = "/build";
+    expect((await drive(newRun({ id: "r3" }))).state).toBe("failed");
+    expect(world.keys.map((k) => k.id)).toContain(used);
+    builder.failAt = undefined;
+    expect((await drive(newRun({ id: "r4" }))).state).toBe("done");
+    const [key, ...others] = world.keys;
+    expect(others).toEqual([]);
+    expect(key!.id).toBe(app.setups!.prod!.mail!.key);
+    expect(world.calls.filter((c) => c.url.pathname === "/api-keys" && c.method === "POST")).toHaveLength(2);
+    // Known to be held, it is not made again.
+    await drive(newRun({ id: "r5" }));
+    expect(world.keys.map((k) => k.id)).toEqual([key!.id]);
+  });
+
   test("a preview's setup is checked and put back as prod's is", async () => {
     const target = { kind: "preview", pr: 4 } as const;
     expect((await drive(newRun({ target, ref: "feature", commit: "b".repeat(40) }))).state).toBe("done");
@@ -277,6 +331,13 @@ describe("the end of a deploy", () => {
     const { failed } = await first();
     expect(failed).toBe("After the deploy, the Worker pages has no binding UPLOADS. Cloudflare took the upload without saying why; deploy again.");
     expect(world.calls.filter((c) => c.url.pathname.endsWith("/scripts/pages/settings"))).toHaveLength(LOOKS);
+  });
+
+  test("Resend failing for a moment when asked to verify does not fail it", async () => {
+    world.mailDomains[0]!.status = "pending";
+    world.refuse.set("POST /verify", { status: 503, message: "busy" });
+    let looks = 0;
+    expect((await first({ sleep: async () => void (++looks > 1 && world.refuse.clear()) })).failed).toBeUndefined();
   });
 
   test("waits for Resend to verify a new sending domain, and says so if it does not", async () => {

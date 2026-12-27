@@ -1,10 +1,10 @@
 // An update of the instance bringing its apps along, the scheduled check and what every admin page then
 // shows, over the same fakes a deploy runs on, with each app's own runs really run.
 import { beforeEach, describe, expect, test } from "vitest";
-import { appRoute, deployEnv, newRun, type AppContext } from "./app-routes.ts";
+import { appRoute, appStep, deployEnv, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED, runChecks } from "./checks.ts";
-import { runStep, type Progress, type Run } from "./deploy.ts";
+import { type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
@@ -48,6 +48,9 @@ const ctx = (): AppContext => ({
 
 const env = async (app: string) => ({ ...deployEnv(ctx(), record, HOST, await apps.secrets(app)), now: () => new Date(clock) });
 
+// What happens while a run says something, as an admin's change meanwhile.
+let during: ((run: Run) => Promise<void>) | undefined;
+
 // Runs whatever is queued, each app's runs and the instance's updates side by side, to the end.
 const storages = new Map<string, MemoryStorage>();
 const storage = (key: string) => storages.get(key) ?? storages.set(key, new MemoryStorage()).get(key)!;
@@ -63,7 +66,7 @@ async function settle(limit = 3_000) {
         now: () => clock,
         start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
         ended: async (run, { patch }) => void (await apps.patch(run.app, patch)),
-        step: async (run, progress, save) => runStep(await env(run.app), { ...(await apps.get(run.app))!, repo: SOURCE.repo }, run, save, progress),
+        step: async (run, progress, save) => appStep(ctx(), record, HOST, run, async (r) => (await during?.(r), save(r)), progress),
       });
       apps.history.set(app.name, (await storage(app.name).get<Run[]>("runs"))!);
     }
@@ -87,7 +90,7 @@ const last = async (app: string) => (await apps.runs(app)).at(-1)!;
 const shown = (who = SUPER) => notices(ctx(), record, who);
 // An update of the instance whose new version runs already: what is left of any, however it came.
 async function update() {
-  await queueUpdate(ctx(), NAME, "ann@example.com", "v2", true, true);
+  await queueUpdate(ctx(), NAME, "ann@example.com", "v2", true, version);
   await settle();
   return (await apps.updates(NAME)).at(-1)!;
 }
@@ -103,6 +106,7 @@ beforeEach(async () => {
   world = new World();
   apps = new MemoryApps();
   storages.clear();
+  during = undefined;
   version = "a".repeat(40);
   clock = Date.now();
   record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "aud", host: HOST, repo: { owner: "acme", name: NAME, branch: "main" }, source: { ref: "v1", commit: version }, convergedOn: version };
@@ -199,10 +203,34 @@ describe("the scheduled check", () => {
     await runChecks(ctx());
     await settle();
     expect(world.buckets.has("blog--uploads")).toBe(true);
-    expect((await apps.updates(NAME)).map((u) => [u.converging, u.state, u.by])).toEqual([[true, "done", "the instance"]]);
+    expect((await apps.updates(NAME)).map((u) => [u.converging, u.state, u.by])).toEqual([[version, "done", "the instance"]]);
     expect(record.convergedOn).toBe(version);
     await runChecks(ctx());
     expect(await apps.updates(NAME)).toHaveLength(1);
+  });
+
+  test("an update of its own that never gets a build machine is tried once and shown, and the apps are compared still", async () => {
+    version = "b".repeat(40);
+    world.containerApps = [];
+    world.buckets.delete("blog--uploads");
+    for (let i = 0; i < 3; i++) {
+      await runChecks(ctx());
+      await settle();
+    }
+    expect((await apps.updates(NAME)).map((u) => u.state)).toEqual(["failed"]);
+    expect((await shown()).map((n) => n.title)).toEqual(["This instance was not updated", "blog is not set up as it should be"]);
+  });
+
+  test("compares an app as its last run left it, though that ended after the check began", async () => {
+    const list = apps.list.bind(apps);
+    const stale = structuredClone(await list());
+    clock += 60_000;
+    await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await settle();
+    apps.list = async () => stale.map((a) => ({ ...a, setups: { prod: { ...a.setups!.prod!, commit: "0".repeat(40) } } }));
+    await runChecks(ctx());
+    apps.list = list;
+    expect(await shown()).toEqual([]);
   });
 
   test("leaves an app alone while a run works on it", async () => {
@@ -258,6 +286,25 @@ describe("a failed run", () => {
     await settle();
     expect(await shown()).toEqual([]);
   });
+});
+
+test("an address changed again while a deploy still waits on email is moved to, and the one between retired", async () => {
+  const move = async (from: string, to: string) => apps.patch("blog", { address: to, moved: [...((await apps.get("blog"))!.moved ?? []), { address: from, zone: { id: "z1", name: "acme.dev" } }] });
+  await move("blog.acme.dev", "b.acme.dev");
+  world.mailDomains[0]!.status = "pending";
+  world.verifies = false;
+  during = async (run) => {
+    if (!run.doing?.what.startsWith("Waiting: Resend")) return;
+    during = undefined;
+    await move("b.acme.dev", "c.acme.dev");
+    world.mailDomains[0]!.status = "verified";
+  };
+  await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+  await settle();
+  expect(during).toBeUndefined();
+  await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+  await settle();
+  expect(world.domains.map((d) => d.hostname).sort()).toEqual(["c.acme.dev", "pages.acme.dev"]);
 });
 
 test("a preview the app does not have is not repaired", async () => {

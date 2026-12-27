@@ -64,7 +64,7 @@ export interface UpdateView extends RunRecord {
   // Each app's deploy, or the check that brings it, or a preview of it, along.
   deploys?: { app: string; pr?: number; run?: RunView }[];
   // Only brings every app to the version the instance runs already.
-  converging?: boolean;
+  converging?: string;
   link?: { label: string; url: string };
   // Set when it takes up what a failed update before it merged.
   again?: string;

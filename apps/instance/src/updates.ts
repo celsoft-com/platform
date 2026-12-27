@@ -21,8 +21,8 @@ export interface Update extends RunRecord {
   instance?: true;
   // The commit an update before this one merged and did not get live everywhere, to finish.
   again?: string;
-  // Only brings every app to the version the instance already runs, as after one that came by a push.
-  converging?: true;
+  // Only brings every app to the version the instance already runs, this one, as after it came by a push.
+  converging?: string;
   // The deploys the merge's push started, each app's run once it has one, and then the checks that bring
   // each app, and each preview of it, to how it should be set up.
   deploys?: { app: string; pr?: number; check?: true; run?: string }[];
@@ -105,12 +105,12 @@ export async function gitInput(ctx: AppContext, { from, into, found, base, by }:
 }
 
 // Queues an update of a Source, or answers with the one already under way, so asking twice updates once.
-export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging = false): Promise<{ update: Update; already: boolean }> {
+export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging?: string): Promise<{ update: Update; already: boolean }> {
   const last = (await ctx.apps.updates(source)).at(-1);
   // One that only brings the apps along never stands in for an update asked for, which goes after it.
   if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
   const again = last?.state === "failed" ? (last.commit ?? last.again) : undefined;
-  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(converging ? { converging: true } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
 }

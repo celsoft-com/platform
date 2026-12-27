@@ -5,12 +5,12 @@ import { factsOf, nameOf, targetKey } from "./app-setup.ts";
 import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
-import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
+import { remove, runStep, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
-import { active } from "./runs.ts";
+import { active, type Wait } from "./runs.ts";
 import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
@@ -68,6 +68,21 @@ export const random = (bytes: number) => [...crypto.getRandomValues(new Uint8Arr
 export function newRun(app: string, kind: Run["kind"], target: Run["target"], ref: string, by: string, commit?: string): Run {
   const id = `${Date.now().toString(36)}-${random(4)}`;
   return { id, app, kind, target, ref, ...(commit ? { commit } : {}), by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+}
+
+// The next step of an app's run, on the app as it is now. What a step made is kept on the app as it ends,
+// so a later one that waits long never undoes what an admin changed meanwhile.
+export async function appStep(ctx: AppContext, record: InstanceRecord, host: string, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
+  const app = await ctx.apps.get(run.app);
+  if (!app) throw new Error(`${run.app} is no longer an app here.`);
+  const source = await ctx.apps.source(app.source);
+  if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
+  const more = await runStep(deployEnv(ctx, record, host, await ctx.apps.secrets(app.name)), { ...app, repo: source.repo }, run, save, progress);
+  if (more === true && Object.keys(progress.patch).length) {
+    await ctx.apps.patch(app.name, progress.patch);
+    progress.patch = {};
+  }
+  return more;
 }
 
 // A run that compares the app, or one of its previews, with how it should be set up and puts right what is

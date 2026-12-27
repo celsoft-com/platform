@@ -3,10 +3,10 @@
 // the scheduled check compares. docs/design.md section 16, Converging, is the design.
 
 import { z } from "zod";
-import { names, type App, type Target } from "./apps.ts";
+import { names, ownMail, type App, type Target } from "./apps.ts";
 import { CloudflareFailure, EXPIRY_RULE, MissingPermission, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv, Wrangler } from "./deploy.ts";
-import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, expiry, fromAddress, hostnameOf, list, mailOwner, missingMailRecords, notOurs, sendingKey, sendKeyName, type Bucket } from "./resources.ts";
+import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, list, mailOwner, missingMailRecords, notOurs, sendingKey, sendKeyName, type Bucket } from "./resources.ts";
 import type { Say, Wait } from "./runs.ts";
 
 // What an app's last deploy learned from its config and its build, kept on the app, from which its
@@ -173,7 +173,10 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
       else problems.push({ what, by: "deploy" });
     }
     await lookAddress(env, app, target, worker, hostname, problems);
-    if (setup.sending) await lookSending(env, app, setup, facts, held.has("EMAIL_API_KEY"), problems);
+    // A preview emails from the domain prod does, which may have changed, and gone, since its own deploy.
+    const from = app.sending ?? ownMail(app);
+    if (target.kind === "preview" && setup.sending && facts.mail!.from !== from) problems.push({ what: `the Worker ${worker} sends email from ${facts.mail!.from}, and ${app.name} from ${from} now`, by: "deploy" });
+    else if (setup.sending) await lookSending(env, app, setup, facts, held.has("EMAIL_API_KEY"), problems);
   }
 
   if (setup.admins.length && env.access) {
@@ -232,7 +235,12 @@ async function lookBucket(env: DeployEnv, bucket: Bucket, problems: Problem[]): 
 async function lookAddress(env: DeployEnv, app: App, target: Target, worker: string, hostname: string, problems: Problem[]): Promise<void> {
   const { cf, account } = env;
   const served = (await cf.domains(account, hostname)).find((d) => d.hostname === hostname)?.service;
-  if (served && served !== worker) problems.push({ what: `${hostname} serves the Worker ${served}, not ${worker}`, by: "person", todo: `Remove it from ${served} in Cloudflare, or give the app another address${target.kind === "prod" && app.takeOver === served ? "; the app's next deploy takes it over" : ""}.` });
+  if (served && served !== worker) {
+    const what = `${hostname} serves the Worker ${served}, not ${worker}`;
+    // Only a deploy takes an address over, once the super admin has confirmed it.
+    if (target.kind === "prod" && app.takeOver === served) problems.push({ what, by: "deploy" });
+    else problems.push({ what, by: "person", todo: `Remove it from ${served} in Cloudflare, or give the app another address.` });
+  }
   if (!served) {
     problems.push({
       what: `${hostname} does not reach the Worker ${worker}: its address and DNS record are missing`,
@@ -276,7 +284,7 @@ async function lookSending(env: DeployEnv, app: App, setup: Setup, facts: Facts,
     what: `${setup.worker}'s own key for sending email from ${name} is missing`,
     by: "now",
     fix: async () => {
-      const made = await sendingKey(resend, setup.hostname, domain, false);
+      const made = await sendingKey(resend, setup.hostname, domain, undefined);
       try {
         await env.cf.setSecret(env.account, setup.worker, "EMAIL_API_KEY", made.token!);
       } catch (error) {
@@ -285,6 +293,7 @@ async function lookSending(env: DeployEnv, app: App, setup: Setup, facts: Facts,
         throw error;
       }
       facts.mail = { ...mail, domain: domain.id, key: made.key };
+      await dropKeys(resend, [setup.hostname], made.key);
       return `Made ${setup.worker} a new key for sending email from ${name} (${key}), since its own was missing.`;
     },
   });
@@ -340,8 +349,13 @@ export async function settle(env: DeployEnv, app: App, target: Target, facts: Fa
   for (const p of problems) {
     if (at.tried.includes(p.what)) continue;
     if (p.by === "waiting") {
-      await p.ask?.();
-      at.tried.push(p.what);
+      try {
+        await p.ask?.();
+        at.tried.push(p.what);
+      } catch (error) {
+        // Asked again at the next look, which the wait has anyway.
+        if (!momentary(error)) throw error;
+      }
     }
     if (p.by !== "now") continue;
     await say.doing(`Putting right: ${p.what}`);

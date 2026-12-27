@@ -4,7 +4,7 @@
 
 import { compare, targetKey, targetsOf } from "./app-setup.ts";
 import { deployEnv, type AppContext } from "./app-routes.ts";
-import type { App, Target } from "./apps.ts";
+import type { Target } from "./apps.ts";
 import { momentary, SetupError } from "./cloudflare.ts";
 import { claimed, secureAccessApp } from "./complete.ts";
 import { finishAll } from "./emptying.ts";
@@ -48,11 +48,13 @@ async function guarded(ctx: AppContext, what: string, check: () => Promise<unkno
 // Whether the instance is bringing its apps to its version, which it starts when it runs one it has not yet.
 async function converging(ctx: AppContext, record: InstanceRecord): Promise<boolean> {
   if (!ctx.release || !record.repo) return false;
-  if (active((await ctx.apps.updates(record.repo.name)).at(-1))) return true;
+  const last = (await ctx.apps.updates(record.repo.name)).at(-1);
+  if (active(last)) return true;
   const release = releaseId(await ctx.release());
-  if (record.convergedOn === release) return false;
+  // One that stopped before it reached the apps is shown, with Try again; the apps are compared meanwhile.
+  if (record.convergedOn === release || last?.converging === release) return false;
   if ((await ctx.apps.list()).length) {
-    await queueUpdate(ctx, record.repo.name, "the instance", record.source?.ref ?? "", true, true);
+    await queueUpdate(ctx, record.repo.name, "the instance", record.source?.ref ?? "", true, release);
     return true;
   }
   await ctx.store.change({ kind: "set", fields: { convergedOn: release } });
@@ -60,18 +62,21 @@ async function converging(ctx: AppContext, record: InstanceRecord): Promise<bool
 }
 
 async function checkApps(ctx: AppContext, record: InstanceRecord): Promise<void> {
-  for (const app of await ctx.apps.list()) for (const target of targetsOf(app)) await checkApp(ctx, record, app, target);
+  for (const app of await ctx.apps.list()) for (const target of targetsOf(app)) await checkApp(ctx, record, app.name, target);
 }
 
-async function checkApp(ctx: AppContext, record: InstanceRecord, app: App, target: Target): Promise<void> {
+async function checkApp(ctx: AppContext, record: InstanceRecord, name: string, target: Target): Promise<void> {
   const key = targetKey(target);
   // A run changes what is looked at, and ends with a look of its own.
   const newest = async () => {
-    const last = (await ctx.apps.runs(app.name)).findLast((r) => targetKey(r.target) === key);
+    const last = (await ctx.apps.runs(name)).findLast((r) => targetKey(r.target) === key);
     return active(last) ? undefined : (last?.id ?? "");
   };
   const before = await newest();
   if (before === undefined) return;
+  // As the last of its runs left it, which may have ended since the apps were listed.
+  const app = await ctx.apps.get(name);
+  if (!app || (target.kind === "preview" && !app.previews.includes(target.pr))) return;
   let problems: string[];
   let missed = 0;
   try {
