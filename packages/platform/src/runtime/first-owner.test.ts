@@ -46,6 +46,7 @@ const named = await freshDatabase();
 const confirmed = await freshDatabase();
 const unnamed = await freshDatabase();
 const orphaned = await freshDatabase();
+const ownerless = await freshDatabase();
 
 describe("First owner", () => {
   it("O1: with an owner address named, any other address is refused until the owner exists, even with sign-up open; the owner signs up in any case", async () => {
@@ -66,6 +67,8 @@ describe("First owner", () => {
     expect(await roleOf(confirmed.pool, stranger)).toBeUndefined();
     expect((await signUp(OWNER)).status).toBe(200);
     expect(await roleOf(confirmed.pool, OWNER)).toBe("user");
+    expect((await signUp(stranger, { AUTH_SIGNUP: "open" })).status).toBe(200);
+    expect(await roleOf(confirmed.pool, stranger)).toBeUndefined();
     const url = link(OWNER);
     const done = await send(`${url.pathname}${url.search}`);
     expect(await roleOf(confirmed.pool, OWNER)).toBe("owner");
@@ -93,5 +96,17 @@ describe("First owner", () => {
     await orphaned.pool.query(`delete from "user" where email = $1`, [first]);
     const late = address();
     expect((await signUp(late)).body.user.role).toBe("user");
+  });
+
+  it("O5: an app that had accounts but no owner before an owner address was named keeps its own sign-up rules", async () => {
+    const { signUp } = client(ownerless.url, { EMAIL_MODE: "capture", AUTH_SIGNUP: "open" });
+    const first = address();
+    expect((await signUp(first)).status).toBe(200);
+    await ownerless.pool.query(`update "user" set role = 'user' where email = $1`, [first]);
+    const guest = address();
+    expect((await signUp(guest, { AUTH_OWNER: OWNER })).status).toBe(200);
+    expect(await roleOf(ownerless.pool, guest)).toBe("user");
+    expect((await signUp(address(), { AUTH_OWNER: OWNER, AUTH_SIGNUP: "invite" })).status).toBe(403);
+    expect((await signUp(OWNER, { AUTH_OWNER: OWNER, AUTH_SIGNUP: "invite" })).body.user.role).toBe("user");
   });
 });

@@ -38,20 +38,24 @@ export interface Invites {
 
 // How this address may sign up now, or null when it may not. "invited" is an invitation's own link,
 // whose token proves the address; "allowed" proves nothing, so the address must still be confirmed.
-// While the app has no owner, only the address the instance named for its first owner may, when it
-// named one; otherwise the first account always may, and with sign-up open, anyone.
+// While the app has no owner, the address the instance named for its first owner always may, when it named
+// one, and nobody else until there is an account at another address: such an app can get no owner by
+// signing up any more, so the usual rules hold. With none named, the first account always may, and with
+// sign-up open, anyone.
 export async function signupWay(db: Db, email: string, token: unknown, rules: { open: boolean; owner?: string | undefined }): Promise<"invited" | "allowed" | null> {
   const address = email.trim().toLowerCase();
   const hash = typeof token === "string" && token.length > 0 && token.length <= 200 ? await hashToken(token) : null;
   const [row] = (
     await db.execute(sql`select
       exists (select 1 from "user" where role = 'owner') as owned,
+      exists (select 1 from "user" where lower(email) <> ${rules.owner ?? ""}) as others,
       exists (select 1 from signup_invite where email = ${address} and token_hash = ${hash} and expires_at > now()) as invited,
       not exists (select 1 from "user")
       or exists (select 1 from invitation where email = ${address} and expires_at > now())
       or exists (select 1 from access_grant where email = ${address}) as allowed`)
-  ).rows as { owned: boolean; invited: boolean; allowed: boolean }[];
-  if (rules.owner && !row!.owned) return address === rules.owner ? "allowed" : null;
+  ).rows as { owned: boolean; others: boolean; invited: boolean; allowed: boolean }[];
+  if (rules.owner && !row!.owned && address === rules.owner) return "allowed";
+  if (rules.owner && !row!.owned && !row!.others) return null;
   return row!.invited ? "invited" : row!.allowed || rules.open ? "allowed" : null;
 }
 
