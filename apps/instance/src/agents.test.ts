@@ -8,9 +8,9 @@ let record: InstanceRecord | undefined;
 const store: Store = { get: async () => record, change: async (c) => (record = applyChange(record, c)) };
 
 async function approved(): Promise<{ key: string; id: string }> {
-  const { key, approve: link } = await requestAccess(store, "platform.acme.dev", "Claude");
+  const { key, code, approve: link } = await requestAccess(store, "platform.acme.dev", "Claude");
   const id = link.split("/").pop()!;
-  await approve(store, ann, id, []);
+  await approve(store, ann, id, code, []);
   return { key, id };
 }
 
@@ -46,10 +46,10 @@ describe("changes made at once", () => {
   });
 
   test("a request approved twice makes one agent and says the second is gone", async () => {
-    const { approve: link } = await requestAccess(store, "platform.acme.dev", "Claude");
+    const { code, approve: link } = await requestAccess(store, "platform.acme.dev", "Claude");
     const id = link.split("/").pop()!;
-    await approve(store, ann, id, []);
-    await expect(approve(store, ann, id, [])).rejects.toThrow("This request is gone");
+    await approve(store, ann, id, code, []);
+    await expect(approve(store, ann, id, code, [])).rejects.toThrow("This request is gone");
     expect(record?.agents).toHaveLength(1);
   });
 });

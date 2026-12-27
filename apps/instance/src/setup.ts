@@ -26,6 +26,8 @@ export interface InstanceRecord {
   available?: { ref: string; commit: string };
   agents?: Agent[];
   agentRequests?: AgentRequest[];
+  // Where a connector's sign-in may send its code; connector.ts's DEFAULT_CALLBACKS when unset.
+  callbacks?: string[];
   sender?: Sender;
   // The version of the instance every app was last brought to, by its commit, or its build machine's version.
   convergedOn?: string;

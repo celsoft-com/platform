@@ -40,6 +40,18 @@ export const InstanceSettings = z.object({
     })
     .meta({ title: "App addresses", icon: "globe", description: "Where apps may be.", save: "button" }),
   agents: z.object({}).meta({ title: "Agents", icon: "terminal", description: "Programs, such as coding agents, that work the instance for the admin who approved them." }),
+  connectors: z
+    .object({
+      callbacks: z
+        .array(z.string().min(1, "Enter an address, like https://claude.ai/api/mcp/auth_callback."))
+        .default([])
+        .meta({
+          title: "Connector callbacks",
+          description: "One per line. Where an MCP client's sign-in may send its code, the only addresses that can act for whoever approves it. An address with no path allows any path on its host; one on localhost, 127.0.0.1 or [::1] with no port allows any port.",
+          mono: true,
+        }),
+    })
+    .meta({ title: "Connectors", icon: "link", description: "Which MCP clients, such as claude.ai, may sign in to the instance.", save: "button" }),
 });
 
 export type InstanceSettings = z.infer<typeof InstanceSettings>;
