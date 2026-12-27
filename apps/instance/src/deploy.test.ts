@@ -963,15 +963,80 @@ describe("sending email", () => {
     expect(r.done).toContain("Deleted pages's own Resend key; it sends email through the instance now.");
   });
 
-  test("an app on a framework older than the Mailer is stopped before its database or Worker changes, naming the version to take", async () => {
-    world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
-    world.keys.push({ id: "kp", name: "platform pages.acme.dev from pages.acme.dev" });
+  // As an instance before the Mailer left an app: its Worker sends from `from` with a key named after `hostname`.
+  const keyed = (worker: string, hostname: string, from: string, id = `k-${worker}`) => {
+    world.scripts.set(worker, { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"], bindings: [{ type: "plain_text", name: "EMAIL_FROM", text: `pages <noreply@${from}>` }] });
+    world.keys.push({ id, name: `platform ${hostname} from ${from}` });
+    if (!world.mailDomains.some((d) => d.name === from)) world.mailDomains.push({ id: `md-${from}`, name: from, status: "verified", records: [] });
+  };
+
+  test("an app on a framework older than the Mailer goes on sending with the key it has", async () => {
+    keyed("pages", "pages.acme.dev", "pages.acme.dev");
     builder.framework = "0.61.0";
-    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow(`Take @celsoft/platform ${MAILER_FRAMEWORK} or later in the app's repo (\`npm install @celsoft/platform@^${MAILER_FRAMEWORK}\`)`);
+    const r = run();
+    const { patch } = await deploy(env(), APP, r, async () => {});
+    expect(vars()).toMatchObject({ EMAIL_MODE: "send", EMAIL_FROM: "noreply@pages.acme.dev" });
+    expect(binding("service")).toEqual([]);
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+    expect(world.keys.map((k) => k.id)).toEqual(["k-pages"]);
+    expect(patch.setups!.prod!.mail).toEqual({ from: "pages.acme.dev", to: [], sends: true, key: "k-pages" });
+    expect(r.done.join()).toContain("It still sends email with a Resend key of its own, as @celsoft/platform 0.61.0 does.");
+  });
+
+  test("an app on a framework older than the Mailer with no key, or one Resend no longer has, is stopped before anything of it changes", async () => {
+    builder.framework = "0.61.0";
+    const take = `Take @celsoft/platform ${MAILER_FRAMEWORK} or later in the app's repo (\`npm install @celsoft/platform@^${MAILER_FRAMEWORK}\`)`;
+    const made: Partial<Placed> = {};
+    await expect(deploy(env(), APP, run(), async () => {}, made)).rejects.toThrow(take);
+    expect(world.scripts.size).toBe(0);
+    keyed("pages", "pages.acme.dev", "pages.acme.dev");
+    world.keys = [];
+    await expect(deploy(env(), { ...APP, ...made }, run(), async () => {})).rejects.toThrow(take);
     expect(world.upload).toBeUndefined();
     expect(builder.asked).not.toContain("/migrate");
     expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
-    expect(world.keys).toHaveLength(1);
+  });
+
+  test("a move to another address keeps the key and domain an older framework sends with, and the Mailer's framework ends both", async () => {
+    keyed("pages", "pages.acme.dev", "pages.acme.dev");
+    owned.add("maildomain:pages.acme.dev");
+    builder.framework = "0.61.0";
+    const moved = { ...APP, address: "mail.acme.dev", sending: "pages.acme.dev", moved: [{ address: "pages.acme.dev", zone: APP.zone }] };
+    const { patch } = await deploy(env(), moved, run(), async () => {});
+    expect(vars()).toMatchObject({ APP_URL: "https://mail.acme.dev", EMAIL_FROM: "pages <noreply@pages.acme.dev>" });
+    expect(world.keys.map((k) => k.id)).toEqual(["k-pages"]);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev", "mail.acme.dev"]);
+
+    // Its next deploys find the key too, though it is named after the address the app left.
+    const after = { ...moved, ...patch, moved: undefined } as Placed;
+    const again = await deploy(env(), after, run(), async () => {});
+    expect(again.patch.setups!.prod!.mail).toMatchObject({ from: "pages.acme.dev", key: "k-pages" });
+
+    builder.framework = MAILER_FRAMEWORK;
+    await deploy(env(), { ...after, ...again.patch }, run(), async () => {});
+    expect(vars().EMAIL_FROM).toBe("noreply@mail.acme.dev");
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(world.keys).toEqual([]);
+    expect(world.mailDomains.map((d) => d.name)).toEqual(["mail.acme.dev"]);
+  });
+
+  test("a preview on a framework older than the Mailer goes on with the key it has, and a new one emails nobody and says so", async () => {
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: ["*@acme.dev"] } });
+    await pagesSends();
+    builder.framework = "0.61.0";
+    const pages = { ...stored[0]!, previews: [2] };
+    keyed("pages--pr-2", "pr-2.pages.acme.dev", "pages.acme.dev", "k2");
+    const preview = (pr: number) => run({ target: { kind: "preview", pr }, ref: "feature", commit: PR_COMMIT });
+    await deploy(env(), pages, preview(2), async () => {});
+    expect(vars()).toMatchObject({ EMAIL_MODE: "capture", EMAIL_SEND_TO: "*@acme.dev" });
+    expect(world.scripts.get("pages--pr-2")!.secrets).toContain("EMAIL_API_KEY");
+    expect(world.keys.map((k) => k.id)).toEqual(["k2"]);
+
+    const r = preview(3);
+    await deploy(env(), pages, r, async () => {});
+    expect(vars().EMAIL_MODE).toBe("capture");
+    expect(vars()).not.toHaveProperty("EMAIL_SEND_TO");
+    expect(r.warnings.join()).toContain("This preview emails nobody");
   });
 
   test("an app without email deploys on any framework", async () => {

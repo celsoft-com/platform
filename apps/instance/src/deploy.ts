@@ -2,7 +2,7 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { appsOwn, builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
+import { appsOwn, builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, sendingKeys, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
 import { emptyPreview, readConfig, names, previewAddress, PREVIEWS_BRANCH, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Hyperdrive, type Zone } from "./cloudflare.ts";
 import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
@@ -11,7 +11,7 @@ import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, NeonFailure, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
-import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
+import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, ownKey, prepareEmail, type Mail } from "./resources.ts";
 import { passes, Reporter, retries, shortened, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
@@ -383,7 +383,8 @@ async function startMachine({ env, run, say, carry, source }: Step): Promise<voi
   await say.done("The build machine has the source.");
 }
 
-async function build({ env, app, run, say, carry }: Step): Promise<void> {
+async function build(s: Step): Promise<void> {
+  const { env, app, run, say, carry } = s;
   await say.doing("Building the app");
   const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, install: app.build.install, build: app.build.build }));
   // An older build machine leaves it out, which must never read as an app that takes none.
@@ -391,8 +392,26 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
   const plain = (word: string) => (/^[\w.+-]{1,40}$/.test(word) ? word : "(unknown)");
   await say.done(`Built with ${plain(built.manager)} and @celsoft/platform ${plain(built.framework)}.`);
   if (!built.upToDate) throw new SetupError(UNGENERATED);
-  if (carry.features!.email && precedes(built.framework, MAILER_FRAMEWORK)) throw new SetupError(oldFramework(plain(built.framework)));
+  if (carry.mail?.sends && precedes(built.framework, MAILER_FRAMEWORK)) await keepKey(s, plain(built.framework));
   carry.built = built;
+}
+
+// A framework from before the Mailer sends with a key of the app's own: one its Worker has already goes on
+// being used, from the domain it is for, until the app takes a framework that sends through the Mailer.
+async function keepKey({ env, app, run, say, carry, n, hostname }: Step, framework: string): Promise<void> {
+  const mail = carry.mail!;
+  const prod = run.target.kind === "prod";
+  const before = (app.moved ?? []).map((m) => hostnameOf({ ...app, address: m.address }, run.target));
+  const key = await ownKey(env, n.worker, [hostname, ...before], app.setups?.[targetKey(run.target)]?.mail?.key);
+  const from = key?.domain ?? mail.from;
+  if (key && (from === mail.from || (prod && (await env.resend!.findDomain(from))))) {
+    carry.mail = { ...mail, from, key: key.id };
+    if (from !== mail.from) await say.done(`Its email goes on from ${from}, the only domain its own Resend key sends from; it moves to ${mail.from} with @celsoft/platform ${MAILER_FRAMEWORK}.`);
+    return say.done(`It still sends email with a Resend key of its own, as @celsoft/platform ${framework} does. On ${MAILER_FRAMEWORK} or later it sends through the instance, and the key is deleted.`);
+  }
+  if (prod) throw new SetupError(oldFramework(framework));
+  carry.mail = { ...mail, sends: false };
+  await say.warn(`This preview emails nobody: @celsoft/platform ${framework} sends with a Resend key of its own, which this instance no longer gives. On ${MAILER_FRAMEWORK} or later it emails the addresses previews.sendEmailTo lists.`);
 }
 
 const migrateMachine = (run: Run) => `${run.id}-migrate`;
@@ -493,7 +512,7 @@ async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<vo
     uploads: built.uploads,
     ...builtFacts(built.wrangler),
     secrets: f.secrets,
-    mail: carry.mail ?? null,
+    mail: carry.mail ? { ...carry.mail, key: carry.mail.key ?? null } : null,
   };
   carry.facts = facts;
   const setup = await describe(app, run.target, facts);
@@ -522,6 +541,9 @@ async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<vo
   await cf.uploadScript(account, n.worker, form);
   patch.setups = { ...app.setups, [targetKey(run.target)]: facts };
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
+  // A key made at an address the app has left since carries that address's name, so only its id finds it.
+  const before = app.setups?.[targetKey(run.target)]?.mail?.key;
+  if (before && !facts.mail?.key && env.resend) await dropKeys(env.resend, [], [before]).catch((error: Error) => say.warn(`Could not delete the app's own sending key from before: ${error.message}`));
   if (f.database && run.target.kind === "preview") await dropPreviewData(env, app, run.target, empty ? "copy" : "empty", say);
   await builder.destroy().catch(() => undefined);
 }
@@ -543,7 +565,7 @@ async function serve({ env, app, run, say, carry, patch, n, hostname }: Step): P
     patch.deployed = { ref: run.ref, commit: run.commit!, at: env.now().toISOString() };
     const sending = carry.mail?.from;
     if (sending !== app.sending) patch.sending = sending;
-    for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, sending, say);
+    for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, { ...app, setups: { ...app.setups, ...patch.setups } }, old, sending, say);
     if (app.sending) await releaseDomain(env, app.sending, app.name, sending, say);
     if (app.moved) patch.moved = undefined;
     if (app.takeOver) patch.takeOver = undefined;
@@ -924,7 +946,7 @@ async function retireAddress(env: DeployEnv, app: App, old: { address: string; z
     for (const d of await env.cf.domains(env.account, hostname)) if (d.hostname === hostname && ours.has(d.service)) await env.cf.detachDomain(env.account, d.id);
   }
   if (env.resend) {
-    await dropKeys(env.resend, [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))]);
+    await dropKeys(env.resend, [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))], [], sendingKeys(app));
     await releaseDomain(env, old.address, app.name, sending, say);
   }
   await dropRecords(env, old.zone.id, app.name, (name) => name === old.address || name.endsWith(`.${old.address}`));
@@ -939,16 +961,16 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
   const n = names(app.name, run.target);
   await removeWorker(env, n.worker, n.hyperdrive, say);
   await dropPreviewData(env, app, run.target, "any", say);
-  await deleteKeys(env, [previewAddress(pr, app.address)], say);
   const key = targetKey(run.target);
+  await deleteKeys(env, [previewAddress(pr, app.address)], app.setups?.[key]?.mail?.key ?? [], say);
   const without = <T>(kept: Record<string, T> | undefined) => kept && Object.fromEntries(Object.entries(kept).filter(([k]) => k !== key));
   return { patch: { previews: app.previews.filter((p) => p !== pr), ...(app.setups ? { setups: without(app.setups) } : {}), ...(app.checks ? { checks: without(app.checks) } : {}) } };
 }
 
-async function deleteKeys(env: DeployEnv, hostnames: string[], say: Say): Promise<void> {
+async function deleteKeys(env: DeployEnv, hostnames: string[], ids: string | string[], say: Say): Promise<void> {
   if (!env.resend) return;
   await say.doing("Deleting its sending keys");
-  if (await dropKeys(env.resend, hostnames)) await say.done("Deleted its sending keys in Resend.");
+  if (await dropKeys(env.resend, hostnames, [ids].flat())) await say.done("Deleted its sending keys in Resend.");
 }
 
 async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, say: Say): Promise<void> {
@@ -978,7 +1000,7 @@ export async function remove(env: DeployEnv, app: App, data: boolean, say: Say):
   const prod = names(app.name, { kind: "prod" });
   await removeWorker(env, prod.worker, prod.hyperdrive, say);
   for (const d of await env.cf.domains(env.account, app.address)) if (d.service === app.name) await env.cf.detachDomain(env.account, d.id);
-  await deleteKeys(env, [app.address, ...app.previews.map((pr) => previewAddress(pr, app.address))], say);
+  await deleteKeys(env, [app.address, ...app.previews.map((pr) => previewAddress(pr, app.address))], sendingKeys(app), say);
   if (env.resend) for (const name of new Set([app.sending ?? app.address, app.address])) await releaseDomain(env, name, app.name, undefined, say);
   await say.doing("Deleting its DNS records");
   if (await dropRecords(env, app.zone.id, app.name, () => true)) await say.done("Deleted the DNS records the instance made for it.");

@@ -23,6 +23,13 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
   `factsShape`, never as optional, so apps deployed before get it with the instance's next update.
   Never tell a person to deploy after an update, and never replace what holds data.
 
+- **Judged on an older install that only presses Update:** never on the maintainers' own instance. A
+  change to the instance, the framework or the plugin must bring an install from weeks ago, whose owner
+  reads nothing, through by itself, whatever order they press things in: what it had keeps working,
+  nothing ends as failed that only needs time or another update, and what only a person can do is said
+  on the page where they are, with the link. Never rely on an order of clicks, or on a step told
+  anywhere else. Test it from that older install's state.
+
 ## Setup
 
 - **Direction:** the repo is becoming a Platform Instance each org deploys once

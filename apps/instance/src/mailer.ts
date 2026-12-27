@@ -6,7 +6,16 @@
 export const MAILER_FRAMEWORK = "0.66.0";
 
 export const oldFramework = (version: string) =>
-  `This app sends email, and @celsoft/platform ${version} sends it with a Resend key of the app's own, which this instance no longer gives, since any app could send with one as another. Take @celsoft/platform ${MAILER_FRAMEWORK} or later in the app's repo (\`npm install @celsoft/platform@^${MAILER_FRAMEWORK}\`), commit the lockfile, and deploy again. Nothing was deployed: a version already live goes on as it was, and still sends email.`;
+  `This app sends email, and @celsoft/platform ${version} sends it with a Resend key of the app's own, which it does not have, and which this instance no longer gives, since any app could send with one as another. Take @celsoft/platform ${MAILER_FRAMEWORK} or later in the app's repo (\`npm install @celsoft/platform@^${MAILER_FRAMEWORK}\`), commit the lockfile, and deploy again. Nothing was deployed: a version already live goes on as it was.`;
+
+// What an app's page says while its Worker still sends with a key of its own, which is no failure.
+export const stillKeyed = (source: { upstream?: { owner: string; name: string } | undefined; available?: { ref: string } | undefined }) => {
+  const { upstream, available } = source;
+  const how = !upstream
+    ? `To move it, take that version in its repo (\`npm install @celsoft/platform@^${MAILER_FRAMEWORK}\`), commit the lockfile, and push.`
+    : `It comes with ${available ? `an update of its Source: ${available.ref} from ${upstream.owner}/${upstream.name} is waiting` : `its Source's updates from ${upstream.owner}/${upstream.name}, and none is waiting now`}.`;
+  return `This app still sends email with a Resend key of its own, and goes on doing so. Its first deploy with @celsoft/platform ${MAILER_FRAMEWORK} or later sends through the instance instead and deletes the key. ${how}`;
+};
 
 // Whether one version comes before another, a prerelease before its release.
 export function precedes(version: string, than: string): boolean {

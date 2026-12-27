@@ -29,12 +29,16 @@ const factsShape = z.object({
   limits: z.array(z.object({ name: z.string(), limit: z.number(), period: z.number() })),
   // The app's own secrets, by name.
   secrets: z.array(z.string()),
-  mail: z.object({ from: z.string(), to: z.array(z.string()), sends: z.boolean() }).nullable(),
+  // A deploy that kept no `key` sent through the Mailer, so for once leaving it out says enough.
+  mail: z.object({ from: z.string(), to: z.array(z.string()), sends: z.boolean(), key: z.string().nullable().default(null) }).nullable(),
 });
 export type Facts = z.output<typeof factsShape>;
 
 export const targetKey = (target: Target) => (target.kind === "prod" ? "prod" : `pr-${target.pr}`);
 export const factsOf = (app: App, target: Target): Facts | undefined => factsShape.safeParse(app.setups?.[targetKey(target)]).data;
+
+// The ids of the Resend keys its Workers still send email with, on a framework from before the Mailer.
+export const sendingKeys = (app: Pick<App, "setups">) => Object.values(app.setups ?? {}).flatMap((facts) => facts.mail?.key ?? []);
 
 // Every Worker the app has: its prod, once deployed, and each open pull request's preview.
 // None of one being removed: nothing is made or put back for it.
@@ -130,11 +134,11 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
       { type: "version_metadata", name: "CF_VERSION_METADATA" },
       ...(facts.database ? [{ type: "hyperdrive" as const, name: "DB" }] : []),
       ...buckets.map((b) => ({ type: "r2_bucket" as const, name: b.binding, bucket_name: b.name })),
-      ...(mail?.sends ? [{ type: "service" as const, name: "EMAIL", entrypoint: "Mailer" as const, props: { from: from!, ...(prod ? {} : { sendTo: mail.to }) } }] : []),
+      ...(mail?.sends && !mail.key ? [{ type: "service" as const, name: "EMAIL", entrypoint: "Mailer" as const, props: { from: from!, ...(prod ? {} : { sendTo: mail.to }) } }] : []),
       ...facts.objects.map((o) => ({ type: "durable_object_namespace" as const, ...o })),
       ...(await Promise.all(facts.limits.map(async ({ name, ...simple }) => ({ type: "ratelimit" as const, name, namespace_id: await namespaceId(`${n.worker}${RATE_LIMITS.get(name)}`), simple })))),
     ],
-    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(empty ? [] : facts.secrets)],
+    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(mail?.key ? ["EMAIL_API_KEY"] : []), ...(empty ? [] : facts.secrets)],
     ...(mail?.sends ? { sending: mail.from } : {}),
     admins: prod ? app.admins : [],
   };
@@ -201,6 +205,8 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
     const from = app.sending ?? ownMail(app);
     if (target.kind === "preview" && setup.sending && setup.sending !== from) problems.push({ what: `the Worker ${worker} sends email from ${setup.sending}, and ${app.name} from ${from} now`, by: "deploy" });
     else if (setup.sending) await lookSending(env, app, setup.sending, problems);
+    const key = facts.mail?.key;
+    if (key && env.resend && !(await env.resend.keys()).some((k) => k.id === key)) problems.push({ what: `Resend no longer has the key the Worker ${worker} sends email with`, by: "deploy" });
     // The key of a Worker that lost its way to the Mailer goes once a deploy gave it that back.
     if (!setup.sending || held.get("EMAIL")?.type === "service") await lookKeys(env, setup, facts, held.has("EMAIL_API_KEY"), problems);
   }
@@ -316,7 +322,7 @@ async function lookSending(env: DeployEnv, app: App, name: string, problems: Pro
   }
 }
 
-// A key of the Worker's own, as instances before the Mailer gave, sends as any app: none keeps one.
+// A key of the Worker's own, as instances before the Mailer gave, sends as any app: none that sends through the Mailer keeps one.
 async function lookKeys(env: DeployEnv, { worker, hostname, secrets }: Setup, facts: Facts, held: boolean, problems: Problem[]): Promise<void> {
   const secret = held && !secrets.includes("EMAIL_API_KEY");
   if (!facts.mail && !secret) return;

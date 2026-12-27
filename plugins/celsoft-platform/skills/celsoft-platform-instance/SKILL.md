@@ -342,10 +342,11 @@ open them on the app's page. `api GET runs` lists every run you may see, without
    newest first, read as a deploy's run is.
 9. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
    Resend. A new sending domain can take minutes to be verified; the run waits up to 30, saying so.
-10. **Framework too old to send email:** apps send email through the instance, which their
-    `@celsoft/platform` must know; on an older one a deploy, an instance update's included, stops and
-    `error` names the version to install. The live Worker is untouched and still sends. Update the
-    framework in the app's repo, then deploy.
+10. **Framework from before 0.66.0 in an app that sends email:** the app goes on deploying and sending
+    with the Resend key it has, which is no failure; `email.note` on `api GET apps/<name>` says so and
+    what moves it. Its first deploy on 0.66.0 or later sends through the instance and deletes the key.
+    Only an app with no such key, as a new one, is stopped, before anything is deployed; `error` names
+    the version to install in the app's repo.
 11. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
     makes a new one with **Create token** and pastes it there.
 12. **Token from before setup and running tokens were apart:** it keeps working, but can also change the

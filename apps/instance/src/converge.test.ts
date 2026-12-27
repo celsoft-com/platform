@@ -235,26 +235,75 @@ describe("an update of the instance to the one whose Mailer sends every app's em
     world.keys = structuredClone(keyed);
   });
 
-  test("leaves apps on a framework that needs a key of its own live and sending, and says what to take", async () => {
+  test("ends done with apps on an older framework sending with the key they have, and each moves by itself on its first deploy with the new one", async () => {
     framework = "0.61.0";
-    const live = () => structuredClone({ scripts: world.scripts, keys: world.keys, domains: world.domains, mail: world.mailDomains, records: world.records });
-    const before = live();
-    expect(await update()).toMatchObject({ state: "failed", blamed: true, error: expect.stringContaining("This instance runs its new version, but pages and blog are not set up as they should be") });
-    expect(live()).toEqual(before);
-    const upgrade = expect.stringContaining(`npm install @celsoft/platform@^${MAILER_FRAMEWORK}`);
-    expect((await shown()).map((n) => [n.title, n.run?.error])).toEqual([["pages did not deploy", upgrade], ["blog did not deploy", upgrade]]);
-    // Nor does the scheduled check touch them.
+    const mail = () => structuredClone({ keys: world.keys, domains: world.mailDomains, records: world.records });
+    const before = mail();
+    const sends = (app: string) => {
+      const { secrets, bindings } = world.scripts.get(app)!;
+      expect(secrets).toEqual(["BETTER_AUTH_SECRET", "EMAIL_API_KEY"]);
+      expect(bindings).toContainEqual(expect.objectContaining({ name: "EMAIL_MODE", text: "send" }));
+      expect(bindings!.some((b) => b.name === "EMAIL")).toBe(false);
+    };
+    expect(await update()).toMatchObject({ state: "done" });
+    expect(await shown()).toEqual([]);
+    // Nor does the scheduled check, another update or a push find anything to do about it.
     await check();
+    expect(await update()).toMatchObject({ state: "done" });
+    await githubEvent(ctx(), "push", { repository: { id: 7 }, ref: "refs/heads/main", after: "d".repeat(40), pusher: { name: "ann" } });
     await settle();
-    expect(live()).toEqual(before);
+    for (const app of ["pages", "blog"]) {
+      expect(await last(app)).toMatchObject({ kind: "deploy", state: "done", commit: "d".repeat(40) });
+      sends(app);
+    }
+    expect(mail()).toEqual(before);
+    expect(await shown()).toEqual([]);
 
-    // Once the repo takes it, a deploy moves the app over, and its key goes.
+    framework = MAILER_FRAMEWORK;
+    await apps.enqueue(newRun("pages", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await settle();
+    expect(await last("pages")).toMatchObject({ state: "done" });
+    expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(world.scripts.get("pages")!.bindings).toContainEqual(expect.objectContaining({ type: "service", name: "EMAIL" }));
+    expect(world.keys).toEqual([keyed[1]]);
+    sends("blog");
+    expect(await shown()).toEqual([]);
+  });
+
+  test("an app's page says it still sends with its own key, and what moves it, until it has moved", async () => {
+    framework = "0.61.0";
+    const note = async () => ((await (await appRoute(new Request(`https://${HOST}/`), "pages", SUPER, ctx())).json()) as { email: { note?: string } }).email.note;
+    // Before the update reaches the app, too.
+    expect(await note()).toContain("still sends email with a Resend key of its own, and goes on doing so");
+    await update();
+    expect(await note()).toContain(`npm install @celsoft/platform@^${MAILER_FRAMEWORK}`);
+    const upstream = { owner: "celsoft-com", name: "pages", ref: "v0", commit: "0".repeat(40) };
+    await apps.putSource({ ...SOURCE, upstream });
+    expect(await note()).toContain("its Source's updates from celsoft-com/pages, and none is waiting now.");
+    await apps.putSource({ ...SOURCE, upstream, available: { ref: "v1", commit: "c".repeat(40) } });
+    expect(await note()).toContain("an update of its Source: v1 from celsoft-com/pages is waiting.");
+    framework = MAILER_FRAMEWORK;
+    await apps.enqueue(newRun("pages", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await settle();
+    expect(await note()).toBeUndefined();
+  });
+
+  test("an app whose key is gone from Resend is moved once its repo takes the framework, and until then is told what to take with nothing deployed", async () => {
+    framework = "0.61.0";
+    await update();
+    world.keys = [keyed[1]!];
+    await check();
+    expect((await shown()).map((n) => [n.app, n.problems])).toEqual([["pages", ["Resend no longer has the key the Worker pages sends email with."]]]);
+    const live = structuredClone(world.scripts.get("pages"));
+    await repair("pages");
+    await settle();
+    expect(await last("pages")).toMatchObject({ state: "failed", error: expect.stringContaining(`npm install @celsoft/platform@^${MAILER_FRAMEWORK}`) });
+    expect(world.scripts.get("pages")).toEqual(live);
     framework = MAILER_FRAMEWORK;
     await repair("pages");
     await settle();
+    expect(await shown()).toEqual([expect.objectContaining({ title: "pages is right again" })]);
     expect(world.scripts.get("pages")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
-    expect(world.keys).toEqual([keyed[1]]);
-    expect((await shown()).filter((n) => n.button).map((n) => n.app)).toEqual(["blog"]);
   });
 
   test("moves apps that already took the framework over by itself, and deletes their keys", async () => {

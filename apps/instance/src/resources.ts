@@ -3,7 +3,7 @@
 // and app-setup.ts puts back with the same ones whatever is missing.
 
 import { names, ownMail, previewAddress, type App, type Features, type Sender, type Target } from "./apps.ts";
-import { momentary, SetupError } from "./cloudflare.ts";
+import { CloudflareFailure, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv } from "./deploy.ts";
 import { keep } from "./emptying.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
@@ -91,6 +91,8 @@ export interface Mail {
   // The addresses a preview emails; it captures the rest.
   to: string[];
   sends: boolean;
+  // The Resend key of its own, by its id there, it still sends with, as a framework before the Mailer does.
+  key?: string | null;
 }
 
 // Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
@@ -137,9 +139,23 @@ async function heldDomain(resend: Resend, name: string, say: Say): Promise<void>
 
 export const keysOf = async (resend: Resend, hostnames: string[]) => (await resend.keys()).filter((k) => hostnames.some((h) => keyFor(k.name, h)));
 
-// Deletes the keys of Workers by their hostnames, answering how many.
-export async function dropKeys(resend: Resend, hostnames: string[]): Promise<number> {
-  const needless = await keysOf(resend, hostnames);
+// The key of its own a Worker holds, from an instance before the Mailer, while Resend still has it, and the
+// domain the Worker sends from with it. `known` is its id, where the Worker's last deploy kept it; else it is
+// found by the hostnames the Worker has and had, one of which it is named after.
+export async function ownKey(env: DeployEnv, worker: string, hostnames: string[], known: string | null | undefined): Promise<{ id: string; domain: string | undefined } | undefined> {
+  const { bindings } = await env.cf.scriptBindings(env.account, worker).catch((error: unknown) => {
+    if (error instanceof CloudflareFailure && error.status === 404) return { bindings: [] };
+    throw error;
+  });
+  if (!bindings.some((b) => b.type === "secret_text" && b.name === "EMAIL_API_KEY")) return undefined;
+  const keys = await env.resend!.keys();
+  const key = keys.find((k) => k.id === known) ?? keys.find((k) => hostnames.some((h) => keyFor(k.name, h)));
+  return key && { id: key.id, domain: /@([^>]+)>?$/.exec(bindings.find((b) => b.name === "EMAIL_FROM")?.text ?? "")?.[1] };
+}
+
+// Deletes the keys of Workers by their hostnames, and those of these ids, but for the ones still used, answering how many.
+export async function dropKeys(resend: Resend, hostnames: string[], ids: string[] = [], used: string[] = []): Promise<number> {
+  const needless = (await resend.keys()).filter((k) => !used.includes(k.id) && (ids.includes(k.id) || hostnames.some((h) => keyFor(k.name, h))));
   for (const k of needless) await resend.deleteKey(k.id);
   return needless.length;
 }

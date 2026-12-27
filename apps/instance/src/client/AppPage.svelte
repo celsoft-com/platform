@@ -25,7 +25,8 @@
     secrets: { name: string; set: boolean }[];
     // The domain its prod sends from, whether that is its own address by choice, the domain Resend holds it
     // chose, whether it is the default sender, and, for platform admins, the held domains it may choose.
-    email: { from?: string; own: boolean; held?: string; sender: boolean; domains?: string[] };
+    // `note` says it still sends with a key of its own, and what moves it to the instance's.
+    email: { from?: string; note?: string; own: boolean; held?: string; sender: boolean; domains?: string[] };
     installed: boolean;
     installUrl?: string;
     canManage: boolean;
@@ -232,6 +233,15 @@
       <div class="sd-stack">
         <p class="body-sm note">The instance's GitHub App is not on this repo, so pushes do not deploy it and pull requests get no previews. Install it on this repo to have both.</p>
         <div><Button variant="secondary" icon="link" onclick={() => void window.open(page!.installUrl, '_blank', 'noopener')}>Install on this repo</Button></div>
+      </div>
+    </section>
+  {/if}
+
+  {#if page.email.note && !page.app.removing}
+    <section class="sd-panel">
+      <div class="sd-stack">
+        <p class="body-sm note">{page.email.note}</p>
+        {#if page.canManage && page.app.available}<div><Button variant="secondary" icon="refresh-cw" onclick={() => go('/admin/sources')}>Update {page.app.source}</Button></div>{/if}
       </div>
     </section>
   {/if}

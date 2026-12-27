@@ -8,6 +8,7 @@ import { admitted, claimed, stored, syncAccess, watchGitHubApp, type Context } f
 import { isSender, remove, runStep, STEP_TRIES, stopped, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { emptyBy } from "./emptying.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
+import { stillKeyed } from "./mailer.ts";
 import { Neon } from "./neon.ts";
 import { ownerTargets, resetOwner } from "./owner.ts";
 import type { Release } from "./release.ts";
@@ -350,7 +351,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     const gh = github(ctx);
     return json({
       app: summary(app, [source]),
-      email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
+      email: { from: app.sending, ...(app.setups?.prod?.mail?.key ? { note: stillKeyed(source) } : {}), own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
       ...(auth ? { owner: firstOwner(app) } : {}),
       ownerTargets: ownerTargets(app),
