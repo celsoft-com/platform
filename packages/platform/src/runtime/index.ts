@@ -4,7 +4,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { createAccess, hashToken, LEVELS, LINK_HEADER, linkTarget, MAX_LINKS, requireCap, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
-import { AUTH_PATH, createAuth, pinResetRedirect, touchesOwner, type Auth } from "./auth.js";
+import { AUTH_PATH, createAuth, passwordRefusal, pinResetRedirect, type Auth } from "./auth.js";
 import { cappedEmail, createEmail, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
@@ -579,7 +579,7 @@ async function exchangeLink(request: Request, origin: string, db: NodePgDatabase
 }
 
 // The OAuth server's routes, which exist only for MCP.
-const MCP_AUTH_PATHS = ["/oauth2/", "/admin/oauth2/", "/jwks", "/.well-known/"];
+const MCP_AUTH_PATHS = ["/oauth2/", "/jwks", "/.well-known/"];
 
 // MCP for AI clients: OAuth discovery under /.well-known/, and /mcp, where each call runs as the
 // user its token was issued to.
@@ -690,7 +690,13 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     await app.requireUser();
     return serveOrganizations(request, path, app.organizations);
   }
+  // Better Auth's admin routes would let any script holding the session cookie set the owner's
+  // password, make accounts or act as anyone, with no password asked; the server calls them as
+  // app.auth.api instead.
+  if (path.startsWith(`${AUTH_PATH}/admin/`)) return json({ error: "not found" }, 404);
   if (env.MCP !== "on" && MCP_AUTH_PATHS.some((p) => path.startsWith(`${AUTH_PATH}${p}`))) return json({ error: "not found" }, 404);
+  const refused = await passwordRefusal(request, path, () => app.auth);
+  if (refused) return refused;
   // Revoking is the platform's, which ends the client's tokens too; Better Auth's leaves them working.
   if (path === `${AUTH_PATH}/oauth2/delete-consent`) return json({ error: "not found" }, 404);
   // Allowing a client names the level its MCP calls are capped at, kept before the consent is.
@@ -706,9 +712,6 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   }
   const guarded = await guardTokenRoutes(request, path, env.AUTH_API_TOKENS === "on");
   if (guarded instanceof Response) return guarded;
-  if (path.startsWith(`${AUTH_PATH}/admin/`) && (await touchesOwner(request, path, app.db as unknown as NodePgDatabase<Record<string, unknown>>, (await app.session())?.user.id))) {
-    return json({ error: "only an owner may act on an owner's account or make someone an owner" }, 403);
-  }
   if (path === `${AUTH_PATH}/request-password-reset` && request.method === "POST") return app.auth.handler(await pinResetRedirect(request));
   if (path.startsWith(`${AUTH_PATH}/`)) return app.auth.handler(guarded ?? request);
 

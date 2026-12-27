@@ -236,7 +236,7 @@ describe("Held uploads", () => {
 
   it("H11: a token too weak to upload cannot create an upload, nor use one, and signed out nobody can", async () => {
     const p = await person();
-    const token = async (cap: string) => (await post("/api/auth/api-key/create", { name: cap, metadata: { cap } }, p)).body.key as string;
+    const token = async (cap: string) => (await post("/api/auth/api-key/create", { name: cap, password: "a-long-password-1", metadata: { cap } }, p)).body.key as string;
     const one = [about("a.txt", "text/plain", "hello")];
     expect((await create({ token: await token("read") }, one)).status).toBe(403);
     expect((await create({}, one)).status).toBe(401);

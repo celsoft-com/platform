@@ -44,13 +44,15 @@ export interface RateLimiter {
 }
 
 // Guessing passwords is limited per account from each address, so posts from elsewhere never lock
-// its owner out; asking for confirmation mail again, per address mailed; signing up and resetting,
-// per client. Every client also has one ceiling across all of them, so it cannot try a password
-// against every account.
+// its owner out; asking for confirmation mail again, per address mailed; signing up, resetting, and
+// the routes that take the signed-in person's password again, per client. Every client also has one
+// ceiling across all of them, so it cannot try a password against every account.
 const LIMITED: Record<string, "email and ip" | "email" | "ip"> = {
   [`${AUTH_PATH}/sign-in/email`]: "email and ip",
   [`${AUTH_PATH}/request-password-reset`]: "email and ip",
   [`${AUTH_PATH}/send-verification-email`]: "email",
+  [`${AUTH_PATH}/api-key/create`]: "ip",
+  [`${AUTH_PATH}/oauth2/consent`]: "ip",
   [`${AUTH_PATH}/reset-password`]: "ip",
   [`${AUTH_PATH}/sign-up/email`]: "ip",
 };

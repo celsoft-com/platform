@@ -5,7 +5,7 @@ import { freshDatabase } from "../../test/database.js";
 import type { EmailMessage } from "./email.js";
 import { defineApp } from "./index.js";
 
-// What the platform checks in front of Better Auth: rate limits, the owner's account, and where a
+// What the platform checks in front of Better Auth: rate limits, the admin routes, and where a
 // reset link leads. The file's database starts empty, so its first sign-up is the app's owner.
 
 const { pool, url } = await freshDatabase();
@@ -91,32 +91,15 @@ describe("auth rate limits", () => {
   });
 });
 
-describe("the owner's account", () => {
-  it("an admin cannot make anyone an owner, nor change, ban or impersonate an owner", async () => {
-    expect((await send("/api/auth/admin/set-role", { userId: admin.id, role: "owner" }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/set-role", { userId: someone.id, role: ["user", "owner"] }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/set-role", { userId: owner.id, role: "user" }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/set-user-password", { userId: owner.id, newPassword: "taken-over-1" }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/ban-user", { userId: owner.id }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/impersonate-user", { userId: owner.id }, { cookie: admin.cookie })).status).toBe(403);
-    expect((await send("/api/auth/admin/update-user", { userId: someone.id, data: { role: "owner" } }, { cookie: admin.cookie })).status).toBe(403);
-    const [session] = (await pool.query(`select token from session where user_id = $1 limit 1`, [owner.id])).rows;
-    expect((await send("/api/auth/admin/revoke-user-session", { sessionToken: session.token }, { cookie: admin.cookie })).status).toBe(403);
-    expect(await roleOf(owner.id)).toBe("owner");
-    expect(await roleOf(admin.id)).toBe("admin");
-  });
-
-  it("an owner's id is known however an admin spells it", async () => {
-    for (const userId of [[owner.id], `{${owner.id}}`, owner.id.replaceAll("-", ""), owner.id.toUpperCase()]) {
-      expect((await send("/api/auth/admin/set-user-password", { userId, newPassword: "taken-over-1" }, { cookie: admin.cookie })).status).toBe(403);
+describe("Better Auth's admin routes", () => {
+  it("are closed to an admin and an owner alike", async () => {
+    for (const { cookie } of [admin, owner]) {
+      expect((await send("/api/auth/admin/set-role", { userId: someone.id, role: "admin" }, { cookie })).status).toBe(404);
+      expect((await send("/api/auth/admin/set-user-password", { userId: owner.id, newPassword: "taken-over-1" }, { cookie })).status).toBe(404);
+      expect((await send("/api/auth/admin/impersonate-user", { userId: owner.id }, { cookie })).status).toBe(404);
     }
-  });
-
-  it("an admin still manages everyone else, and an owner manages anyone", async () => {
-    expect((await send("/api/auth/admin/set-role", { userId: someone.id, role: "admin" }, { cookie: admin.cookie })).status).toBe(200);
-    expect(await roleOf(someone.id)).toBe("admin");
-    expect((await send("/api/auth/admin/set-role", { userId: someone.id, role: "user" }, { cookie: owner.cookie })).status).toBe(200);
     expect(await roleOf(someone.id)).toBe("user");
+    expect((await send("/api/auth/sign-in/email", { email: owner.email, password: PASSWORD })).status).toBe(200);
   });
 });
 

@@ -231,7 +231,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T7 | Unknown, altered, expired or revoked token | 401, even with a good cookie beside it |
 | T8 | Tokens off | A token is ignored; the token routes and screen answer 404 |
 | T9 | Lifetime | 90 days unless set; at most 365; never forever; updating a token is refused |
-| T10 | Making a token with other fields | Only name, lifetime and cap are kept; an unknown cap is a 400; signed out is a 401 |
+| T10 | Making a token with other fields | Only name, lifetime and cap are kept, besides the password it needs; an unknown cap is a 400; signed out is a 401 |
 | T11 | Someone else's tokens, or a token id that is no UUID | Not listed; cannot be read or revoked; a 404, never a server error |
 | T12 | Owner deleted, or cap changed in the table to no level | 401 |
 | T13 | Token on `/mcp` | 401; MCP takes only OAuth tokens |
@@ -243,6 +243,8 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T19 | Organization self-service | Making or joining an organization needs `create`; declining an invitation or leaving an organization or team needs `delete`; below it, a 403 |
 | T20 | A hand-written route | Held to its method: GET, HEAD and OPTIONS `read`, POST `create`, PUT and PATCH `write`, DELETE `delete`, any other `manage`; below it, a 403 and the handler never runs |
 | T21 | Connected AI apps | Listing them needs `read`, revoking one `delete`; below it, a 403 |
+| T22 | A session cookie alone, as a script on the app's own pages has | Making a token or allowing an AI client is a 403 without the person's password; every `/api/auth/admin/*` route is a 404 |
+| T23 | A Worker whose first request carries a token | People still sign in on it afterward |
 
 ## Stored chains
 

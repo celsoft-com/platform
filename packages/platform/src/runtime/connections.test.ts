@@ -52,8 +52,10 @@ async function send(path: string, init: { method?: string; body?: unknown; cooki
   return { status: response.status, body, cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
 }
 
+const PASSWORD = "a-long-password-1";
+
 async function person() {
-  const signed = await send("/api/auth/sign-up/email", { body: { name: "Pat", email: `${randomUUID()}@example.com`, password: "a-long-password-1" } });
+  const signed = await send("/api/auth/sign-up/email", { body: { name: "Pat", email: `${randomUUID()}@example.com`, password: PASSWORD } });
   return signed.cookie;
 }
 
@@ -75,7 +77,7 @@ async function connect(cookie: string, cap: string, redirect = "https://claude.a
   const authorized = await raw(`/api/auth/oauth2/authorize?${query}`, { cookie });
   const consentAt = new URL(authorized.headers.get("location") ?? "", "https://app.test");
   expect(consentAt.pathname).toBe("/consent");
-  const consented = await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap, oauth_query: consentAt.search.slice(1) } });
+  const consented = await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap, password: PASSWORD, oauth_query: consentAt.search.slice(1) } });
   expect(consented.status, JSON.stringify(consented.body)).toBe(200);
   const code = new URL(consented.body.url).searchParams.get("code")!;
   const tokens = await raw("/api/auth/oauth2/token", {
@@ -124,8 +126,19 @@ describe("MCP connections", () => {
   it("allowing a client needs a level", async () => {
     const cookie = await person();
     const { consentQuery } = await connect(cookie, "manage");
-    expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, oauth_query: consentQuery } })).status).toBe(400);
-    expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap: "everything", oauth_query: consentQuery } })).status).toBe(400);
+    expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, password: PASSWORD, oauth_query: consentQuery } })).status).toBe(400);
+    expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap: "everything", password: PASSWORD, oauth_query: consentQuery } })).status).toBe(400);
+  });
+
+  it("a consent without the password is refused and leaves the client's level as it was", async () => {
+    const cookie = await person();
+    const { access, consentQuery } = await connect(cookie, "read");
+    for (const password of [undefined, "not-the-password"]) {
+      expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap: "manage", password, oauth_query: consentQuery } })).status).toBe(403);
+    }
+    expect((await tool(access, "addNote")).body!.result.isError).toBe(true);
+    const html = await (await raw(`/consent?${consentQuery}`, { cookie })).text();
+    expect(html).toContain('name="password"');
   });
 
   it("a client capped at read is refused a tool that changes things; one at manage runs it", async () => {

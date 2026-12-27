@@ -12,8 +12,8 @@ import { sql } from "drizzle-orm";
 import { APIError } from "better-auth/api";
 import { generateId } from "better-auth";
 import { INVITE_FIELD, INVITE_ONLY, signupWay, useInvite } from "./invites.js";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { readJsonBody } from "./shared.js";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
 import { AUTH_COOKIES, cookiePrefix } from "./cookies.js";
@@ -186,28 +186,6 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
 
 export type Auth = ReturnType<typeof createAuth>;
 
-const isOwner = (role: unknown) => typeof role === "string" && role.split(",").some((r) => r.trim() === OWNER_ROLE);
-
-// Better Auth lets every admin role act on any account. Only an owner may act on an owner's
-// account, its sessions included, or give anyone the owner role.
-export async function touchesOwner(request: Request, path: string, db: NodePgDatabase<Record<string, unknown>>, callerId: string | undefined): Promise<boolean> {
-  if (request.method !== "POST" || !callerId || !path.startsWith(`${AUTH_PATH}/admin/`) || path === `${AUTH_PATH}/admin/has-permission`) return false;
-  const body = await readJsonBody<{ userId?: unknown; sessionToken?: unknown; role?: unknown; data?: { role?: unknown } }>(request, { clone: true });
-  // Better Auth turns any userId into text, and Postgres takes an id in braces or without hyphens, so
-  // an owner's id is known by its digits however it is spelled.
-  const digits = String(body?.userId).replace(/[^0-9a-f]/gi, "");
-  const target = digits.length === 32 ? digits : null;
-  const token = typeof body?.sessionToken === "string" ? body.sessionToken : null;
-  const [row] = (
-    await db.execute(sql`select (select role from "user" where id = ${callerId}::uuid) as caller,
-      (select role from "user" where id = ${target}::uuid) as target,
-      (select u.role from "session" s join "user" u on u.id = s.user_id where s.token = ${token}) as holder`)
-  ).rows as { caller: string | null; target: string | null; holder: string | null }[];
-  if (isOwner(row?.caller)) return false;
-  const granted = [body?.role, body?.data?.role].flat();
-  return isOwner(row?.target) || isOwner(row?.holder) || granted.some(isOwner);
-}
-
 export const RESET_SCREEN = "/reset";
 
 // The reset link always leads to the reset screen, so it can never carry its token anywhere else.
@@ -218,4 +196,26 @@ export async function pinResetRedirect(request: Request): Promise<Request> {
   headers.delete("content-length");
   const redirectTo = email === undefined ? RESET_SCREEN : `${RESET_SCREEN}?email=${encodeURIComponent(email)}`;
   return new Request(request.url, { method: "POST", headers, body: JSON.stringify({ ...body, redirectTo }) });
+}
+
+// Routes that hand out lasting power over the account take its password with the request, so a
+// script running on the app's own origin, holding the session cookie, cannot call them alone.
+const PASSWORD_PATHS = ["/api-key/create", "/oauth2/consent"].map((p) => `${AUTH_PATH}${p}`);
+
+// A refusal when a request to one of those routes lacks the signed-in person's password, else
+// undefined. Denying an AI client gives it nothing, so a consent that does not accept needs none.
+// `auth` is asked for only then: building it on a request that ends without using it closes the
+// database under its setup, and every later request of the Worker would wait on it forever.
+export async function passwordRefusal(request: Request, path: string, auth: () => Auth): Promise<Response | undefined> {
+  if (request.method !== "POST" || !PASSWORD_PATHS.includes(path)) return undefined;
+  const body = await readJsonBody<{ password?: unknown; accept?: unknown }>(request, { clone: true });
+  if (path.endsWith("/consent") && body?.accept !== true) return undefined;
+  if (typeof body?.password !== "string" || !body.password) return Response.json({ error: "enter your password to do this" }, { status: 403 });
+  try {
+    await auth().api.verifyPassword({ body: { password: body.password }, headers: request.headers });
+  } catch (error) {
+    if ((error as { statusCode?: number }).statusCode === 401) return Response.json({ error: "sign in first" }, { status: 401 });
+    return Response.json({ error: "that password is not right" }, { status: 403 });
+  }
+  return undefined;
 }

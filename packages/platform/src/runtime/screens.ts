@@ -52,10 +52,11 @@ const SCREENS: Record<ScreenPath, Screen> = {
     links: [["/login", "Back to sign in"]],
   },
   // Where an AI client a person is connecting asks to act as them, through the app's MCP server;
-  // its intro and fields describe the client, from consentBody.
+  // its intro and level describe the client, from consentBody.
   "/consent": {
     title: "Allow access",
-    fields: [],
+    // Asked again, so a script running on the app's own pages cannot allow a client by itself.
+    fields: [password("current-password", "Your password")],
     button: "Allow",
     links: [["#deny", "Deny"]],
   },
@@ -90,7 +91,7 @@ export function renderScreen(path: ScreenPath, appName: string, stylesheet: stri
   const screen = SCREENS[path];
   const consent = path === "/consent" ? consentBody(client) : undefined;
   const intro = consent?.intro ?? screen.intro;
-  const fields = consent ? consent.fields : screen.fields
+  const fields = (consent?.fields ?? "") + screen.fields
     .map(
       (f) => `<label class="platform-field"><span class="platform-label">${f.label}</span>` +
         `<input class="platform-input" id="${f.name}" name="${f.name}" type="${f.type}" autocomplete="${f.autocomplete}" required${f.type === "password" ? ' minlength="8"' : ""}></label>`,
@@ -226,7 +227,7 @@ const actions = {
     if (params.has("confirmed")) return actions.login({ email: params.get("email"), password: v.password });
     say("Your password is changed. Sign in with it now.");
   },
-  consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, oauth_query: oauthQuery })); },
+  consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, password: v.password, oauth_query: oauthQuery })); },
 };
 
 if (page === "consent") {
@@ -285,6 +286,7 @@ export function renderTokensScreen(appName: string, stylesheet: string | undefin
 <label class="platform-field"><span class="platform-label">Level</span><select class="platform-input" name="cap">
 <option value="read">read: look, never change</option><option value="create">create</option><option value="write">write</option><option value="delete">delete</option><option value="manage" selected>manage: all you can do</option></select></label>
 <label class="platform-field"><span class="platform-label">Expires after (days, 1 to 365)</span><input class="platform-input" name="days" type="number" min="1" max="365" value="90" required></label>
+<label class="platform-field"><span class="platform-label">Your password</span><input class="platform-input" name="password" type="password" autocomplete="current-password" required></label>
 <p class="platform-error" role="alert" hidden></p>
 <button class="platform-button" type="submit">Make a token</button></form>
 <div class="platform-message" role="status" hidden></div>
@@ -350,7 +352,7 @@ form.addEventListener("submit", async e => {
   if (!form.reportValidity()) return;
   const v = Object.fromEntries(new FormData(form));
   try {
-    const made = await post("/api/auth/api-key/create", { name: v.name, expiresIn: Number(v.days) * 86400, metadata: { cap: v.cap } });
+    const made = await post("/api/auth/api-key/create", { name: v.name, expiresIn: Number(v.days) * 86400, metadata: { cap: v.cap }, password: v.password });
     const note = document.createElement("p");
     note.textContent = "Copy it now; it is never shown again.";
     const code = document.createElement("p");
