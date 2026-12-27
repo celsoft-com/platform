@@ -73,6 +73,8 @@ export interface DeployEnv {
 
 export const BACKUP_PREFIX = "backup-";
 export const BACKUPS_KEPT = 3;
+// How far apart Neon's word of when it made a project and the instance's of when it asked can be.
+const ASKED_MS = 5 * 60_000;
 export const UNGENERATED = "The app's schema has changes with no migration. Run `npx @celsoft/platform db generate` in the app's repo, review the SQL in drizzle/, commit it, and deploy again.";
 
 export interface Outcome {
@@ -701,11 +703,20 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
   if (known && !project) throw new SetupError(`${app.name}'s Neon project ${known}, which holds its database, is gone. ${GONE}`);
   const made = !project;
   if (!project) {
-    const other = (await neon.projects()).find((p) => p.name === app.name);
-    if (other) throw new SetupError(`Neon already has a project named ${app.name} (${other.id}) that this instance does not know as ${app.name}'s, such as one kept from an app removed before the instance remembered them. It is left as it is, and no empty database is started beside it: rename or delete it in the Neon console (https://console.neon.tech), then deploy again.`);
-    await say.doing("Making the app's own Neon project");
-    project = await neon.createProject(app.name);
-    patch.resources = { ...app.resources, neonProject: project.id, region: project.region_id };
+    const asked = (patch.resources ?? app.resources).neonAsked;
+    const others = (await neon.projects()).filter((p) => p.name === app.name);
+    const other = others[0];
+    // Neon held none by this name when it was asked, so one made right then is that call's, cut off before its answer was kept.
+    if (other && others.length === 1 && asked && Math.abs(Date.parse(other.created_at) - Date.parse(asked)) < ASKED_MS) project = await neon.project(other.id);
+    if (other && !project) throw new SetupError(`Neon already has a project named ${app.name} (${other.id}) that this instance does not know as ${app.name}'s, such as one kept from an app removed before the instance remembered them. It is left as it is, and no empty database is started beside it: rename or delete it in the Neon console (https://console.neon.tech), then deploy again.`);
+    if (!project) {
+      patch.resources = { ...app.resources, neonAsked: env.now().toISOString() };
+      // Saves the run, and with it when Neon was asked, before it is.
+      await say.doing("Making the app's own Neon project");
+      project = await neon.createProject(app.name);
+    }
+    const { neonAsked: _, ...resources } = app.resources;
+    patch.resources = { ...resources, neonProject: project.id, region: project.region_id };
     await say.done(`Made the app's own Neon project, Postgres ${project.pg_version} in ${project.region_id}.`);
   }
   const branches = await neon.branches(project.id);

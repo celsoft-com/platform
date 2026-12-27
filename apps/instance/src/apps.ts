@@ -50,7 +50,8 @@ export interface App {
   // Each command left out is found from the repo; an empty one is skipped.
   build: { install?: string; build?: string };
   // What the instance made for the app, found again by these on every deploy and on removal.
-  resources: { neonProject?: string; region?: string };
+  // `neonAsked` is when Neon was asked to make the project, until its answer is kept.
+  resources: { neonProject?: string; region?: string; neonAsked?: string };
   deployed?: { ref: string; commit: string; at: string };
   // Addresses the app had before, whose domains and sending domains its next deploy removes.
   moved?: { address: string; zone: { id: string; name: string } }[];

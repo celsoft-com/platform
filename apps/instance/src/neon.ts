@@ -62,8 +62,8 @@ export class Neon {
     }
   }
 
-  async projects(): Promise<{ id: string; name: string }[]> {
-    return (await this.call<{ projects: { id: string; name: string }[] }>("list the Neon projects", "GET", "/projects?limit=400")).projects;
+  async projects(): Promise<{ id: string; name: string; created_at: string }[]> {
+    return (await this.call<{ projects: { id: string; name: string; created_at: string }[] }>("list the Neon projects", "GET", "/projects?limit=400")).projects;
   }
 
   async endpoints(project: string): Promise<{ id: string; host: string; branch_id: string }[]> {

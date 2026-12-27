@@ -198,9 +198,10 @@ describe("refusals", () => {
 
   test("a module named like the upload's metadata, or outside the bundle", async () => {
     builder.modules = [...builder.modules, { name: "metadata", type: "application/json", content: btoa("{}") }];
-    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "metadata"');
+    const kept: Partial<Placed> = {};
+    await expect(deploy(env(), APP, run(), async () => {}, kept)).rejects.toThrow('module named "metadata"');
     builder.modules = [builder.modules[0]!, { name: "../x.js", type: "application/javascript+module", content: "" }];
-    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow('module named "../x.js"');
+    await expect(deploy(env(), { ...APP, ...kept }, run(), async () => {})).rejects.toThrow('module named "../x.js"');
   });
 
   test("what a failed run made, such as the app's Neon project, is kept for the next run", async () => {
@@ -246,12 +247,13 @@ describe("refusals", () => {
 
   test("with no container application for the instance's build machine, a run stops before starting one, saying why and what to do", async () => {
     world.containerApps = [];
-    await expect(deploy(env({ script: "platform" }), APP, run(), async () => {})).rejects.toThrow("no container application for its Builder (Worker platform, namespace ns-builder)");
+    const kept: Partial<Placed> = {};
+    await expect(deploy(env({ script: "platform" }), APP, run(), async () => {}, kept)).rejects.toThrow("no container application for its Builder (Worker platform, namespace ns-builder)");
     expect(builder.received["/start"]).toBeUndefined();
     expect(builder.destroyed).toBe(true);
 
     world.containerApps = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
-    await deploy(env({ script: "platform" }), APP, run(), async () => {});
+    await deploy(env({ script: "platform" }), { ...APP, ...kept }, run(), async () => {});
     expect(builder.received["/start"]).toBeDefined();
   });
 
@@ -291,10 +293,10 @@ async function alarms(app: Placed, r: Run, from: Progress = { step: 0, tries: 1,
 
 // Starts a step that never finishes, as one cut off at the alarm's 15 minutes, and hands back what
 // storage held of its progress when it stopped answering.
-async function cutOff(app: Placed, r: Run, from: Progress): Promise<Progress> {
+async function cutOff(app: Placed, r: Run, from: Progress, on = env()): Promise<Progress> {
   const progress = structuredClone(from);
   let kept = structuredClone(from);
-  void runStep(env(), app, r, async () => void (kept = structuredClone(progress)), progress);
+  void runStep(on, app, r, async () => void (kept = structuredClone(progress)), progress);
   await new Promise((done) => setTimeout(done, 10));
   return kept;
 }
@@ -345,6 +347,45 @@ describe("steps across alarms", () => {
     await alarms(APP, r, { ...kept, tries: 2 });
     expect(world.calls.filter((c) => c.url.pathname === "/api/v2/projects" && c.method === "POST")).toHaveLength(1);
     expect(r.url).toBe("https://pages.acme.dev");
+  });
+
+  describe("cut off while Neon makes the app's project, before its answer is kept", () => {
+    const now = () => new Date();
+    const create = (c: { url: URL; method: string }) => c.url.pathname === "/api/v2/projects" && c.method === "POST";
+    const cutOffMaking = async () => {
+      const answer = world.fetch;
+      world.fetch = async (input, init) => {
+        const response = await answer(input, init);
+        return new URL(String(input)).pathname === "/api/v2/projects" && init?.method === "POST" ? new Promise<Response>(() => {}) : response;
+      };
+      const kept = await cutOff(APP, run(), { step: 0, tries: 1, carry: {}, patch: {} }, env({ now }));
+      world.fetch = answer;
+      expect(world.projects.size).toBe(1);
+      expect(kept.patch.resources).toEqual({ neonAsked: expect.any(String) });
+      return kept;
+    };
+
+    test("the next try goes on with that project", async () => {
+      const r = run();
+      const { progress } = await alarms(APP, r, { ...(await cutOffMaking()), tries: 2 });
+      expect(world.calls.filter(create)).toHaveLength(1);
+      expect(progress.patch.resources).toEqual({ neonProject: "proj-1", region: "aws-us-east-2" });
+      expect(r.url).toBe("https://pages.acme.dev");
+    });
+
+    test("the next run does too, once this one ended", async () => {
+      const { patch } = await cutOffMaking();
+      const after = await deploy(env({ now }), { ...APP, ...patch }, run({ id: "r2" }), async () => {});
+      expect(world.calls.filter(create)).toHaveLength(1);
+      expect(after.patch.resources).toEqual({ neonProject: "proj-1", region: "aws-us-east-2" });
+    });
+
+    test("a project by its name made at another time is still left alone", async () => {
+      const { patch } = await cutOffMaking();
+      world.projects.get("proj-1")!.created_at = "2026-01-01T00:00:00Z";
+      await expect(deploy(env({ now }), { ...APP, ...patch }, run({ id: "r2" }), async () => {})).rejects.toThrow("Neon already has a project named pages (proj-1)");
+      expect(world.calls.filter(create)).toHaveLength(1);
+    });
   });
 
   test(`a step cut off ${STEP_TRIES} times stops the run, saying so, and destroys the machine`, async () => {
@@ -401,14 +442,14 @@ describe("steps across alarms", () => {
     let clock = Date.parse("2026-11-22T12:00:00Z");
     const later = env({ now: () => new Date(clock), sleep: async (ms) => void (clock += ms) });
     const r = run();
-    await deploy(later, APP, r, async (saved) => void said.push(saved.doing?.what ?? ""));
+    const { patch } = await deploy(later, APP, r, async (saved) => void said.push(saved.doing?.what ?? ""));
     expect(said).toContain("Waiting for Cloudflare to bring this version's build machine");
     expect(builder.asked.filter((p) => p === "/start")).toHaveLength(3);
     expect(builder.asked.filter((p) => p === "/source")).toHaveLength(1);
     expect(r.url).toBe("https://pages.acme.dev");
 
     builder.versions = [];
-    await expect(deploy(later, APP, run({ id: "r2" }), async () => {})).rejects.toThrow("Cloudflare has not brought this version of the instance its build machine in 30 minutes");
+    await expect(deploy(later, { ...APP, ...patch }, run({ id: "r2" }), async () => {})).rejects.toThrow("Cloudflare has not brought this version of the instance its build machine in 30 minutes");
   });
 
   test("Cloudflare's API failing for a moment, or the instance restarting, while a run waits for its machine does not fail it", async () => {
@@ -776,8 +817,8 @@ describe("sending email", () => {
   const vars = () => Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
   // The default sender, deployed and sending from its own address.
   const pagesSends = async () => {
-    await deploy(env(), APP, run(), async () => {});
-    stored = [{ ...APP, deployed: { ref: "main", commit: COMMIT, at: "" }, sending: "pages.acme.dev" }];
+    const { patch } = await deploy(env(), APP, run(), async () => {});
+    stored = [{ ...APP, resources: patch.resources!, deployed: { ref: "main", commit: COMMIT, at: "" }, sending: "pages.acme.dev" }];
     world.upload = undefined;
   };
   const untouched = () => {
@@ -906,7 +947,7 @@ describe("sending email", () => {
     await pagesSends();
     stored.push({ ...BLOG, sending: "pages.acme.dev" });
     world.scripts.set("pages", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
-    const moved = { ...APP, address: "mail.acme.dev", sending: "pages.acme.dev", moved: [{ address: "pages.acme.dev", zone: APP.zone }] };
+    const moved = { ...stored[0]!, address: "mail.acme.dev", sending: "pages.acme.dev", moved: [{ address: "pages.acme.dev", zone: APP.zone }] };
     await deploy(env(), moved, run(), async () => {});
     expect(sender).toEqual({ app: "pages", domain: "mail.acme.dev" });
     expect(world.mailDomains.map((d) => d.name)).toEqual(["pages.acme.dev", "mail.acme.dev"]);
@@ -940,7 +981,7 @@ describe("sending email", () => {
     // Moving to that address changes nothing about email, and never deletes the domain.
     world.scripts.set("sean", { secrets: ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"] });
     world.upload = undefined;
-    const moved = { ...SEAN, address: "sean.acme.dev", sending: "sean.acme.dev", moved: [{ address: "new-sean.acme.dev", zone: APP.zone }] };
+    const moved = { ...SEAN, resources: patch.resources!, address: "sean.acme.dev", sending: "sean.acme.dev", moved: [{ address: "new-sean.acme.dev", zone: APP.zone }] };
     const after = await deploy(env(), moved, run({ app: "sean" }), async () => {});
     expect("sending" in after.patch).toBe(false);
     expect(vars().EMAIL_FROM).toBe("noreply@sean.acme.dev");

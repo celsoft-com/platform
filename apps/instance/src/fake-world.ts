@@ -61,7 +61,7 @@ export class World {
   // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
   holding = new Set<string>();
   lifecycles = new Map<string, unknown[]>();
-  projects = new Map<string, { name?: string; branches: { id: string; name: string; default: boolean; init_source?: string }[] }>();
+  projects = new Map<string, { name?: string; created_at?: string; branches: { id: string; name: string; default: boolean; init_source?: string }[] }>();
   // Each branch's databases besides its first, neondb.
   databases = new Map<string, string[]>();
   // How many more database changes Neon refuses while a new branch starts.
@@ -191,10 +191,10 @@ export class World {
         const { name } = (JSON.parse(String(init!.body)) as { project: { name: string } }).project;
         const first = name === "blog" ? "proj-blog" : "proj-1";
         const id = this.projects.has(first) ? `${first}-again` : first;
-        this.projects.set(id, { name, branches: [{ id: "br-main", name: "main", default: true }] });
+        this.projects.set(id, { name, created_at: new Date().toISOString(), branches: [{ id: "br-main", name: "main", default: true }] });
         return Response.json({ project: { id, region_id: "aws-us-east-2", pg_version: 18 } });
       }
-      if (path === "/api/v2/projects") return Response.json({ projects: [...this.projects].map(([id, p]) => ({ id, name: p.name ?? id })) });
+      if (path === "/api/v2/projects") return Response.json({ projects: [...this.projects].map(([id, p]) => ({ id, name: p.name ?? id, created_at: p.created_at ?? "2026-01-01T00:00:00Z" })) });
       if ((m = /^\/api\/v2\/projects\/([^/]+)$/.exec(path))) {
         if (method === "DELETE" && this.projects.has(m[1]!)) return this.projects.delete(m[1]!), Response.json({});
         return this.projects.has(m[1]!) ? Response.json({ project: { id: m[1], region_id: "aws-us-east-2", pg_version: 18 } }) : Response.json({ message: "not found" }, { status: 404 });
