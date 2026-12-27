@@ -98,7 +98,7 @@ export const TOOLS: Record<string, Tool> = {
     route: (a) => ["POST", "apps/inspect", a],
   },
   app_add: {
-    description: "Add an app from a Source and queue its first deploy. name never changes; address is a hostname in one of the account's zones; sendFrom is default, own, or a domain app_inspect lists. Its admins are named by a platform admin on its page, never by a tool.",
+    description: "Add an app from a Source and queue its first deploy. name never changes; address is a hostname in one of the account's zones; sendFrom is default, own, or a domain app_inspect lists. Its admins are named by a platform admin on its page, never by a tool; its first owner, the only address that may make its first account, is the person you act for.",
     input: z.object({
       source,
       dir: z.string().default(""),
@@ -112,7 +112,7 @@ export const TOOLS: Record<string, Tool> = {
     page: (a) => appPage(a.name),
   },
   app_settings: {
-    description: "Change an app's address, sendFrom or build commands. An address a Worker outside the instance serves is refused with takeOver, that Worker's name, and confirm, the app's page with the address filled in: the super admin, signed in, saves it there and confirms taking it over, never you; nothing changes until they do. A new address or sending domain queues a deploy. Its admins are changed by a platform admin on its page, never by a tool.",
+    description: "Change an app's address, sendFrom or build commands. An address a Worker outside the instance serves is refused with takeOver, that Worker's name, and confirm, the app's page with the address filled in: the super admin, signed in, saves it there and confirms taking it over, never you; nothing changes until they do. A new address or sending domain queues a deploy. Its admins and first owner are changed by a platform admin on its page, never by a tool.",
     input: z.object({ name, address: z.string().optional(), sendFrom: z.string().optional(), build: build.optional() }),
     roles: ALL,
     route: (a) => ["POST", `apps/${seg(a.name)}/settings`, without(a, "name")],

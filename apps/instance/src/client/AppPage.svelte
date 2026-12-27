@@ -13,6 +13,8 @@
   interface Page {
     app: AppRow;
     admins: string[];
+    // The address that may make its first account, for an app with sign-in.
+    owner?: string;
     build: { install?: string; build?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
@@ -34,6 +36,7 @@
   let build = $state('');
   let address = $state('');
   let admins = $state('');
+  let owner = $state('');
   // Where it sends from: "default", "own", or a domain Resend holds; sent only when changed.
   let sendFrom = $state('default');
   let sentFrom = 'default';
@@ -61,6 +64,7 @@
       build = answer.build.build ?? '';
       address = answer.app.address;
       admins = answer.admins.join(', ');
+      owner = answer.owner ?? '';
       sentFrom = sendFrom = answer.email.held ?? (answer.email.own || answer.email.sender ? 'own' : 'default');
       const moveTo = asked.get('address')?.trim();
       if (answer.canManage && moveTo) {
@@ -95,7 +99,7 @@
 
   async function saveSettings(confirmed?: string): Promise<string | void> {
     const commands = { install: install.trim() || undefined, build: build.trim() || undefined };
-    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ...(sendFrom !== sentFrom ? { sendFrom } : {}) } : {}) });
+    const answer = await post<StepResult & { takeOver?: string }>(`/admin/api/apps/${name}/settings`, { build: commands, ...(page?.canManage ? { admins, address: address.trim(), takeOver: confirmed, ...(sendFrom !== sentFrom ? { sendFrom } : {}), ...(owner.trim() !== (page.owner ?? '') ? { owner } : {}) } : {}) });
     if (answer.takeOver && !confirmed) return void (takeOver = { worker: answer.takeOver, why: answer.error ?? '' });
     report = answer;
     takeOver = undefined;
@@ -158,6 +162,7 @@
       ...(a.available ? [{ key: 'Update waiting', value: `${a.upstream?.repo} ${a.available.ref}, which ${page.canManage ? 'Update on Sources' : 'a platform admin'} brings to every app on ${a.source}` }] : []),
       ...(a.previews.length ? [{ key: 'Previews', value: a.previews.map((p) => `https://pr-${p}.${a.address}`).join('\n'), mono: true }] : []),
       { key: 'Admins', value: page.admins.join(', ') || 'None' },
+      ...(page.owner ? [{ key: 'First owner', value: page.owner }] : []),
     ];
   });
 </script>
@@ -250,6 +255,7 @@
         </div>
       {/if}
       {#if page.canManage}<Field label="App admins" bind:value={admins} autocomplete="off" hint="They sign in with an emailed code and manage only this app." />{/if}
+      {#if page.canManage && page.owner !== undefined}<Field label="First owner" bind:value={owner} autocomplete="off" hint="The only address that may make the app's first account, which becomes its owner. A new one deploys the app; an owner the app already has stays." />{/if}
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="Found from the lockfile" />
       <Field label="Build" bind:value={build} mono autocomplete="off" placeholder="The build script, if any" />
       <div><Button variant="primary" onclick={() => saveSettings()}>Save</Button></div>

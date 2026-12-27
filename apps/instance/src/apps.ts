@@ -44,6 +44,9 @@ export interface App {
   address: string;
   zone: { id: string; name: string };
   admins: string[];
+  // The address the app's first owner signs up with; until the app has an owner, no other may sign up.
+  // Apps added before it was asked for use the admin who added them.
+  owner?: string;
   // Each command left out is found from the repo; an empty one is skipped.
   build: { install?: string; build?: string };
   // What the instance made for the app, found again by these on every deploy and on removal.
@@ -85,6 +88,9 @@ export interface SetupCheck {
 
 // The domain an app sends from when it sends from its own: a domain Resend holds it chose, or its address.
 export const ownMail = (app: App) => app.mailDomain ?? app.address;
+
+// The address the app's first owner signs up with. Empty for an app from before it was asked for whose adder went unrecorded.
+export const firstOwner = (app: App) => app.owner ?? app.addedBy;
 
 // An app with its Source's repo, as a deploy needs it.
 export type Placed = App & { repo: Repo };

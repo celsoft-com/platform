@@ -3,7 +3,7 @@
 // the scheduled check compares. docs/design.md section 16, Converging, is the design.
 
 import { z } from "zod";
-import { names, ownMail, type App, type Target } from "./apps.ts";
+import { firstOwner, names, ownMail, type App, type Target } from "./apps.ts";
 import { CloudflareFailure, EXPIRY_RULE, MissingPermission, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv, Wrangler } from "./deploy.ts";
 import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, list, mailOwner, missingMailRecords, notOurs, sendingKey, sendKeyName, type Bucket } from "./resources.ts";
@@ -97,6 +97,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
   const prod = target.kind === "prod";
   const buckets = bucketsOf(app.name, target, facts);
   const mail = facts.mail;
+  const owner = firstOwner(app);
   const vars: Record<string, string> = {
     ...facts.vars,
     APP_URL: `https://${hostname}`,
@@ -105,6 +106,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
     DEPLOY_AT: facts.at,
     DEPLOY_COMMIT: facts.commit,
     DEPLOY_BRANCH: facts.ref,
+    ...(facts.auth && owner ? { AUTH_OWNER: owner } : {}),
     ...(mail ? { EMAIL_MODE: prod ? "send" : "capture", EMAIL_FROM: fromAddress(app, mail.from), ...(!prod && mail.key ? { EMAIL_SEND_TO: mail.to.join(",") } : {}) } : {}),
     ...(facts.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
   };

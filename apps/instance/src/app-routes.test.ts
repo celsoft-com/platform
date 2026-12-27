@@ -10,6 +10,7 @@ import { testApp } from "./test-keys.ts";
 
 const RECORD: InstanceRecord = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a", admins: ["pat@example.com"] };
 const CONFIG = JSON.stringify({ name: "pages", worker: "src/worker.ts", compatibilityDate: "2026-10-01", secrets: ["STRIPE_KEY"] });
+const SIGN_IN = JSON.stringify({ ...JSON.parse(CONFIG), database: true, email: true, auth: true });
 // A secret whose characters can only appear in a reply if it leaked.
 const SECRET = "Zq9wX3rV6uK1oP4aS7dJ";
 
@@ -172,10 +173,18 @@ describe("adding an app", () => {
     expect(body.error).toBeUndefined();
     expect(body.authorize).toBeUndefined();
     expect(made).toEqual([]);
-    expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
+    expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], owner: "pat@example.com", addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", ref: "main" })]);
     expect(body.done).toContain("Queued its first deploy of acme/pages-deployed.");
+  });
+
+  test("takes the first owner's address, the adding admin's when left out, and refuses one that is not an address", async () => {
+    expect((await call(PLATFORM, "add", { ...add, owner: "nope" })).body.error).toBe("The first owner's address, nope, is not an email address.");
+    configText = SIGN_IN;
+    const { body } = await call(PLATFORM, "add", { ...add, owner: " Kim@Example.com " });
+    expect(body.done).toContain("Only kim@example.com may make pages's first account, which becomes its owner.");
+    expect(apps.apps.get("pages")?.owner).toBe("kim@example.com");
   });
 
   test("refuses with no such Source, or one not cloned yet", async () => {
@@ -246,6 +255,31 @@ describe("updating and moving", () => {
     expect(added.body.page).toBe("https://platform.acme.workers.dev/admin/apps/notes");
     expect(apps.apps.has("notes")).toBe(false);
     expect(policy).not.toContain("eve@example.com");
+
+    const owned = await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev", owner: "eve@example.com" });
+    expect(owned.status).toBe(403);
+    expect(owned.body.page).toBe("https://platform.acme.workers.dev/admin/apps/new");
+    expect(apps.apps.has("notes")).toBe(false);
+    expect((await call(AGENT, "add", { source: "pages-deployed", name: "notes", address: "notes.acme.dev" })).body.error).toBeUndefined();
+    expect(apps.apps.get("notes")!.owner).toBe(PLATFORM.email);
+  });
+
+  test("a platform admin changes the first owner, which deploys the app; an app admin and an agent cannot", async () => {
+    configText = SIGN_IN;
+    await apps.put(app("pages", { admins: ["bob@example.com"] }));
+    expect((await call(PLATFORM, "pages")).body.owner).toBe("ann@example.com");
+    expect((await call(BOB, "pages/settings", { owner: "bob@example.com" })).body.error).toContain("Only platform admins");
+    const agent = await call({ ...PLATFORM, agent: "claude" }, "pages/settings", { owner: PLATFORM.email });
+    expect(agent.status).toBe(403);
+    expect(agent.body.page).toBe("https://platform.acme.workers.dev/admin/apps/pages");
+    expect((await call(PLATFORM, "pages/settings", { owner: "" })).body.error).toBe("Give the first owner's email address.");
+    expect((await call(PLATFORM, "pages/settings", { owner: "Ann@Example.com" })).body.error).toBeUndefined();
+    expect(apps.queued).toEqual([]);
+    expect((await call(PLATFORM, "pages/settings", { owner: "Kim@Example.com" })).body.error).toBeUndefined();
+    expect(apps.queued).toEqual([expect.objectContaining({ kind: "deploy", target: { kind: "prod" } })]);
+    expect((await call(PLATFORM, "pages")).body.owner).toBe("kim@example.com");
+    configText = CONFIG;
+    expect((await call(PLATFORM, "pages")).body.owner).toBeUndefined();
   });
 
   test("a test command, saved before or sent now, is ignored rather than refused", async () => {

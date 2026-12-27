@@ -155,6 +155,19 @@ describe("migration tokens", () => {
     expect(again).toHaveLength(1);
   });
 
+  test("a site migrated into whose owner is not the old site's gets no token", async () => {
+    const stranger = `stranger-${randomUUID()}@example.com`;
+    await newSite.pool.query(`insert into "user" (name, email, email_verified, role, created_at) values ('Mallory', $1, false, 'owner', now() - interval '1 day')`, [stranger]);
+    try {
+      expect(await refusal(vend(env(), AGENT, KEY, { worker: "pages-new", ownerFrom: "pages-old" }, []))).toBe(
+        `pages-new already has an owner, ${stranger}, who is not pages-old's owner, ${OWNER}; the instance makes no token for a migration into it. Check who made that account before going on.`,
+      );
+      expect((await newSite.pool.query(`select count(*)::int as n from apikey where metadata::jsonb ->> 'migration' = 'true' and reference_id = (select id from "user" where email = $1)`, [stranger])).rows[0].n).toBe(0);
+    } finally {
+      await newSite.pool.query(`delete from "user" where email = $1`, [stranger]);
+    }
+  });
+
   test("a vended token stops working once it expires", async () => {
     const vended = await vend(env(Date.now() - 2 * 60_000), AGENT, KEY, { worker: "pages-new", minutes: 1 }, []);
     const token = await unseal(KEY, vended.id, vended.sealed);

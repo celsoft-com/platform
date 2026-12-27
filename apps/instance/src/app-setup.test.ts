@@ -82,7 +82,7 @@ beforeEach(async () => {
     build: {},
     resources: {},
     previews: [],
-    addedBy: "",
+    addedBy: "ann@example.com",
     addedAt: "",
   };
   await kept.put(app);
@@ -100,6 +100,7 @@ const EACH: { what: string; lose: () => void; says: string; back: () => unknown;
   { what: "the files bucket", lose: () => void world.buckets.delete("pages--files"), says: "Put back the file bucket pages--files, which was missing. It is empty: files it held went with it.", back: () => expect(world.buckets.has("pages--files")).toBe(true), call: "POST /r2/buckets" },
   { what: "the expiry rule", lose: () => void world.lifecycles.set("pages--uploads", []), says: "Put back the rule that expires the files in pages--uploads after a day, which was missing.", back: () => expect(world.lifecycles.get("pages--uploads")).toEqual([expect.objectContaining(RULE)]), call: "PUT /lifecycle" },
   { what: "a binding", lose: () => void (world.scripts.get("pages")!.bindings = world.scripts.get("pages")!.bindings!.filter((b) => b.name !== "UPLOADS")), says: "pages needs a new deploy: the Worker pages has no binding UPLOADS. This goes on with it.", back: () => expect(world.scripts.get("pages")!.bindings).toContainEqual({ type: "r2_bucket", name: "UPLOADS", bucket_name: "pages--uploads" }), call: "PUT /workers/scripts/pages", deploys: true },
+  { what: "the first owner's address", lose: () => void (world.scripts.get("pages")!.bindings = world.scripts.get("pages")!.bindings!.filter((b) => b.name !== "AUTH_OWNER")), says: "pages needs a new deploy: the Worker pages has no binding AUTH_OWNER. This goes on with it.", back: () => expect(world.scripts.get("pages")!.bindings).toContainEqual({ type: "plain_text", name: "AUTH_OWNER", text: "ann@example.com" }), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "a generated secret", lose: () => void (world.scripts.get("pages")!.secrets = ["EMAIL_API_KEY"]), says: "pages needs a new deploy: the Worker pages has no secret BETTER_AUTH_SECRET. This goes on with it.", back: () => expect(world.scripts.get("pages")!.secrets).toContain("BETTER_AUTH_SECRET"), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "the Worker", lose: () => void world.scripts.delete("pages"), says: "pages needs a new deploy: the Worker pages is missing. This goes on with it.", back: () => expect(world.scripts.has("pages")).toBe(true), call: "PUT /workers/scripts/pages", deploys: true },
   { what: "the Hyperdrive connection", lose: () => void (world.hyperdrives = []), says: "Made the Hyperdrive connection pages.", back: () => expect(world.hyperdrives.map((h) => h.name)).toEqual(["pages"]), call: "POST /hyperdrive/configs", deploys: true },

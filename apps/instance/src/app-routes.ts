@@ -2,7 +2,7 @@
 // removal, each scoped to who is asking; and the GitHub events that deploy apps by themselves.
 
 import { factsOf, nameOf, targetKey } from "./app-setup.ts";
-import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
+import { APP_NAME, CONFIG_FILE, firstOwner, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { isSender, remove, runStep, STEP_TRIES, stopped, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
@@ -246,6 +246,19 @@ function agentAdmins(who: Viewer, ctx: AppContext, name: string, asked: unknown,
   return json({ done: [], error: `An agent never names who administers an app; a platform admin does that signed in, on ${page}.`, page }, 403);
 }
 
+// Whoever is the first owner takes the app, so that is a person's choice too.
+function agentOwner(who: Viewer, ctx: AppContext, at: string, asked: unknown, allowed: string): Response | undefined {
+  if (!who.agent || asked === undefined || text(asked).toLowerCase() === allowed) return undefined;
+  const page = `https://${ctx.self.host}${ADMIN_PATH}/apps/${at}`;
+  return json({ done: [], error: `An agent never chooses an app's first owner; a platform admin does that signed in, on ${page}.`, page }, 403);
+}
+
+function ownerAddress(value: unknown): string {
+  const owner = text(value).toLowerCase();
+  if (!EMAIL.test(owner)) throw new SetupError(owner ? `The first owner's address, ${owner}, is not an email address.` : "Give the first owner's email address.");
+  return owner;
+}
+
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
@@ -275,6 +288,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     if (!manages(who)) return json({ error: "Only platform admins add apps." }, 403);
     const refused = agentAdmins(who, ctx, text(body.name), body.admins, []);
     if (refused) return refused;
+    // An agent names only the person it acts for.
+    const owner = agentOwner(who, ctx, "new", text(body.owner) || undefined, who.email);
+    if (owner) return owner;
     return attempt((done) => add(ctx, record, who, body, done));
   }
 
@@ -295,10 +311,15 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
     const repo = new GitHubRepo(source.repo.owner, source.repo.name, github(ctx), ctx.fetcher);
     let secretNames: string[] = Object.keys(declared);
     let installed = false;
+    let auth = factsOf(app, { kind: "prod" })?.auth ?? false;
     try {
       installed = await repo.installed();
       const textAt = await repo.file(app.dir ? `${app.dir}/${CONFIG_FILE}` : CONFIG_FILE, app.deployed?.commit ?? source.repo.defaultBranch);
-      if (textAt) secretNames = [...new Set([...readConfig(textAt, app.name, app.address).features.secrets, ...secretNames])];
+      if (textAt) {
+        const { features } = readConfig(textAt, app.name, app.address);
+        secretNames = [...new Set([...features.secrets, ...secretNames])];
+        auth = Boolean(features.auth);
+      }
     } catch {
       // The page still shows what it has.
     }
@@ -307,6 +328,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       app: summary(app, [source]),
       email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
+      ...(auth ? { owner: firstOwner(app) } : {}),
       build: build(app.build),
       runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse(),
       // Write-only: only whether each is set.
@@ -348,7 +370,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       });
     case "settings": {
       if (body.takeOver !== undefined && who.role !== "super") return json({ done: [], error: "Only the super admin takes an address over from a Worker outside the instance." }, 403);
-      const refused = agentAdmins(who, ctx, app.name, body.admins, app.admins);
+      const refused = agentAdmins(who, ctx, app.name, body.admins, app.admins) ?? agentOwner(who, ctx, app.name, body.owner, firstOwner(app));
       if (refused) return refused;
       return attempt(async (done) => {
         const patch: Partial<App> = {};
@@ -356,6 +378,11 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (body.admins !== undefined) {
           if (!manages(who)) throw new SetupError("Only platform admins change who administers an app.");
           patch.admins = emails(body.admins);
+        }
+        const owner = body.owner === undefined ? firstOwner(app) : ownerAddress(body.owner);
+        if (owner !== firstOwner(app)) {
+          if (!manages(who)) throw new SetupError("Only platform admins change an app's first owner.");
+          patch.owner = owner;
         }
         const from = body.sendFrom === undefined ? undefined : text(body.sendFrom);
         if (from !== undefined && from !== sendingChoice(app)) {
@@ -391,7 +418,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         } else if ("mailDomain" in patch && app.deployed) {
           queued = await queueDeploy(ctx, app.name, source, who.email);
           done.push(`Queued a deploy that sends ${app.name}'s email from ${patch.mailDomain ?? (patch.ownDomain ? "its own address" : "the default sender's domain")}.`);
+        } else if (patch.owner) {
+          queued = await queueDeploy(ctx, app.name, source, who.email);
         }
+        if (patch.owner) done.push(`Once deployed, only ${owner} may make ${app.name}'s first account, which becomes its owner; one it already has stays its owner.`);
         done.push("Saved.");
         return queued;
       });
@@ -566,6 +596,7 @@ async function inspect(ctx: AppContext, record: InstanceRecord, name: string, di
   return {
     repo: { owner: source.repo.owner, name: source.repo.name, private: source.repo.private, defaultBranch: source.repo.defaultBranch },
     needs: needs(config.features),
+    auth: Boolean(config.features.auth),
     warnings: config.warnings,
     zones: (record.appDomains?.length ? record.appDomains : zones).slice().sort(),
     name: suggested,
@@ -579,6 +610,7 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   if (!APP_NAME.test(name)) throw new SetupError("The name must be 3 to 50 characters of a-z, 0-9 and single hyphens, starting with a letter.");
   const address = text(body.address).toLowerCase();
   const admins = emails(body.admins);
+  const owner = ownerAddress(text(body.owner) || who.email);
   const dir = text(body.dir).replace(/^\/+|\/+$/g, "");
   const source = await addable(ctx, text(body.source));
 
@@ -601,7 +633,7 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const path = dir ? `${dir}/${CONFIG_FILE}` : CONFIG_FILE;
   const config = await new GitHubRepo(source.repo.owner, source.repo.name, github(ctx), ctx.fetcher).file(path, source.repo.defaultBranch);
   if (config === undefined) throw new SetupError(`${full} has no ${path}.`);
-  readConfig(config, name, address);
+  const { features } = readConfig(config, name, address);
   done.push(`Read ${path} from ${full}.`);
   const email = await sendFrom(ctx, record, text(body.sendFrom));
   if (email.mailDomain) done.push(`${name} sends email from ${email.mailDomain}, which Resend holds and has verified.`);
@@ -609,11 +641,12 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const resources = (await ctx.apps.kept(name)) ?? {};
   if (resources.neonProject) done.push(`Found the Neon project ${resources.neonProject}, kept when ${name} was removed; ${name} goes back on it.`);
 
-  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, build: build(body.build), resources, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
+  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, owner, build: build(body.build), resources, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
   if (admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);
   }
+  if (features.auth) done.push(`Only ${owner} may make ${name}'s first account, which becomes its owner.`);
   done.push(`Added ${name}.`);
   // Its page opens on that run, so what was checked here is its first steps.
   const queued = await queueDeploy(ctx, name, source, who.email, { done: [...done] });
