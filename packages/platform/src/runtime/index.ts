@@ -616,7 +616,8 @@ async function liveRoute<Env extends PlatformBindings, Schema extends Record<str
   return joinRoom(request, url, env.LIVE, async (room) => {
     const user = (await app.session())?.user ?? null;
     const canJoin = (await options.live?.canJoin?.(room, user, app)) ?? false;
-    const canSend = canJoin && ((await options.live?.canSend?.(room, user, app)) ?? false);
+    // Joining is a GET, so the method check that holds a read token elsewhere lets it in here.
+    const canSend = canJoin && app.cap !== "read" && ((await options.live?.canSend?.(room, user, app)) ?? false);
     return { user: user && { id: user.id, name: user.name }, canJoin, canSend };
   });
 }

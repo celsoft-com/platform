@@ -16,6 +16,7 @@ const ran: string[] = [];
 let poolsOpened = 0;
 
 const app = defineApp(undefined, {
+  live: { canJoin: (_, user) => user !== null, canSend: (room, user) => user !== null && room !== "note:locked" },
   pool: (connectionString) => (poolsOpened++, new Pool({ connectionString, max: 2 })),
   endpoints: {
     whoAmI: endpoint({ method: "GET", path: "/api/me", input: z.object({}), output: z.object({ id: z.string() }), access: { level: "read" } }, async (_, a) => ({ id: (await a.requireUser()).id })),
@@ -397,6 +398,25 @@ describe("API tokens", () => {
     expect((await ask("/api/me", { headers: { authorization: `Bearer ${key}` } })).status).toBe(200);
     const signIn = await ask("/api/auth/sign-in/email", { method: "POST", headers: { "content-type": "application/json", origin: "https://app.test" }, body: JSON.stringify({ email, password: PASSWORD }) });
     expect(signIn.status).toBe(200);
+  });
+
+  it("T24: a read token joins a live room without sending; a write token and a session keep what canSend says", async () => {
+    const p = await person();
+    const read = (await token(p.cookie, { metadata: { cap: "read" } })).key;
+    const write = (await token(p.cookie, { metadata: { cap: "write" } })).key;
+    const joined = async (room: string, who: Record<string, string>) => {
+      let attachment = "null";
+      const stub = { fetch: async (request: Request) => ((attachment = request.headers.get("x-attachment")!), new Response("room")) };
+      const LIVE = { idFromName: (name: string) => name, get: () => stub };
+      await app.fetch(new Request(`https://app.test/api/live/${room}`, { headers: { upgrade: "websocket", origin: "https://app.test", ...who } }), env({ LIVE_ROOMS: "on", LIVE }) as never, ctx);
+      const seen = JSON.parse(attachment);
+      return { user: seen?.user?.id, canSend: seen?.canSend };
+    };
+    expect(await joined("note:1", { authorization: `Bearer ${read}` })).toEqual({ user: p.id, canSend: false });
+    for (const who of [{ authorization: `Bearer ${write}` }, { cookie: p.cookie }]) {
+      expect(await joined("note:1", who as Record<string, string>)).toEqual({ user: p.id, canSend: true });
+      expect(await joined("note:locked", who as Record<string, string>)).toEqual({ user: p.id, canSend: false });
+    }
   });
 });
 

@@ -245,6 +245,7 @@ checked against a plain reference version of these rules, in `access.model.test.
 | T21 | Connected AI apps | Listing them needs `read`, revoking one `delete`; below it, a 403 |
 | T22 | A session cookie alone, as a script on the app's own pages has | Making a token or allowing an AI client is a 403 without the person's password; every `/api/auth/admin/*` route is a 404 |
 | T23 | A Worker whose first request carries a token | People still sign in on it afterward |
+| T24 | Token joining a live room | `canJoin` decides, as for its owner; capped at `read` it never sends, whatever `canSend` says; any other cap keeps `canSend`'s answer |
 
 ## Stored chains
 

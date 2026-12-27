@@ -181,7 +181,7 @@ flowchart LR
 
 1. **On:** `"live": true` in `platform.jsonc`.
 2. **Who joins:** the app's `canJoin(room, user, app)`; refused unless it says yes.
-3. **Who sends:** the server with `app.live.publish(room, message)`, and browsers when `canSend` says yes.
+3. **Who sends:** the server with `app.live.publish(room, message)`, and browsers when `canSend` says yes; an API token capped at `read` joins but never sends.
 4. **Browser:** `live()` from `/api/live/client.js`, or `@celsoft/platform/live` in a bundled app.
 5. **Storage:** none beyond the last 500 messages for catching up; the app saves what it wants kept.
 6. **Message types:** `live: { message: schema }` checks every message, from browsers and `publish`, against a Zod schema; a room with several kinds of message uses `z.discriminatedUnion("type", [...])`.
