@@ -39,10 +39,10 @@
     "prepare": "tsc -b && node dist/write-schema.js"
   },
   "dependencies": {
-    "@better-auth/api-key": "1.7.12",
-    "@better-auth/core": "1.7.12",
-    "@better-auth/mcp": "1.7.12",
-    "@better-auth/oauth-provider": "1.7.12",
+    "@better-auth/api-key": "1.7.32",
+    "@better-auth/core": "1.7.32",
+    "@better-auth/mcp": "1.7.32",
+    "@better-auth/oauth-provider": "1.7.32",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@orpc/client": "1.16.1",
     "@orpc/contract": "1.16.1",
@@ -50,13 +50,13 @@
     "@orpc/openapi-client": "1.16.1",
     "@orpc/server": "1.16.1",
     "@orpc/zod": "1.16.1",
-    "better-auth": "^1.7.12",
+    "better-auth": "^1.7.32",
     "drizzle-kit": "0.31.11",
     "esbuild": "^0.28.2",
     "json-p3": "3.0.1",
     "jsonc-parser": "^3.3.1",
     "pg": "^8.23.1",
-    "wrangler": "^4.152.0",
+    "wrangler": "^4.172.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
