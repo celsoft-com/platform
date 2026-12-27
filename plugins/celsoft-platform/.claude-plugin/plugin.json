@@ -1,6 +1,6 @@
 {
   "name": "celsoft-platform",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "description": "Deploy and run a celsoft Platform Instance: setup, apps, moving sites in, MCP, updates",
   "author": {
     "name": "celsoft-com"

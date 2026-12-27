@@ -722,7 +722,7 @@ describe("updating the instance", () => {
     expect(recommits).toEqual([]);
   });
 
-  test("brings every app and preview along at the end, the default sender first, one at a time, and says what each needed", async () => {
+  test("brings every app and preview along at the end, the default sender first and the rest at once, and says what each needed", async () => {
     already();
     holds.add(`${OLD}>${MERGED}`);
     record.sender = { app: "pages", domain: "pages.acme.dev" };
@@ -731,7 +731,8 @@ describe("updating the instance", () => {
     const order: string[] = [];
     checked = (run) => {
       order.push(`${run.app} ${run.target.kind}`);
-      expect(apps.queued).toEqual([]);
+      if (run.app === "pages") expect(apps.queued).toEqual([]);
+      else if (run.target.kind === "prod") expect(apps.queued).toHaveLength(1);
       return run.app === "pages" ? { done: ["Put back the file bucket pages--uploads, which was missing; its files expire after a day.", "Everything the app needs is in place now."] } : run.target.kind === "prod" ? { kind: "deploy" } : {};
     };
     await call(SUPER, `${NAME}/update`, {});

@@ -28,7 +28,9 @@ export interface Update extends RunRecord {
   // The deploys the merge's push started, each app's run once it has one, and then the checks that bring
   // each app, and each preview of it, to how it should be set up.
   deploys?: { app: string; pr?: number; check?: true; run?: string }[];
-  // It failed only because runs of apps did, each of which says why itself.
+  // The instance runs its new version and this brings its apps along, so what waited for that goes ahead.
+  bringing?: true;
+  // It failed only because runs of apps, or updates of Sources, did, each of which says why itself.
   blamed?: true;
   // Where a person goes about it: the build, or what lets the instance see it.
   link?: { label: string; url: string };
@@ -52,6 +54,9 @@ export interface Carry {
   current?: string[];
   // Whether what is checked at the end is listed in the run's deploys.
   listed?: true;
+  // When that was, and the updates of Sources that go with it, whose apps they deploy.
+  since?: number;
+  sources?: { source: string; update: string }[];
 }
 
 export interface UpdateProgress extends Place<Carry> {
@@ -78,6 +83,9 @@ export const RESTART_WAIT_MS = 10 * 60_000;
 
 // How long GitHub is given to put the App on a repo the instance just made.
 export const REACH_WAIT_MS = 60_000;
+
+// Apps an update checks or deploys at once, each deploy on a build machine of its own, of which there are five.
+const AT_ONCE = 4;
 
 const DEPLOY_LOOK: Wait = { wait: 3_000 };
 const BUILD_LOOK: Wait = { wait: 5_000 };
@@ -120,6 +128,21 @@ export async function queueUpdate(ctx: AppContext, source: string, by: string, r
   const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}) };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
+}
+
+// What a queued run waits for, in words, so that each app deploys once, on everything the updates under way
+// bring: any run for the instance's update until the new version runs, and an app's for its Source's until
+// that is merged. Only the first in each queue counts, since the ones after it may wait for this run.
+export async function waitsFor(ctx: AppContext, record: InstanceRecord, run: Run | Update): Promise<string | undefined> {
+  if (run.kind !== "update" && run.kind !== "deploy" && run.kind !== "check") return undefined;
+  if (run.kind === "update" && (run.instance || run.clone)) return undefined;
+  const first = async (source: string) => (await ctx.apps.updates(source)).find(active);
+  const own = record.repo && (await first(record.repo.name));
+  if (own && !own.bringing) return "Waiting for the update of this instance";
+  if (run.kind === "update" || run.target.kind !== "prod") return undefined;
+  const source = (await ctx.apps.get(run.app))?.source;
+  const update = source && (await first(source));
+  return update && !update.clone && !update.deploys ? `Waiting for the update of ${source}` : undefined;
 }
 
 const fresh = (source: string, by: string, ref: string): Update => ({ id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() });
@@ -478,30 +501,60 @@ function outcome(name: string, run: Run): string {
 
 export const releaseId = (release: Release) => release.commit ?? release.machine;
 
-// Brings every app, and each preview of it, to how this version of the instance sets apps up, one at a
-// time: a check of each, which puts right what is missing and deploys the app when only that does. One
-// that fails does not hold up the rest, and fails the update at the end. The default sender goes first,
-// since the others send from its domain.
+// The updates of Sources an update of the instance brings in, so that their apps deploy once, on both: those
+// with a newer version waiting, and those under way. One that only brings the apps along starts none.
+async function sourcesToo({ ctx, run }: Step): Promise<NonNullable<Carry["sources"]>> {
+  const found: NonNullable<Carry["sources"]> = [];
+  for (const { name, available, cloning } of await ctx.apps.sources()) {
+    if (cloning) continue;
+    const going = (await ctx.apps.updates(name)).find(active);
+    const update = going ?? (available && !run.converging ? (await queueUpdate(ctx, name, run.by, available.ref, false)).update : undefined);
+    if (update) found.push({ source: name, update: update.id });
+  }
+  return found;
+}
+
+// Brings every app, and each preview of it, to how this version of the instance sets apps up, several at a
+// time: a check of each, which puts right what is missing and deploys the app when only that does. An app
+// deployed since, as by its Source's update or because someone asked, needs no check: a deploy ends with
+// its own. One that fails does not hold up the rest, and fails the update at the end. The default sender's
+// check goes first, since the others send from its domain.
 async function converge(s: Step): Promise<boolean | Wait> {
-  const { ctx, record, run, say, carry } = s;
+  const { ctx, env, record, run, say, carry } = s;
   const apps = new Map((await ctx.apps.list()).map((a) => [a.name, a]));
+  const first = record.sender?.app;
   if (!carry.listed) {
-    const first = record.sender?.app;
     const due = [...apps.values()].filter((a) => run.instance || carry.current?.includes(a.name)).sort((a, b) => Number(b.name === first) - Number(a.name === first) || a.name.localeCompare(b.name));
     const checks = due.flatMap((a) => targetsOf(a).map((t) => ({ app: a.name, ...(t.kind === "preview" ? { pr: t.pr } : {}), check: true as const })));
+    carry.since = env.now().getTime();
+    if (run.instance) carry.sources = await sourcesToo(s);
     run.deploys = [...(run.deploys ?? []), ...checks];
     carry.listed = true;
     if (run.instance) await ctx.store.change({ kind: "set", fields: { convergedOn: releaseId(await s.release()) } });
   }
+  if (run.instance) run.bringing = true;
+
+  const updating: string[] = [];
+  const unmerged: string[] = [];
+  for (const { source, update } of carry.sources ?? []) {
+    const found = (await ctx.apps.updates(source)).find((u) => u.id === update);
+    if (active(found)) updating.push(source);
+    else if (found?.state === "failed" && !found.blamed) unmerged.push(source);
+    else if (found?.state === "done") await once(carry, `source ${source}`, () => say.done(`${source} was updated to ${found.ref}.`));
+  }
+
   const checks = run.deploys!.filter((d) => d.check);
   const failed: string[] = [];
-  for (const [i, entry] of checks.entries()) {
+  const checking: string[] = [];
+  const deploying: string[] = [];
+  let left = false;
+  for (const entry of checks) {
     const target: Target = entry.pr === undefined ? { kind: "prod" } : { kind: "preview", pr: entry.pr };
     const name = nameOf(entry.app, target);
     const app = apps.get(entry.app);
     const mine = app ? await runsOf(ctx, app, target) : [];
-    // A check someone else queues replaces one still queued, and stands in for it.
-    const found = mine.find((r) => r.id === entry.run) ?? (entry.run ? mine.findLast((r) => r.kind === "check") : undefined);
+    // A run someone else queued, or a push did, stands in for a check, unless it began before this version ran.
+    const found = mine.find((r) => r.id === entry.run) ?? mine.findLast((r) => r.kind !== "cleanup" && (r.startedAt ? Date.parse(r.startedAt) >= (carry.since ?? 0) : active(r)));
     if (found) entry.run = found.id;
     if (found && !active(found)) {
       if (found.state === "failed") failed.push(name);
@@ -512,18 +565,30 @@ async function converge(s: Step): Promise<boolean | Wait> {
       await once(carry, `check ${name}`, () => say.done(`${name} was removed, so it is not checked.`));
       continue;
     }
-    if (!found) {
+    if (found) (found.kind === "deploy" ? deploying : checking).push(name);
+    else if (target.kind === "prod" && updating.includes(app.source)) left = true;
+    else if (checking.length + deploying.length >= AT_ONCE || (first && checking.includes(first))) left = true;
+    else {
       const check = await newCheck(ctx, app, target, run.by);
       await ctx.apps.enqueue(check, ctx.self.host);
       entry.run = check.id;
+      checking.push(name);
     }
-    await say.doing(`${found?.kind === "deploy" ? "Deploying" : "Checking the setup of"} ${name}${checks.length > 1 ? `, ${i + 1} of ${checks.length}` : ""}`);
+  }
+  if (left || checking.length || deploying.length || updating.length) {
+    if (deploying.length) await say.doing(`Deploying ${list(deploying)}`);
+    else if (checking.length) await say.doing(`Checking the setup of ${list(checking)}`);
+    else if (updating.length) await say.doing(`Updating ${list(updating)}`);
     return DEPLOY_LOOK;
   }
-  if (failed.length) {
+  if (failed.length || unmerged.length) {
     run.blamed = true;
     const one = failed.length === 1;
-    throw new SetupError(`${run.instance ? "This instance runs its new version, but " : ""}${list(failed)} ${one ? "is" : "are"} not set up as ${one ? "it" : "they"} should be; ${one ? "its run says" : "their runs say"} why. Once that is fixed, Try again puts ${one ? "it" : "them"} right.`);
+    const why = [
+      ...(failed.length ? [`${list(failed)} ${one ? "is" : "are"} not set up as ${one ? "it" : "they"} should be; ${one ? "its run says" : "their runs say"} why. Once that is fixed, Try again puts ${one ? "it" : "them"} right.`] : []),
+      ...(unmerged.length ? [`${list(unmerged)} ${unmerged.length === 1 ? "was not updated; its own update says" : "were not updated; their own updates say"} why.`] : []),
+    ];
+    throw new SetupError(`${run.instance ? "This instance runs its new version, but " : ""}${why.join(" ")}`);
   }
   if (checks.length) await say.done(run.instance ? "Every app has everything this version gives it." : "Every app on it has everything it needs.");
   return false;

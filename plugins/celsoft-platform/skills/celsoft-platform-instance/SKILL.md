@@ -333,10 +333,10 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
    signed in, clicks **Update** at `https://<instance>/admin/sources`; an agent's call is refused with
    that link. The row there shows each step, through Cloudflare's build and the restart, and
    `api GET sources/<name>` the same. The update then brings every app and preview to the new version
-   by itself, one at a time, each in `deploys`: it puts back what is missing and deploys the ones that
-   need it. `done` means the instance, its build machine and every app are there; never deploy apps by
+   by itself, several at a time, each in `deploys`: it updates the Sources with a newer version waiting
+   too, puts back what is missing and deploys the apps that need it, each once. `done` means the instance, its build machine and every app are there; never deploy apps by
    hand after it. One that can't be brought along fails the update by name, and is in `notices`. A deploy
-   asked for sooner waits for the new build machine, saying so. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
+   or a Source's update asked for sooner stays `queued`, its `doing` saying it waits for the update. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
    only; without it the update still works, and the run's `link` is where the person gives it.
 3. **Large uploads (`create_upload`):** an app that takes files on
    `@celsoft/platform` 0.61.0 or later gets them with the instance's update, which makes its bucket

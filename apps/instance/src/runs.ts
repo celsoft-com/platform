@@ -14,6 +14,8 @@ export const BEAT_MS = 3_000;
 export const WATCH_MS = 10_000;
 // How long without a beat before a step this same Durable Object started counts as cut off.
 export const SILENT_MS = 30_000;
+// How often a queued run that waits for another looks whether it still has to.
+export const QUEUE_LOOK_MS = 3_000;
 // Tries in a row that may fail before the run does, as while the instance restarts onto a new version.
 export const MISSES = 20;
 
@@ -27,7 +29,7 @@ export interface RunRecord {
   commit?: string;
   by: string;
   state: "queued" | "running" | "done" | "failed" | "stopped";
-  // The step under way, and since when.
+  // The step under way, or what a queued run waits for, and since when.
   doing?: { what: string; since: string };
   done: string[];
   warnings: string[];
@@ -135,6 +137,8 @@ export interface Runner<R extends RunRecord, P extends Place> {
   pulse: Pulse;
   // Where a run starts.
   start(): P;
+  // What a queued run waits for before it starts, in words; it stays queued until this answers nothing.
+  waits?(run: R): Promise<string | undefined>;
   // Runs a run's step, by its progress; true when steps remain, false after the last. `stopping` says
   // whether someone asked for the run to stop, for a step that would go on for long.
   step(run: R, progress: P, save: (run: R) => Promise<void>, stopping: () => Promise<boolean>): Promise<boolean | Wait>;
@@ -186,6 +190,7 @@ export async function stop<R extends RunRecord, P extends Place>(storage: RunSto
   const at = new Date(now).toISOString();
   if (run.state === "queued") {
     Object.assign(run, { state: "stopped", stoppedBy: by, finishedAt: at });
+    delete run.doing;
     await saveRuns(storage, list);
     return "stopped";
   }
@@ -195,6 +200,33 @@ export async function stop<R extends RunRecord, P extends Place>(storage: RunSto
   await saveRuns(storage, list);
   if (!stepping) await storage.setAlarm(now);
   return "stopping";
+}
+
+// When to look again, if the next queued run, with none under way, waits for another, which is then said on
+// it. It keeps its place in the queue meanwhile, so a newer one still replaces it.
+async function stillWaits<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<number | undefined> {
+  const list = await runs<R>(storage);
+  const next = list.find((r) => r.state === "queued");
+  if (!next || list.some((r) => r.state === "running")) return undefined;
+  const later = runner.now() + QUEUE_LOOK_MS;
+  let what: string | undefined;
+  try {
+    what = await runner.waits!(next);
+  } catch (error) {
+    if (passes(error)) return later;
+    // Better started too soon than never.
+    console.error("asking what a run waits for", error);
+  }
+  // Others may have been queued while it was asked.
+  const now = await runs<R>(storage);
+  const first = now.find((r) => r.state === "queued");
+  if (first?.id !== next.id) return runner.now();
+  if (!what) return undefined;
+  if (first.doing?.what !== what) {
+    first.doing = { what, since: new Date(runner.now()).toISOString() };
+    await saveRuns(storage, now);
+  }
+  return later;
 }
 
 // One alarm's work: the next step of the run under way, else the first step of the next queued run.
@@ -213,6 +245,8 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
 
 // Answers with when the next alarm is due, if any is.
 async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<number | undefined> {
+  const later = runner.waits && (await stillWaits(storage, runner));
+  if (later !== undefined) return later;
   let list = await runs<R>(storage);
   let kept = await storage.get<P & { run: string }>("progress");
   const stamp = () => new Date(runner.now()).toISOString();
@@ -227,6 +261,7 @@ async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, r
       return undefined;
     }
     Object.assign(run, { state: "running", startedAt: stamp() });
+    delete run.doing;
     kept = { ...runner.start(), run: run.id };
   }
   const progress = kept!;

@@ -1,19 +1,21 @@
 // An update of the instance bringing its apps along, the scheduled check and what every admin page then
 // shows, over the same fakes a deploy runs on, with each app's own runs really run.
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { appRoute, appStep, deployEnv, githubEvent, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
-import { type Progress, type Run } from "./deploy.ts";
+import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
 import { ITSELF, startInstanceRun } from "./instance-runs.ts";
 import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
-import { active, advance, Pulse } from "./runs.ts";
+import { active, advance, enqueue, Pulse } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
-import { queueUpdate, startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
+import type { GitHubApp } from "./github.ts";
+import { testApp } from "./test-keys.ts";
+import { queueUpdate, startUpdate, updateStep, waitsFor, type Update, type UpdateProgress } from "./updates.ts";
 
 const SUPER: Viewer = { email: "ann@example.com", role: "super" };
 const BOB: Viewer = { email: "bob@example.com", role: "app" };
@@ -25,6 +27,25 @@ let apps: MemoryApps;
 let record: InstanceRecord;
 let version: string;
 let clock: number;
+let gh: GitHubApp;
+// What merging a repo's upstream into it answers, by its name.
+let merges: Record<string, Record<string, unknown>>;
+
+beforeAll(async () => {
+  gh = await testApp("acme");
+});
+
+// A build machine that merges too; GitHub tells the instance of each push at once.
+class Machine extends FakeBuilder {
+  override uploads = true;
+  override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname !== "/git/merge") return super.fetch(request);
+    const target = (JSON.parse(await request.text()) as { target: string }).target.split("/")[1]!;
+    const answer = merges[target]!;
+    if (target === "pages" && answer.commit) await githubEvent(ctx(), "push", { repository: { id: 7 }, ref: "refs/heads/main", after: answer.commit, pusher: { name: "platform" } });
+    return Response.json(answer);
+  }
+}
 
 const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input)).pathname;
@@ -33,6 +54,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith("/access/policies")) return ok([{ id: "p", name: "platform super admin" }]);
   if (path.endsWith("/access/policies/p")) return ok({ id: "p", include: [{ email: { email: "ann@example.com" } }, { email: { email: "bob@example.com" } }] });
   if (path.endsWith("/durable_objects/namespaces")) return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
+  if (path === `/repos/acme/${NAME}/installation` || path === "/users/acme/installation") return Response.json({ id: 5 });
   if (path.endsWith("/releases/latest")) return Response.json({ tag_name: "v1" });
   return world.fetch(input, init);
 }) as typeof fetch;
@@ -41,9 +63,9 @@ const ctx = (): AppContext => ({
   store: { get: async () => record, change: async (c) => (record = applyChange(record, c)!) },
   apps,
   self: { version: "v", host: HOST },
-  secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "resend" },
+  secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "resend", GITHUB_APP: JSON.stringify(gh) },
   fetcher,
-  builder: () => Object.assign(new FakeBuilder(), { uploads: true }),
+  builder: () => new Machine(),
   release: async () => ({ commit: version, machine: "new" }),
 });
 
@@ -52,13 +74,16 @@ const env = async (app: string) => ({ ...deployEnv(ctx(), record, HOST, await ap
 // What happens while a run says something, as an admin's change meanwhile.
 let during: ((run: Run) => Promise<void>) | undefined;
 
+// What happens once between two of its steps.
+let each: (() => Promise<void>) | undefined;
+
 // Runs whatever is queued, each app's runs and the instance's updates side by side, to the end.
 const storages = new Map<string, MemoryStorage>();
 const storage = (key: string) => storages.get(key) ?? storages.set(key, new MemoryStorage()).get(key)!;
 async function settle(limit = 3_000) {
   for (let i = 0; i < limit; i++) {
     const queued = apps.queued.splice(0);
-    for (const run of queued) await storage(run.app).put("runs", [...((await storage(run.app).get<Run[]>("runs")) ?? []), run]);
+    for (const run of queued) await enqueue(storage(run.app), run, sameTarget(run), null, clock);
     let busy = false;
     for (const app of await apps.list()) {
       if (!((await storage(app.name).get<Run[]>("runs")) ?? []).some(active)) continue;
@@ -66,23 +91,28 @@ async function settle(limit = 3_000) {
       await advance<Run, Progress>(storage(app.name), {
         pulse: new Pulse(),
         now: () => clock,
+        waits: (run) => waitsFor(ctx(), record, run),
         start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
         ended: async (run, { patch }) => void (await apps.patch(run.app, patch)),
         step: async (run, progress, save) => appStep(ctx(), record, HOST, run, async (r) => (await during?.(r), save(r)), progress),
       });
       apps.history.set(app.name, (await storage(app.name).get<Run[]>("runs"))!);
     }
-    await storage(NAME).put("runs", await apps.updates(NAME));
-    if ((await apps.updates(NAME)).some(active)) {
+    for (const name of [NAME, "pages"]) {
+      const key = `source/${name}`;
+      await storage(key).put("runs", await apps.updates(name));
+      if (!(await apps.updates(name)).some(active)) continue;
       busy = true;
-      await advance<Update, UpdateProgress>(storage(NAME), {
+      await advance<Update, UpdateProgress>(storage(key), {
         pulse: new Pulse(),
         now: () => clock,
+        waits: (run) => waitsFor(ctx(), record, run),
         start: startUpdate,
-        step: async (run, progress, save) => updateStep({ ctx: ctx(), record, env: await env(""), release: async () => ({ commit: version, machine: "new" }) }, run, save, progress),
+        step: async (run, progress, save) => updateStep({ ctx: ctx(), record, env: await env(""), release: async () => ({ commit: version, machine: "new" }) }, run, async (r) => (await save(r), void apps.updated.set(name, (await storage(key).get<Update[]>("runs"))!)), progress),
       });
-      apps.updated.set(NAME, (await storage(NAME).get<Update[]>("runs"))!);
+      apps.updated.set(name, (await storage(key).get<Update[]>("runs"))!);
     }
+    await each?.();
     clock += 1_000;
     if (!busy && !apps.queued.length) return;
   }
@@ -108,14 +138,15 @@ const repair = async (app: string, body = {}, who = SUPER) => {
   return (await response.json()) as { done: string[]; error?: string; run?: string };
 };
 
-const SOURCE: Source = { name: "pages", repo: { owner: "celsoft-com", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" }, addedBy: "", addedAt: "" };
+const SOURCE: Source = { name: "pages", repo: { owner: "acme", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" }, addedBy: "", addedAt: "" };
 const newApp = (name: string): App => ({ name, source: "pages", dir: "", address: `${name}.acme.dev`, zone: { id: "z1", name: "acme.dev" }, admins: name === "pages" ? ["bob@example.com"] : [], build: {}, resources: {}, previews: [], addedBy: "", addedAt: "" });
 
 beforeEach(async () => {
   world = new World();
   apps = new MemoryApps();
   storages.clear();
-  during = undefined;
+  during = each = undefined;
+  merges = {};
   version = "a".repeat(40);
   clock = Date.now();
   record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "aud", host: HOST, repo: { owner: "acme", name: NAME, branch: "main" }, source: { ref: "v1", commit: version }, convergedOn: version };
@@ -131,17 +162,17 @@ beforeEach(async () => {
 
 const writes = () => world.calls.filter((c) => c.method !== "GET" && c.url.host !== "api.github.com").map((c) => `${c.method} ${c.url.pathname}`);
 
-describe("an update of the instance", () => {
-  // As the version before left every app: it kept nothing of what a deploy learned, and gave no uploads bucket.
-  async function older() {
-    for (const app of await apps.list()) {
-      await apps.put({ ...app, setups: undefined } as unknown as App);
-      const worker = world.scripts.get(app.name)!;
-      worker.bindings = worker.bindings!.filter((b) => b.name !== "UPLOADS");
-      world.buckets.delete(`${app.name}--uploads`);
-    }
+// As the version before left every app: it kept nothing of what a deploy learned, and gave no uploads bucket.
+async function older() {
+  for (const app of await apps.list()) {
+    await apps.put({ ...app, setups: undefined } as unknown as App);
+    const worker = world.scripts.get(app.name)!;
+    worker.bindings = worker.bindings!.filter((b) => b.name !== "UPLOADS");
+    world.buckets.delete(`${app.name}--uploads`);
   }
+}
 
+describe("an update of the instance", () => {
   test("that expects a new bucket gives it to every app that has none, with no other click", async () => {
     await older();
     const run = await update();
@@ -181,6 +212,68 @@ describe("an update of the instance", () => {
     await settle();
     expect(await shown()).toEqual([expect.objectContaining({ title: "pages is right again", problems: [] })]);
     expect(world.buckets.has("pages--uploads")).toBe(true);
+  });
+});
+
+describe("an update of the instance while its apps' Source has a newer version waiting", () => {
+  const NEWER = "c".repeat(40);
+  const deploys = async (app: string) => (await apps.runs(app)).slice(1).filter((r) => r.kind === "deploy");
+  const instance = () => queueUpdate(ctx(), NAME, "ann@example.com", "v2", true);
+  const newest = async () => (await apps.updates(NAME)).at(-1)!;
+
+  beforeEach(async () => {
+    await older();
+    await apps.putSource({ ...SOURCE, upstream: { owner: "celsoft-com", name: "pages", ref: "v0", commit: "0".repeat(40) }, available: { ref: "v1", commit: "b".repeat(40) } });
+    // The instance runs its own newest already; a Source's merge pushes a commit.
+    merges = { [NAME]: { commit: version, upToDate: true }, pages: { commit: NEWER } };
+  });
+
+  test("deploys each app once, on that version, all at the same time", async () => {
+    await instance();
+    await settle();
+    expect(await newest()).toMatchObject({ state: "done", deploys: [{ app: "pages" }, { app: "blog" }] });
+    expect((await newest()).done).toContain("pages was updated to v1.");
+    const [[one, ...more], [two, ...others]] = [await deploys("pages"), await deploys("blog")] as [Run[], Run[]];
+    expect([more, others]).toEqual([[], []]);
+    expect([one!, two!].map((r) => [r.state, r.commit])).toEqual([["done", NEWER], ["done", NEWER]]);
+    expect(one!.startedAt! < two!.finishedAt! && two!.startedAt! < one!.finishedAt!).toBe(true);
+    for (const app of ["pages", "blog"]) expect(world.buckets.has(`${app}--uploads`)).toBe(true);
+  });
+
+  test("a deploy and an update of the Source asked for meanwhile wait, say for what, and are the ones it uses", async () => {
+    await instance();
+    const said = new Set<string>();
+    let asked: Update | undefined;
+    each = async () => {
+      if (!asked && active(await newest())) {
+        await appRoute(new Request(`https://${HOST}/`, { method: "POST", body: "{}" }), "blog/deploy", SUPER, ctx());
+        asked = (await queueUpdate(ctx(), "pages", "ann@example.com", "v1", false)).update;
+      }
+      for (const run of [(await apps.runs("blog")).at(-1), (await apps.updates("pages")).at(-1)]) if (run?.state === "queued" && run.doing) said.add(run.doing.what);
+    };
+    await settle();
+    expect([...said]).toEqual(["Waiting for the update of this instance", "Waiting for the update of pages"]);
+    expect((await apps.updates("pages")).map((u) => [u.id, u.state])).toEqual([[asked!.id, "done"]]);
+    expect([(await deploys("pages")).length, (await deploys("blog")).length]).toEqual([1, 1]);
+    expect((await newest()).state).toBe("done");
+  });
+
+  test("a Source that can't be merged fails it by name, and its apps are brought along on the version they run", async () => {
+    merges.pages = { conflicts: ["src/worker.ts"] };
+    await instance();
+    await settle();
+    expect(await newest()).toMatchObject({ state: "failed", blamed: true, error: expect.stringContaining("pages was not updated") });
+    expect((await deploys("blog")).map((r) => [r.state, r.commit])).toEqual([["done", "a".repeat(40)]]);
+    expect(world.buckets.has("blog--uploads")).toBe(true);
+  });
+
+  test("a deploy goes ahead once the update it waits for fails", async () => {
+    merges[NAME] = { conflicts: ["wrangler.jsonc"] };
+    await instance();
+    await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await settle();
+    expect((await newest()).state).toBe("failed");
+    expect((await deploys("blog")).map((r) => r.state)).toEqual(["done"]);
   });
 });
 

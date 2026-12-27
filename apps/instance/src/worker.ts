@@ -15,7 +15,7 @@ import { advance, enqueue, join, Pulse, runs, type Place, type StopAnswer } from
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
-import { startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
+import { startUpdate, updateStep, waitsFor, type Update, type UpdateProgress } from "./updates.ts";
 
 export interface Env extends Secrets {
   STATE: DurableObjectNamespace<InstanceState>;
@@ -171,6 +171,7 @@ export class AppRuns extends DurableObject<Env> {
     await advance<Run, Progress>(this.ctx.storage, {
       pulse: this.pulse,
       now: () => Date.now(),
+      waits: (run) => waits(this.env, this.ctx.storage, run),
       start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
       // What the run made is kept even when it failed part way, such as the app's Neon project.
       ended: async (run, { patch }) => void (Object.keys(patch).length && (await state.patchApp(run.app, patch))),
@@ -215,6 +216,7 @@ export class SourceUpdates extends DurableObject<Env> {
     await advance<Update, UpdateProgress>(this.ctx.storage, {
       pulse: this.pulse,
       now: () => Date.now(),
+      waits: (run) => waits(this.env, this.ctx.storage, run),
       start: startUpdate,
       step: async (run, progress, save) => {
         const record = await stateStub(this.env).read();
@@ -279,6 +281,11 @@ export class Builder extends Container<Env> {
 
 function stateStub(env: Env) {
   return env.STATE.get(env.STATE.idFromName("instance"));
+}
+
+async function waits(env: Env, storage: DurableObjectStorage, run: Run | Update): Promise<string | undefined> {
+  const record = await stateStub(env).read();
+  return record && waitsFor(context(env, (await storage.get<string>("host")) ?? ""), record, run);
 }
 
 function store(env: Env): Store {
