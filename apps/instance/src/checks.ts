@@ -3,13 +3,14 @@
 // version of the instance that no update brought, it first brings every app to it.
 
 import { compare, nameOf, targetKey, targetsOf } from "./app-setup.ts";
-import { deployEnv, type AppContext } from "./app-routes.ts";
+import { deployEnv, github, type AppContext } from "./app-routes.ts";
 import type { Target } from "./apps.ts";
 import { momentary, SetupError } from "./cloudflare.ts";
 import { claimed, secureAccessApp, watchGitHubApp } from "./complete.ts";
 import { finishAll } from "./emptying.ts";
+import { GitHubRepo } from "./github.ts";
 import { active, passes, type Say } from "./runs.ts";
-import type { InstanceRecord } from "./setup.ts";
+import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
 import { queueUpdate, releaseId } from "./updates.ts";
 
 // Checks in a row that fail before it is shown, since what they ask can fail for a moment.
@@ -33,7 +34,7 @@ export async function runChecks(ctx: AppContext, say: Say): Promise<string[]> {
     github: async () => {
       if (!ctx.secrets.GITHUB_APP) return;
       await say.doing("Checking which repos the instance's GitHub App is on");
-      if (await watchGitHubApp(ctx)) await say.warn("The instance's GitHub App is on all of its owner's repos, more than it needs; the notice on every admin page says which to pick.");
+      if (await watchGitHubApp(ctx, () => workflowsGone(ctx, record))) await say.warn("The instance's GitHub App is on all of its owner's repos, more than it needs; the notice on every admin page says which to pick.");
       else await say.done("The instance's GitHub App is only on the repos it was given.");
     },
     buckets: async () => {
@@ -52,6 +53,31 @@ export async function runChecks(ctx: AppContext, say: Say): Promise<string[]> {
     if (error) failed.push(`${PARTS[what as keyof typeof PARTS]}: ${error}`);
   }
   return failed;
+}
+
+// Whether no repo holds a workflow its upstream brought any more, which only an App with the Workflows
+// permission can remove, in the next update. One GitHub does not say of counts as holding one.
+async function workflowsGone(ctx: AppContext, record: InstanceRecord): Promise<boolean> {
+  const gh = github(ctx);
+  const repo = ({ owner, name }: { owner: string; name: string }) => new GitHubRepo(owner, name, gh, ctx.fetcher);
+  const clones = [
+    ...(record.repo ? [{ repo: record.repo, branch: record.repo.branch, upstream: record.source && { ...PLATFORM_SOURCE, commit: record.source.commit } }] : []),
+    ...(await ctx.apps.sources()).filter((s) => s.upstream).map((s) => ({ repo: s.repo, branch: s.repo.defaultBranch, upstream: s.upstream })),
+  ];
+  try {
+    for (const { repo: into, branch, upstream } of clones) {
+      const held = await repo(into).workflows(branch);
+      if (!held.length) continue;
+      if (!upstream) return false;
+      const brought = new Set(await repo(upstream).workflows(upstream.commit));
+      if (held.some((f) => brought.has(f))) return false;
+    }
+    return true;
+  } catch (error) {
+    if (passes(error)) throw error;
+    console.error("looking for workflows an upstream brought", error);
+    return false;
+  }
 }
 
 // Does one of the checks, answering what stopped it, which is kept until it goes through.

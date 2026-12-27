@@ -112,7 +112,7 @@ async function installationOn(app: GitHubApp, owner: string, fetcher: typeof fet
   const found = await fetcher(`${API}/users/${encodeURIComponent(owner)}/installation`, { headers: { ...HEADERS, authorization: `Bearer ${await appJwt(app, now)}` } });
   if (found.status === 404) return undefined;
   if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${await why(found)}).`);
-  return (await found.json()) as { id: number; repository_selection: "all" | "selected"; account: { login: string; type: string } };
+  return (await found.json()) as { id: number; repository_selection: "all" | "selected"; account: { login: string; type: string }; permissions?: Record<string, string> };
 }
 
 // Whether the app is installed on an account, so a repo it makes as the admin lands on that installation.
@@ -120,10 +120,17 @@ export async function installedOn(app: GitHubApp, owner: string, fetcher: typeof
   return (await installationOn(app, owner, fetcher, now)) !== undefined;
 }
 
-// The settings of the app's installation on its owner while it covers all the owner's repos.
-export async function widenedAt(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<string | undefined> {
+const permissionsPage = (app: GitHubApp, org: boolean) => (org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/apps/${app.slug}/permissions` : `https://github.com/settings/apps/${app.slug}/permissions`);
+
+// What the app's installation on its owner has beyond what the instance needs, each as where the owner takes
+// it away: `widened` while it covers all the owner's repos, `workflows` while an older app has that permission.
+export async function excessOf(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<{ widened?: string; workflows?: string }> {
   const found = await installationOn(app, app.owner, fetcher, now);
-  return found?.repository_selection === "all" ? installationSettings(found.account, found.id) : undefined;
+  if (!found) return {};
+  return {
+    ...(found.repository_selection === "all" ? { widened: installationSettings(found.account, found.id) } : {}),
+    ...(found.permissions?.workflows ? { workflows: permissionsPage(app, found.account.type === "Organization") } : {}),
+  };
 }
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
@@ -308,6 +315,14 @@ export class GitHubRepo {
     return response.text();
   }
 
+  // The repo's GitHub workflows at a ref, each by its path and content.
+  async workflows(ref: string): Promise<string[]> {
+    const response = await this.get(`/contents/.github/workflows?ref=${encodeURIComponent(ref)}`);
+    if (response.status === 404) return [];
+    if (!response.ok) throw new SetupError(`GitHub refused to list the workflows of ${this.owner}/${this.name} (${await why(response)}).`);
+    return ((await response.json()) as { path: string; sha: string }[]).map((f) => `${f.path} ${f.sha}`);
+  }
+
   async commit(ref: string): Promise<string> {
     const response = await this.get(`/commits/${encodeURIComponent(ref)}`, "application/vnd.github.sha");
     if (!response.ok) throw new SetupError(`GitHub has no commit ${ref} in ${this.owner}/${this.name} (${await why(response)}).`);
@@ -442,7 +457,7 @@ export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, no
   // Signed as the app: GitHub's anonymous reads are shared by every Worker on Cloudflare's addresses, and run out.
   const own = await github<{ permissions: Record<string, string>; owner: { type: string } }>(fetcher, "read the instance's app", "GET", "/app", jwt);
   const org = own.owner.type === "Organization";
-  const settings = org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/apps/${app.slug}/permissions` : `https://github.com/settings/apps/${app.slug}/permissions`;
+  const settings = permissionsPage(app, org);
   const found = await fetcher(`${API}/users/${encodeURIComponent(app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
   if (found.status === 404) return { app: lacks(own.permissions), installation: [], installed: false, settings };
   if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${await why(found)}).`);

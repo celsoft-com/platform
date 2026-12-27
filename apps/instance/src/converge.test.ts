@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { appRoute, appStep, deployEnv, githubEvent, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
+import { watchGitHubApp } from "./complete.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
 import { ITSELF, startInstanceRun } from "./instance-runs.ts";
@@ -34,6 +35,8 @@ let merges: Record<string, Record<string, unknown>>;
 
 // The framework every app installs.
 let framework: string;
+// What GitHub says at a path, beside what the world knows.
+let onGitHub: Record<string, unknown>;
 
 beforeAll(async () => {
   gh = await testApp("acme");
@@ -59,6 +62,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith("/access/policies")) return ok([{ id: "p", name: "platform super admin" }]);
   if (path.endsWith("/access/policies/p")) return ok({ id: "p", include: [{ email: { email: "ann@example.com" } }, { email: { email: "bob@example.com" } }] });
   if (path.endsWith("/durable_objects/namespaces")) return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
+  if (onGitHub[path]) return Response.json(onGitHub[path]);
   if (path === `/repos/acme/${NAME}/installation` || path === "/users/acme/installation") return Response.json({ id: 5 });
   if (path.endsWith("/releases/latest") || path.endsWith("/releases/tags/v1")) return Response.json({ tag_name: "v1" });
   return world.fetch(input, init);
@@ -152,6 +156,7 @@ beforeEach(async () => {
   storages.clear();
   during = each = undefined;
   merges = {};
+  onGitHub = {};
   framework = MAILER_FRAMEWORK;
   version = "a".repeat(40);
   clock = Date.now();
@@ -408,6 +413,27 @@ describe("the scheduled check", () => {
     expect(await shown()).toEqual([]);
     expect(writes()).toEqual([]);
     expect(record.trouble ?? {}).toEqual({});
+  });
+
+  test("says an older GitHub App no longer needs Workflows only once no repo holds one its upstream brought, until it is taken away", async () => {
+    const WORKFLOWS = "contents/.github/workflows";
+    const RELEASE = { path: ".github/workflows/release.yml", sha: "1" };
+    const own = { path: ".github/workflows/mine.yml", sha: "2" };
+    const app = { id: 5, repository_selection: "selected", account: { login: "acme", type: "Organization" }, permissions: { workflows: "write" } };
+    onGitHub = { "/users/acme/installation": app, [`/repos/acme/${NAME}/${WORKFLOWS}`]: [RELEASE, own], [`/repos/celsoft-com/platform/${WORKFLOWS}`]: [RELEASE] };
+    const notice = async () => (await shown()).find((n) => n.id === "github/workflows");
+    await check();
+    expect(await notice()).toBeUndefined();
+
+    onGitHub[`/repos/acme/${NAME}/${WORKFLOWS}`] = [own];
+    await check();
+    expect(await notice()).toMatchObject({ link: { label: "App permissions", url: `https://github.com/organizations/acme/settings/apps/${gh.slug}/permissions` } });
+    // A page that opens keeps it, asking only for the App, and takes it off once the permission is gone.
+    await watchGitHubApp(ctx());
+    expect(await notice()).toBeDefined();
+    onGitHub["/users/acme/installation"] = { ...app, permissions: {} };
+    await watchGitHubApp(ctx());
+    expect(await notice()).toBeUndefined();
   });
 
   test("brings every app to a version of the instance that no update brought, once", async () => {

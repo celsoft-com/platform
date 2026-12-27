@@ -138,8 +138,9 @@ Settings, GitHub lists with links: give it Administration and Contents read and 
 Callback URL to the address shown, then accept the new permissions where it is installed. Give it Checks,
 read only, there too: it only lets an update show how Cloudflare's build of the instance goes.
 
-It no longer needs Workflows. Update this instance and each Source once first, which removes the
-workflows an earlier clone brought from its upstream, then set Workflows to No access there.
+It no longer needs Workflows once the next update of this instance and of each Source has removed the
+workflows an earlier clone brought from its upstream. A notice on every admin page says when that is
+done, with the link to where you set Workflows to No access.
 
 ## Narrowing an older instance's token
 

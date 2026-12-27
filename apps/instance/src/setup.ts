@@ -36,8 +36,10 @@ export interface InstanceRecord {
   // The domains apps may have addresses under, as the super admin lists them; none means any of the account's.
   appDomains?: string[];
   // Set while the instance's GitHub App is on all of its owner's repos: where the owner changes that.
-  // Deploys are refused meanwhile.
   widened?: string;
+  // Set while an older GitHub App still has the Workflows permission and no repo needs it any more: where
+  // the owner takes it away.
+  spareWorkflows?: string;
 }
 
 export interface Trouble {

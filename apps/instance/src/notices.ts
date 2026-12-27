@@ -163,6 +163,10 @@ async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice
     const problems = [`It reaches every repo of its owner, more than this instance needs. In its installation settings, choose Only select repositories, pick ${needed.join(", ") || "this instance's repo"}, and save. Apps deploy as before meanwhile.`];
     found.push({ id: "github/all", title: "The instance's GitHub App is on all repositories", problems, link: { label: "Installation settings", url: record.widened }, ...(check ? { run: check } : { button: { label: "Check again", route: "check", body: {} } }) });
   }
+  if (record.spareWorkflows) {
+    const problems = ["An older App may change the GitHub workflows of the repos it is on, which nothing here uses any more. In its permissions, set Workflows, under Repository permissions, to No access, and save."];
+    found.push({ id: "github/workflows", title: "The instance's GitHub App no longer needs Workflows", problems, link: { label: "App permissions", url: record.spareWorkflows }, ...(check ? { run: check } : { button: { label: "Check again", route: "check", body: {} } }) });
+  }
   for (const entry of await ctx.apps.emptying()) {
     const by = emptyBy(entry);
     if (Date.now() < Date.parse(by) + 86_400_000) continue;
