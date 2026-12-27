@@ -23,6 +23,8 @@ const PLATFORM: Viewer = { email: "pat@example.com", role: "platform" };
 const BOB: Viewer = { email: "bob@example.com", role: "app" };
 const V1 = "1".repeat(40);
 const V2 = "2".repeat(40);
+// Updating to the release waiting, as whoever was shown what it brings does.
+const TO_V2 = { commit: V2 };
 // What the merge pushes, what an earlier version of the instance was built from, and a push that builds again.
 const MERGED = "c".repeat(40);
 const OLD = "0".repeat(40);
@@ -66,6 +68,8 @@ let checks: Record<string, Record<string, unknown>>;
 // Which commits hold which, each a "holder>held"; and the commits pushed to build again.
 let holds: Set<string>;
 let recommits: string[];
+// The titles of the commits up to one that a comparison lists, oldest first.
+let brings: Record<string, string[]>;
 // The newest commit of a Source's repo, where it matters.
 let heads: Record<string, string>;
 let release: Release;
@@ -125,12 +129,21 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ token: `ghs_${tokens.length}` });
     }
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(url.pathname))) return appOn.has(m[1]!) ? Response.json({ id: 5, permissions: granted }) : Response.json({ message: "Not Found" }, { status: 404 });
+    if ((m = /^\/repos\/(celsoft-com\/[^/]+)\/compare\/([^.]+)\.\.\.(.+)$/.exec(url.pathname))) {
+      const commits = brings[m[3]!] ?? [];
+      return Response.json({ status: holds.has(`${m[3]}>${m[2]}`) || m[2] === m[3] ? "ahead" : "diverged", total_commits: commits.length, commits: commits.map((title, i) => ({ sha: String(i).repeat(40), html_url: `https://github.com/${m![1]}/commit/${i}`, commit: { message: `${title}\n\nbody`, author: { name: "eve", date: "2026-12-27T00:00:00Z" } } })) });
+    }
+    if (url.pathname === "/repos/celsoft-com/platform/commits") {
+      expect(url.searchParams.get("until")).toBe("2026-12-01T00:00:00Z");
+      return Response.json([{ sha: V1 }]);
+    }
+    if ((m = /^\/repos\/([^/]+\/[^/]+)\/releases\/tags\/([^/]+)$/.exec(url.pathname))) return releases[m[1]!]?.tag === m[2] ? Response.json({ tag_name: m[2] }) : Response.json({ message: "Not Found" }, { status: 404 });
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/releases\/latest$/.exec(url.pathname))) return releases[m[1]!] ? Response.json({ tag_name: releases[m[1]!]!.tag }) : new Response(null, { status: 404 });
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/commits\/main$/.exec(url.pathname)) && heads[m[1]!]) return new Response(heads[m[1]!]);
-    if ((m = /^\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)$/.exec(url.pathname))) return new Response(Object.values(releases).find((r) => r.tag === m![2])?.commit ?? V1);
+    if ((m = /^\/repos\/([^/]+\/[^/]+)\/commits\/(?:tags%2F)?([^/]+)$/.exec(url.pathname))) return new Response(Object.values(releases).find((r) => r.tag === m![2])?.commit ?? V1);
     if ((m = /^\/repos\/([^/]+)\/([^/]+)$/.exec(url.pathname))) {
       const found = repos.get(`${m[1]}/${m[2]}`);
-      return found ? Response.json({ id: found.id, name: m[2], private: found.private, default_branch: "main", owner: { login: m[1], id: m[1] === "acme" ? 2 : 1 } }) : Response.json({ message: "Not Found" }, { status: 404 });
+      return found ? Response.json({ id: found.id, name: m[2], private: found.private, default_branch: "main", created_at: "2026-12-01T00:00:00Z", owner: { login: m[1], id: m[1] === "acme" ? 2 : 1 } }) : Response.json({ message: "Not Found" }, { status: 404 });
     }
   }
   throw new Error(`unexpected ${url}`);
@@ -229,6 +242,7 @@ beforeEach(() => {
   checks = {};
   holds = new Set();
   recommits = [];
+  brings = { [V2]: ["feat: old", "fix: new"], ["9".repeat(40)]: ["feat: nine"] };
   heads = {};
   release = { commit: OLD, machine: "machine-2" };
   clock = Date.now();
@@ -368,7 +382,7 @@ describe("a Source's life", () => {
   test("only the super admin updates the instance's own Source, which is never removed", async () => {
     expect((await call(PLATFORM, "platform-deployed/update", {})).status).toBe(403);
     expect((await call(SUPER, "platform-deployed/remove", {})).body.error).toContain("never removed");
-    expect((await call(SUPER, "platform-deployed/update", {})).body.error).toBeUndefined();
+    expect((await call(SUPER, "platform-deployed/update", { commit: RECORD.source!.commit })).body.error).toBeUndefined();
     expect(await apps.updates("platform-deployed")).toHaveLength(1);
   });
 
@@ -413,7 +427,7 @@ describe("looking for newer versions", () => {
     });
     expect(seen).toEqual(["Looking for a newer version of celsoft-com/platform", "Looking for a newer version of celsoft-com/pages"]);
     const { look, sources } = await page();
-    expect(look).toMatchObject({ state: "done", done: ["celsoft-com/platform: v9 is the newest.", "celsoft-com/pages: v3 is the newest."], finishedAt: expect.any(String) });
+    expect(look).toMatchObject({ state: "done", done: ["celsoft-com/platform: v9 is the newest release.", "celsoft-com/pages: v3 is the newest release."], finishedAt: expect.any(String) });
     expect(sources.map((s: { available?: unknown }) => s.available)).toEqual([{ ref: "v9", commit: "9".repeat(40) }, { ref: "v3", commit: "3".repeat(40) }]);
   });
 
@@ -431,7 +445,7 @@ describe("looking for newer versions", () => {
     refuse = "API rate limit exceeded";
     await open();
     const look = await driveInstance(ctx(), "look");
-    expect(look).toMatchObject({ state: "failed", error: "celsoft-com/pages: GitHub refused to say whether the instance's app is installed on celsoft-com/pages (403: API rate limit exceeded).", done: ["celsoft-com/platform: v9 is the newest."] });
+    expect(look).toMatchObject({ state: "failed", error: "celsoft-com/pages: GitHub refused to say whether the instance's app is installed on celsoft-com/pages (403: API rate limit exceeded).", done: ["celsoft-com/platform: v9 is the newest release."] });
     expect(look).not.toHaveProperty("stopped");
     expect(record.available).toEqual({ ref: "v9", commit: "9".repeat(40) });
     expect(record.trouble).toMatchObject({ updates: { missed: 1 } });
@@ -453,8 +467,26 @@ describe("looking for newer versions", () => {
     apps.sourceRecords.set(PAGES.name, { ...structuredClone(PAGES), available: { ref: "v3", commit: "3".repeat(40) } });
     releases["celsoft-com/pages"] = { tag: "v1", commit: V1 };
     await open();
-    expect((await driveInstance(ctx(), "look")).done.at(-1)).toBe("celsoft-com/pages: v1 is the newest, and is here.");
+    expect((await driveInstance(ctx(), "look")).done.at(-1)).toBe("celsoft-com/pages: v1 is the newest release, and is here.");
     expect(apps.sourceRecords.get(PAGES.name)!.available).toBeUndefined();
+  });
+
+  test("a release older than what is here, as when it was cloned before there was one, never waits, nor does an upstream with none", async () => {
+    holds.add(`${V1}>${"3".repeat(40)}`);
+    delete releases["celsoft-com/platform"];
+    await open();
+    expect((await driveInstance(ctx(), "look")).done).toEqual(["celsoft-com/platform has made no release yet, so nothing is waiting.", "celsoft-com/pages: v3 is the newest release, and is here."]);
+    expect(apps.sourceRecords.get(PAGES.name)!.available).toBeUndefined();
+    expect(record.available).toBeUndefined();
+  });
+
+  test("an instance never updated learns the commit its repo was made from, so its first update shows what it brings", async () => {
+    delete record.source;
+    repos.set("acme/platform-deployed", { id: 4, private: true });
+    await open();
+    await driveInstance(ctx(), "look");
+    expect(record.source).toEqual({ ref: "main", commit: V1 });
+    expect((await call(SUPER, "platform-deployed/changes")).body.changes[0]).toMatchObject({ from: { commit: V1 }, to: { ref: "v9" }, total: 1 });
   });
 });
 
@@ -471,11 +503,11 @@ describe("updating a Source", () => {
   const rows = async () => (await call(PLATFORM, "")).body.sources as { name: string; last?: Update & { deploys?: { app: string; run?: Run }[] } }[];
 
   test("shows each step of the merge as it happens, then each app's deploy to its end", async () => {
-    const asked = await call(PLATFORM, "pages-deployed/update", {});
+    const asked = await call(PLATFORM, "pages-deployed/update", TO_V2);
     expect(asked.body).toMatchObject({ done: ["Queued an update of pages-deployed."], run: expect.any(String) });
-    expect(await drive("pages-deployed", 1)).toMatchObject({ state: "running", done: ["The newest celsoft-com/pages is v2 (2222222)."] });
+    expect(await drive("pages-deployed", 1)).toMatchObject({ state: "running", done: ["v2 (2222222) is a release of celsoft-com/pages."] });
     expect((await drive("pages-deployed", 2)).done.slice(1)).toEqual(["The machine to merge on is running.", "Merged celsoft-com/pages v2 into acme/pages-deployed and pushed it (ccccccc)."]);
-    expect(git.received["/git/merge"]).toMatchObject({ source: "celsoft-com/pages", commit: V2, base: V1, target: "acme/pages-deployed", message: "Update from celsoft-com/pages v2", author: { email: "pat@example.com" } });
+    expect(git.received["/git/merge"]).toMatchObject({ source: "celsoft-com/pages", commit: V2, tag: "v2", base: V1, workflows: false, target: "acme/pages-deployed", message: "Update from celsoft-com/pages v2 (2222222)", author: { email: "pat@example.com" } });
     expect(git.destroyed).toBe(true);
     expect(apps.sourceRecords.get("pages-deployed")).toMatchObject({ upstream: { ref: "v2", commit: V2 } });
     expect(apps.sourceRecords.get("pages-deployed")!.available).toBeUndefined();
@@ -496,28 +528,58 @@ describe("updating a Source", () => {
     expect(apps.queued).toEqual([]);
   });
 
-  test("merges the upstream's newest commit, not the one last seen waiting", async () => {
-    releases["celsoft-com/pages"] = { tag: "v3", commit: "3".repeat(40) };
-    await call(PLATFORM, "pages-deployed/update", {});
-    const update = await drive("pages-deployed", 3);
-    expect(git.received["/git/merge"]).toMatchObject({ commit: "3".repeat(40), message: "Update from celsoft-com/pages v3" });
-    expect(update.ref).toBe("v3");
-    expect(apps.sourceRecords.get("pages-deployed")!.upstream).toMatchObject({ ref: "v3", commit: "3".repeat(40) });
+  test("shows the commits it would merge, newest first, with GitHub's comparison, before anyone updates", async () => {
+    const { body } = await call(PLATFORM, "pages-deployed/changes");
+    expect(body.changes).toEqual([{
+      source: "pages-deployed",
+      upstream: "celsoft-com/pages",
+      from: { ref: "v1", commit: V1 },
+      to: { ref: "v2", commit: V2 },
+      compare: `https://github.com/celsoft-com/pages/compare/${V1}...${V2}`,
+      total: 2,
+      commits: [expect.objectContaining({ title: "fix: new", by: "eve", url: "https://github.com/celsoft-com/pages/commit/1" }), expect.objectContaining({ title: "feat: old" })],
+    }]);
+    expect((await call(BOB, "pages-deployed/changes")).status).toBe(403);
+    await apps.patchSource("pages-deployed", { available: undefined });
+    expect((await call(PLATFORM, "pages-deployed/changes")).body.changes).toEqual([]);
+  });
+
+  test("an update to anything but the release waiting, or that names none, is refused and says which waits", async () => {
+    expect((await call(PLATFORM, "pages-deployed/update", { commit: "3".repeat(40) })).body.error).toBe("3333333 is not the release waiting on pages-deployed, which is v2 (2222222); look at what that changes first.");
+    expect((await call(PLATFORM, "pages-deployed/update", {})).body.error).toContain(`update to it by its commit, ${V2}`);
+    expect(await apps.updates("pages-deployed")).toEqual([]);
+  });
+
+  test("merges the release that was shown, even once a newer one is out", async () => {
+    await call(PLATFORM, "pages-deployed/update", TO_V2);
+    await apps.patchSource("pages-deployed", { available: { ref: "v3", commit: "3".repeat(40) } });
+    await drive("pages-deployed", 3);
+    expect(git.received["/git/merge"]).toMatchObject({ commit: V2, tag: "v2" });
+  });
+
+  test("a commit off its release tag, or that no release has, is never merged", async () => {
+    await call(PLATFORM, "pages-deployed/update", TO_V2);
+    releases["celsoft-com/pages"] = { tag: "v2", commit: "3".repeat(40) };
+    expect(await drive("pages-deployed")).toMatchObject({ state: "failed", error: expect.stringContaining("celsoft-com/pages's release v2 is 3333333 now, not 2222222, whose changes were shown") });
+    await apps.patchSource("pages-deployed", { available: { ref: "main", commit: V2 } });
+    await call(PLATFORM, "pages-deployed/update", TO_V2);
+    expect(await drive("pages-deployed")).toMatchObject({ state: "failed", error: expect.stringContaining("celsoft-com/pages has no release main, and only releases are merged") });
+    expect(git.received).toEqual({});
   });
 
   test("a merge conflict stops it on that step, naming the files, and keeps the update waiting", async () => {
     git.answer = { conflicts: ["src/worker.ts"] };
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     const update = await drive("pages-deployed");
     expect(update).toMatchObject({ state: "failed", stopped: "Merging celsoft-com/pages v2 into acme/pages-deployed" });
-    expect(update.error).toContain("in src/worker.ts; merge it there by hand, then update again");
+    expect(update.error).toContain('in src/worker.ts; merge it there by hand, in a commit named "Update from celsoft-com/pages v2 (2222222)", then update again');
     expect(git.destroyed).toBe(true);
     expect(apps.sourceRecords.get("pages-deployed")).toMatchObject({ upstream: { ref: "v1" }, available: { ref: "v2" } });
   });
 
   test("a deploy that fails fails the update, naming the app; updating again deploys only what does not run it yet", async () => {
     await apps.put(app("docs"));
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 3);
     deployed(pushed({ state: "failed", error: "The build stopped: nope." }));
     apps.history.set("docs", [{ ...pushed({ state: "done" }), app: "docs" }]);
@@ -526,14 +588,14 @@ describe("updating a Source", () => {
 
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/pages-deployed"] = MERGED;
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     const again = await drive("pages-deployed", 3);
     expect(again.done.slice(-2)).toEqual(["acme/pages-deployed already has celsoft-com/pages v2.", "Queued a deploy of blog, which does not run it yet."]);
     expect(apps.queued.map((r) => [r.app, r.commit])).toEqual([["blog", MERGED]]);
   });
 
   test("an app whose deploy someone stopped is left as it was, and the update ends well without it", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 3);
     deployed(pushed({ state: "stopped", stoppedBy: "pat@example.com" }));
     clock += PUSH_WAIT_MS;
@@ -544,9 +606,9 @@ describe("updating a Source", () => {
   });
 
   test("stopped while queued never runs, and stopped before the merge leaves the version waiting, with no notice", async () => {
-    await call(PLATFORM, "pages-deployed/update", {});
+    await call(PLATFORM, "pages-deployed/update", TO_V2);
     expect((await stop("pages-deployed", PLATFORM)).body.done).toEqual(["Stopped: it was still queued, so it never ran."]);
-    await call(PLATFORM, "pages-deployed/update", {});
+    await call(PLATFORM, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 1);
     git.destroyed = false;
     await stop("pages-deployed", PLATFORM);
@@ -559,7 +621,7 @@ describe("updating a Source", () => {
   });
 
   test("stopped as it merges finishes that merge, and its push then deploys nothing", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 2);
     const answered = git.fetch.bind(git);
     git.fetch = async (request) => {
@@ -582,7 +644,7 @@ describe("updating a Source", () => {
 
   test("stopped as its apps deploy stops the deploys it started, but not one changing its app, nor anyone else's", async () => {
     for (const name of ["docs", "wiki"]) await apps.put(app(name));
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 3);
     deployed(pushed({ id: "queued" }));
     apps.history.set("docs", [{ ...pushed({ id: "changing", state: "running", changing: true }), app: "docs" }]);
@@ -603,14 +665,14 @@ describe("updating a Source", () => {
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/pages-deployed"] = MERGED;
     await apps.patch("blog", { deployed: { ref: "main", commit: MERGED, at: "" } });
-    await call(SUPER, "pages-deployed/update", {});
-    expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: ["The newest celsoft-com/pages is v2 (2222222).", "The machine to merge on is running.", "acme/pages-deployed already has celsoft-com/pages v2, and every app on it runs it.", "blog: Everything the app needs is in place; nothing had to change.", "Every app on it has everything it needs."] });
+    await call(SUPER, "pages-deployed/update", TO_V2);
+    expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: ["v2 (2222222) is a release of celsoft-com/pages.", "The machine to merge on is running.", "acme/pages-deployed already has celsoft-com/pages v2, and every app on it runs it.", "blog: Everything the app needs is in place; nothing had to change.", "Every app on it has everything it needs."] });
     expect(apps.history.get("blog")!.map((r) => r.kind)).toEqual(["check"]);
     expect(apps.queued).toEqual([]);
   });
 
   test("a push GitHub never tells the instance of is deployed anyway", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 4);
     expect(apps.queued).toEqual([]);
     clock += PUSH_WAIT_MS;
@@ -620,7 +682,7 @@ describe("updating a Source", () => {
   });
 
   test("an app whose deploy failed but was deployed again since, as from a pushed fix, counts as deployed", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     await drive("pages-deployed", 3);
     const fix = pushed({ id: "fix", commit: "9".repeat(40), state: "running" });
     deployed(pushed({ state: "failed", error: "nope" }), fix);
@@ -630,7 +692,7 @@ describe("updating a Source", () => {
   });
 
   test("a merge asked for again after its machine was shut down knows its own push from what was there before", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     git.stopped = 1;
     await drive("pages-deployed", 4);
     git.answer = { commit: MERGED, upToDate: true };
@@ -641,7 +703,7 @@ describe("updating a Source", () => {
 
   test("a Source removed takes its updates with it, and is not removed while one runs", async () => {
     await apps.delete("blog");
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     expect((await call(SUPER, "pages-deployed/remove", {})).body.error).toContain("is being updated");
     git.answer = { conflicts: ["a"] };
     await drive("pages-deployed");
@@ -650,15 +712,15 @@ describe("updating a Source", () => {
   });
 
   test("asked for twice, it updates once", async () => {
-    const first = await call(SUPER, "pages-deployed/update", {});
-    const second = await call(PLATFORM, "pages-deployed/update", {});
+    const first = await call(SUPER, "pages-deployed/update", TO_V2);
+    const second = await call(PLATFORM, "pages-deployed/update", TO_V2);
     expect(second.body).toMatchObject({ run: first.body.run, done: ["pages-deployed is being updated already, by ann@example.com."] });
     expect(await apps.updates("pages-deployed")).toHaveLength(1);
   });
 
   test("just after the instance is updated, it waits for the new machine and never merges on the old one", async () => {
     git.version = "machine-1";
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     const update = await drive("pages-deployed", 5);
     expect(update).toMatchObject({ state: "running", doing: { what: "Waiting for Cloudflare to bring this version's build machine" } });
     expect(git.merges).toBe(0);
@@ -668,7 +730,7 @@ describe("updating a Source", () => {
   });
 
   test("app admins see none of it", async () => {
-    await call(SUPER, "pages-deployed/update", {});
+    await call(SUPER, "pages-deployed/update", TO_V2);
     expect((await call(BOB, "pages-deployed")).status).toBe(403);
     expect((await call(PLATFORM, "no-such-source")).status).toBe(404);
   });
@@ -685,11 +747,13 @@ describe("updating the instance", () => {
   const already = () => {
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/platform-deployed"] = MERGED;
+    record.source = { ref: "v2", commit: V2 };
+    delete record.available;
   };
 
   // To the first look at Cloudflare's build.
-  async function merged() {
-    await call(SUPER, `${NAME}/update`, {});
+  async function merged(body: object = TO_V2) {
+    await call(SUPER, `${NAME}/update`, body);
     return drive(NAME, 4);
   }
 
@@ -714,7 +778,7 @@ describe("updating the instance", () => {
     const ended = await drive(NAME);
     expect(ended.state).toBe("done");
     expect(ended.done).toEqual([
-      "The newest celsoft-com/platform is v2 (2222222).",
+      "v2 (2222222) is a release of celsoft-com/platform.",
       "The machine to merge on is running.",
       "Merged celsoft-com/platform v2 into acme/platform-deployed and pushed it (ccccccc).",
       "Cloudflare started its build.",
@@ -722,6 +786,14 @@ describe("updating the instance", () => {
       "This instance runs v2 now (ccccccc).",
       "Its build machine is this version's too, so apps can deploy.",
     ]);
+  });
+
+  test("shows the other Sources waiting beside its own release, and takes along only the ones sent with it", async () => {
+    apps.sourceRecords.set(PAGES.name, { ...structuredClone(PAGES), available: { ref: "v2", commit: V2 } });
+    expect((await call(SUPER, `${NAME}/changes`)).body.changes.map((c: { source: string; to: { ref: string } }) => [c.source, c.to.ref])).toEqual([[NAME, "v2"], ["pages-deployed", "v2"]]);
+    expect((await call(SUPER, `${NAME}/update`, { ...TO_V2, sources: { "pages-deployed": "3".repeat(40) } })).body.error).toContain("3333333 is not the release waiting on pages-deployed");
+    await call(SUPER, `${NAME}/update`, { ...TO_V2, sources: { "pages-deployed": V2 } });
+    expect((await apps.updates(NAME)).at(-1)).toMatchObject({ to: { ref: "v2", commit: V2 }, bring: { "pages-deployed": { ref: "v2", commit: V2 } } });
   });
 
   test("a redeploy without the update, as saving a secret makes, is not taken for it; one made from a later commit is", async () => {
@@ -757,13 +829,11 @@ describe("updating the instance", () => {
     checks[MERGED] = { status: "completed", conclusion: "failure" };
     await drive(NAME);
     already();
-    const upstream = releases["celsoft-com/platform"]!;
-    repos.delete("celsoft-com/platform");
-    delete releases["celsoft-com/platform"];
+    git.answer = { error: "the network went away" };
     await call(SUPER, `${NAME}/update`, {});
     expect(await drive(NAME)).toMatchObject({ state: "failed", again: MERGED });
 
-    releases["celsoft-com/platform"] = upstream;
+    already();
     git.stopped = 1;
     await call(SUPER, `${NAME}/update`, {});
     expect(await drive(NAME, 5)).toMatchObject({ state: "running", commit: AGAIN });
@@ -839,9 +909,9 @@ describe("updating the instance", () => {
     holds.add(`${OLD}>${MERGED}`);
     for (const name of ["pages-deployed", "other-deployed"]) apps.sourceRecords.set(name, { ...structuredClone(PAGES), name, available: { ref: "v2", commit: V2 } });
     await apps.put(app("docs", "intranet"));
-    await call(PLATFORM, "other-deployed/update", {});
+    await call(PLATFORM, "other-deployed/update", TO_V2);
     checked = () => ({ state: "running" });
-    await call(SUPER, `${NAME}/update`, {});
+    await call(SUPER, `${NAME}/update`, { sources: { "pages-deployed": V2 } });
     await drive(NAME, 7);
     const check = apps.history.get("docs")!.at(-1)!;
     const asked: string[] = [];
@@ -887,7 +957,7 @@ describe("updating the instance", () => {
     expect(await drive(NAME)).toMatchObject({ state: "failed", error: expect.stringContaining("The new version has not shown up 45 minutes after the merge") });
 
     already();
-    await merged();
+    await merged({});
     checks[AGAIN] = { status: "completed", conclusion: "success" };
     await drive(NAME, 1);
     clock += RESTART_WAIT_MS;

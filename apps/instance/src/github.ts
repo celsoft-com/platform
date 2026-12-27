@@ -25,8 +25,7 @@ export function manifestAction(owner: string, state: string): string {
 // What the instance's app needs: making each app's repo in its owner (administration), writing
 // clones and merges into it (contents), and showing deploys on commits and pull requests.
 // checks: Cloudflare says how its build of the instance goes only in a check on the commit.
-// workflows: GitHub refuses an app's push of any commit that touches .github/workflows without it.
-export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write", workflows: "write", checks: "read" } as const;
+export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write", checks: "read" } as const;
 
 export const callbackUrl = (host: string) => `https://${host}/admin/github/authorized`;
 
@@ -212,6 +211,13 @@ export interface CloudflareBuild {
   said: string[];
 }
 
+export interface Brought {
+  // GitHub's page of every change in them.
+  compare: string;
+  total: number;
+  commits: { commit: string; title: string; by: string; at: string; url: string }[];
+}
+
 export class GitHubRepo {
   private auth?: Promise<string | undefined>;
   private read?: Promise<string | undefined>;
@@ -235,10 +241,12 @@ export class GitHubRepo {
   }
 
   // A token that writes only this repo's contents, for merging into it; never handed to an app's build.
-  async writeToken(): Promise<string> {
-    const token = await this.mint({ contents: "write", metadata: "read", workflows: "write" });
+  // Older apps may touch workflows too, which only removing the ones an upstream left there needs.
+  async writeToken(): Promise<{ token: string; workflows: boolean }> {
+    const workflows = (await this.installation())?.permissions?.workflows === "write";
+    const token = await this.mint({ contents: "write", metadata: "read", ...(workflows ? { workflows: "write" } : {}) });
     if (!token) throw new SetupError(`The instance's GitHub App is not on ${this.owner}/${this.name}, so it cannot write to it.`);
-    return token;
+    return { token, workflows };
   }
 
   // The app's installation on this repo, when it is there.
@@ -306,11 +314,41 @@ export class GitHubRepo {
     return (await response.text()).trim();
   }
 
+  // The commit a release's tag is on, or undefined when there is no such release.
+  async release(tag: string): Promise<string | undefined> {
+    const response = await this.get(`/releases/tags/${encodeURIComponent(tag)}`);
+    if (response.status === 404) return undefined;
+    if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name}'s release ${tag} (${await why(response)}).`);
+    return this.commit(`tags/${tag}`);
+  }
+
   async latestRelease(): Promise<string | undefined> {
     const response = await this.get("/releases/latest");
     if (response.status === 404) return undefined;
     if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name}'s releases (${await why(response)}).`);
     return ((await response.json()) as { tag_name: string }).tag_name;
+  }
+
+  // What came after one commit up to another, newest first: GitHub lists at most 250, and counts them all.
+  async since(from: string, to: string): Promise<Brought> {
+    const response = await this.get(`/compare/${from}...${to}`);
+    if (!response.ok) throw new SetupError(`GitHub refused to compare commits of ${this.owner}/${this.name} (${await why(response)}).`);
+    const { total_commits, commits } = (await response.json()) as { total_commits: number; commits: { sha: string; html_url: string; commit: { message: string; author?: { name?: string; date?: string } | null } }[] };
+    return {
+      compare: `https://github.com/${this.owner}/${this.name}/compare/${from}...${to}`,
+      total: total_commits,
+      commits: commits.reverse().map((c) => ({ commit: c.sha, title: c.commit.message.split("\n")[0]!, by: c.commit.author?.name ?? "", at: c.commit.author?.date ?? "", url: c.html_url })),
+    };
+  }
+
+  // The newest commit on the default branch when this other repo was made, as a copy of it.
+  async newestWhenMade(copy: GitHubRepo): Promise<string | undefined> {
+    const made = await copy.get("");
+    if (!made.ok) throw new SetupError(`GitHub refused to read ${copy.owner}/${copy.name} (${await why(made)}).`);
+    const { created_at } = (await made.json()) as { created_at: string };
+    const response = await this.get(`/commits?${new URLSearchParams({ until: created_at, per_page: "1" })}`);
+    if (!response.ok) throw new SetupError(`GitHub refused to list the commits of ${this.owner}/${this.name} (${await why(response)}).`);
+    return ((await response.json()) as { sha: string }[])[0]?.sha;
   }
 
   // Whether a commit's history holds another commit, itself included.
@@ -351,7 +389,7 @@ export class GitHubRepo {
   // A new commit of the same files on a branch, so whatever builds each push builds again; nothing
   // when the branch has moved on from the commit asked for.
   async recommit(branch: string, from: string, message: string, author: { name: string; email: string }): Promise<string | undefined> {
-    const auth = `token ${await this.writeToken()}`;
+    const auth = `token ${(await this.writeToken()).token}`;
     const what = `build ${this.owner}/${this.name} again`;
     const ref = `/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
     const { tree } = await github<{ tree: { sha: string } }>(this.fetcher, what, "GET", `${this.path}/git/commits/${from}`, auth);

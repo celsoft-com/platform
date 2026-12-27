@@ -27,7 +27,7 @@ test("the app check signs every read, and names what the app and its installatio
     "GET /users/ann/installation": { id: 9, permissions: { contents: "write", metadata: "read" } },
   });
   const check = await checkApp(app, fetcher);
-  expect(check.app).toEqual(["workflows: read and write", "checks: read"]);
+  expect(check.app).toEqual(["checks: read"]);
   expect(check.installation).toContain("administration: read and write");
   expect(check.settings).toBe("https://github.com/settings/apps/platform-acme/permissions");
   expect(check.installationUrl).toBe("https://github.com/settings/installations/9");
@@ -46,4 +46,17 @@ test("making a Source's repo never asks the admin's token to put the app on it, 
   const { fetcher, calls } = signedOnly({ "GET /user": { login: "ann" }, "POST /user/repos": made });
   expect(await createRepo(app, "gho_user", "site", "", fetcher)).toMatchObject({ owner: "ann", name: "site", id: 99 });
   expect(calls).toEqual(["/user", "/user/repos"]);
+});
+
+test("a token to write a repo asks for workflows only where the app still has it", async () => {
+  for (const permissions of [{ contents: "write" }, { contents: "write", workflows: "write" }]) {
+    let asked: unknown;
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith("/access_tokens")) return Response.json({ id: 5, permissions });
+      asked = (JSON.parse(String(init?.body)) as { permissions: unknown }).permissions;
+      return Response.json({ token: "ghs" });
+    }) as typeof fetch;
+    expect(await new GitHubRepo("ann", "site", app, fetcher).writeToken()).toEqual({ token: "ghs", workflows: "workflows" in permissions });
+    expect(asked).toEqual({ ...permissions, metadata: "read" });
+  }
 });

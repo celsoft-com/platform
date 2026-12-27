@@ -15,7 +15,7 @@ import { active, advance, enqueue, Pulse } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
 import type { GitHubApp } from "./github.ts";
 import { testApp } from "./test-keys.ts";
-import { queueUpdate, startUpdate, updateStep, waitsFor, type Update, type UpdateProgress } from "./updates.ts";
+import { queueUpdate, startUpdate, updateStep, waitsFor, type Update, type UpdateProgress, type Version } from "./updates.ts";
 
 const SUPER: Viewer = { email: "ann@example.com", role: "super" };
 const BOB: Viewer = { email: "bob@example.com", role: "app" };
@@ -55,7 +55,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith("/access/policies/p")) return ok({ id: "p", include: [{ email: { email: "ann@example.com" } }, { email: { email: "bob@example.com" } }] });
   if (path.endsWith("/durable_objects/namespaces")) return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
   if (path === `/repos/acme/${NAME}/installation` || path === "/users/acme/installation") return Response.json({ id: 5 });
-  if (path.endsWith("/releases/latest")) return Response.json({ tag_name: "v1" });
+  if (path.endsWith("/releases/latest") || path.endsWith("/releases/tags/v1")) return Response.json({ tag_name: "v1" });
   return world.fetch(input, init);
 }) as typeof fetch;
 
@@ -129,7 +129,7 @@ const last = async (app: string) => (await apps.runs(app)).at(-1)!;
 const shown = (who = SUPER) => notices(ctx(), record, who);
 // An update of the instance whose new version runs already: what is left of any, however it came.
 async function update() {
-  await queueUpdate(ctx(), NAME, "ann@example.com", "v2", true, version);
+  await queueUpdate(ctx(), NAME, "ann@example.com", undefined, { instance: true, converging: version });
   await settle();
   return (await apps.updates(NAME)).at(-1)!;
 }
@@ -218,12 +218,13 @@ describe("an update of the instance", () => {
 describe("an update of the instance while its apps' Source has a newer version waiting", () => {
   const NEWER = "c".repeat(40);
   const deploys = async (app: string) => (await apps.runs(app)).slice(1).filter((r) => r.kind === "deploy");
-  const instance = () => queueUpdate(ctx(), NAME, "ann@example.com", "v2", true);
+  const V1 = { ref: "v1", commit: "b".repeat(40) };
+  const instance = (bring: Record<string, Version> = { pages: V1 }) => queueUpdate(ctx(), NAME, "ann@example.com", record.source ?? V1, { instance: true, bring });
   const newest = async () => (await apps.updates(NAME)).at(-1)!;
 
   beforeEach(async () => {
     await older();
-    await apps.putSource({ ...SOURCE, upstream: { owner: "celsoft-com", name: "pages", ref: "v0", commit: "0".repeat(40) }, available: { ref: "v1", commit: "b".repeat(40) } });
+    await apps.putSource({ ...SOURCE, upstream: { owner: "celsoft-com", name: "pages", ref: "v0", commit: "0".repeat(40) }, available: V1 });
     // The instance runs its own newest already; a Source's merge pushes a commit.
     merges = { [NAME]: { commit: version, upToDate: true }, pages: { commit: NEWER } };
   });
@@ -240,6 +241,14 @@ describe("an update of the instance while its apps' Source has a newer version w
     for (const app of ["pages", "blog"]) expect(world.buckets.has(`${app}--uploads`)).toBe(true);
   });
 
+  test("leaves a Source waiting whose changes nobody was shown, and brings its apps along on the version they run", async () => {
+    await instance({});
+    await settle();
+    expect((await newest()).state).toBe("done");
+    expect(await apps.updates("pages")).toEqual([]);
+    expect((await apps.source("pages"))!.available).toEqual(V1);
+  });
+
   test("a deploy and an update of the Source asked for meanwhile wait, say for what, and are the ones it uses", async () => {
     await instance();
     const said = new Set<string>();
@@ -247,7 +256,7 @@ describe("an update of the instance while its apps' Source has a newer version w
     each = async () => {
       if (!asked && active(await newest())) {
         await appRoute(new Request(`https://${HOST}/`, { method: "POST", body: "{}" }), "blog/deploy", SUPER, ctx());
-        asked = (await queueUpdate(ctx(), "pages", "ann@example.com", "v1", false)).update;
+        asked = (await queueUpdate(ctx(), "pages", "ann@example.com", V1)).update;
       }
       for (const run of [(await apps.runs("blog")).at(-1), (await apps.updates("pages")).at(-1)]) if (run?.state === "queued" && run.doing) said.add(run.doing.what);
     };

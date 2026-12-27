@@ -10,7 +10,7 @@ import { claimed } from "./complete.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
 import { active } from "./runs.ts";
 import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
-import { full, newest, queueClone, queueUpdate, updateView, type UpdateView } from "./updates.ts";
+import { full, newestRelease, queueClone, queueUpdate, updateView, type UpdateView, type Version } from "./updates.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -87,7 +87,7 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
     const updates = await ctx.apps.updates(route);
     return json({ runs: await Promise.all(updates.reverse().map((u) => updateView(ctx, u))), now: new Date().toISOString() });
   }
-  if (!post) return json({ error: "Not found." }, 404);
+  if (!post) return route.endsWith("/changes") ? attempt(async () => changes(ctx, record, route.slice(0, -"/changes".length))) : json({ error: "Not found." }, 404);
 
   const superOnly = (what: string) => json({ error: `Only the super admin ${what}.` }, 403);
   if (route === "inspect") return adopts ? attempt(async () => inspect(ctx, record, text(body.repo))) : superOnly("adopts Sources");
@@ -102,13 +102,13 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
       const page = `https://${ctx.self.host}${ADMIN_PATH}/sources`;
       return json({ done: [], error: `An agent never updates the instance's own code; the super admin does that signed in, on ${page}.`, page }, 403);
     }
-    return attempt((done) => (action === "stop" ? stopSourceUpdate(ctx, name, text(body.run), who.email, done) : instanceUpdate(ctx, record, who, done)));
+    return attempt((done) => (action === "stop" ? stopSourceUpdate(ctx, name, text(body.run), who.email, done) : instanceUpdate(ctx, record, who, text(body.commit), body.sources, done)));
   }
   const source = await ctx.apps.source(name);
   if (!source) return json({ error: "No such Source." }, 404);
   switch (action) {
     case "update":
-      return attempt((done) => update(ctx, who, source, done));
+      return attempt((done) => update(ctx, who, source, text(body.commit), done));
     case "stop":
       return attempt((done) => stopSourceUpdate(ctx, source.name, text(body.run), who.email, done));
     case "clone":
@@ -180,7 +180,7 @@ async function adopt(ctx: AppContext, record: InstanceRecord, who: Viewer, input
     throw new SetupError(`${gh.owner}/${name} already exists on GitHub, and no Source names it; adopt that repo itself, or remove it from GitHub.`);
   }
   const state = random(16);
-  const held: Held = { by: who.email, upstream: { owner: repo.owner, name: repo.name, ...(await newest(upstream)) } };
+  const held: Held = { by: who.email, upstream: { owner: repo.owner, name: repo.name, ...((await newestRelease(upstream)) ?? { ref: repo.defaultBranch, commit: await upstream.commit(repo.defaultBranch) }) } };
   await ctx.apps.hold(state, held);
   done.push(`GitHub asks you to let the instance make ${gh.owner}/${name} as you, once.`);
   return { name, authorize: authorizeUrl(gh, ctx.self.host, state) };
@@ -208,17 +208,58 @@ async function clone(ctx: AppContext, who: Viewer, source: Source, done: string[
   return { run: update.id };
 }
 
-// Queues an update of the Source; the run says how it goes, to each app's deploy.
-async function update(ctx: AppContext, who: Viewer, source: Source, done: string[]) {
-  if (source.cloning) throw new SetupError(`${full(source.repo)} is not cloned yet; clone it again first.`);
-  if (!source.upstream) throw new SetupError(`${source.name} was adopted as it is, so it has no upstream to update from.`);
-  return queued(await queueUpdate(ctx, source.name, who.email, (source.available ?? source.upstream).ref, false), done);
+// What the release waiting on a Source brings, commit by commit, for whoever decides on it. The instance's
+// own comes with those of the Sources waiting too, which its update brings in.
+async function changes(ctx: AppContext, record: InstanceRecord, name: string) {
+  const gh = github(ctx);
+  const sources = await ctx.apps.sources();
+  const brought = async (source: string, upstream: { owner: string; name: string }, from: Version, to: Version) => ({ source, upstream: full(upstream), from, to, ...(await new GitHubRepo(upstream.owner, upstream.name, gh, ctx.fetcher).since(from.commit, to.commit)) });
+  const waiting = (list: Source[]) => list.flatMap((s) => (s.upstream && s.available && !s.cloning ? [brought(s.name, s.upstream, { ref: s.upstream.ref, commit: s.upstream.commit }, s.available)] : []));
+  if (name !== record.repo?.name) {
+    const source = sources.find((s) => s.name === name);
+    if (!source) throw new SetupError("No such Source.");
+    return { changes: await Promise.all(waiting([source])) };
+  }
+  if (!record.available) return { changes: [] };
+  if (!record.source) throw new SetupError("This instance does not know yet which version it was made from; look again for newer versions, which finds that out.");
+  return { changes: await Promise.all([brought(name, PLATFORM_SOURCE, record.source, record.available), ...waiting(sources)]) };
 }
 
-// Queues an update of the instance to the platform's newest version, which Workers Builds deploys.
-async function instanceUpdate(ctx: AppContext, record: InstanceRecord, who: Viewer, done: string[]) {
+// The release an update merges: the one waiting, named by its commit by whoever was shown what it brings.
+// Without a name it is a try again, of what the last one was to merge, or has merged already.
+async function shown(ctx: AppContext, name: string, taken: Version | undefined, available: Version | undefined, commit: string): Promise<Version> {
+  if (commit) {
+    const found = [available, taken].find((v) => v?.commit === commit);
+    if (found) return { ref: found.ref, commit };
+    throw new SetupError(`${commit.slice(0, 7)} is not the release waiting on ${name}${available ? `, which is ${available.ref} (${available.commit.slice(0, 7)}); look at what that changes first` : "; none is waiting"}.`);
+  }
+  const last = (await ctx.apps.updates(name)).at(-1);
+  if (last?.state === "failed" && last.to) return last.to;
+  if (taken && (!available || (last?.state === "failed" && (last.commit ?? last.again)))) return { ref: taken.ref, commit: taken.commit };
+  throw new SetupError(available ? `${available.ref} is waiting on ${name}; look at what it changes, then update to it by its commit, ${available.commit}.` : `No release is waiting on ${name}.`);
+}
+
+// Queues an update of the Source; the run says how it goes, to each app's deploy.
+async function update(ctx: AppContext, who: Viewer, source: Source, commit: string, done: string[]) {
+  if (source.cloning) throw new SetupError(`${full(source.repo)} is not cloned yet; clone it again first.`);
+  if (!source.upstream) throw new SetupError(`${source.name} was adopted as it is, so it has no upstream to update from.`);
+  return queued(await queueUpdate(ctx, source.name, who.email, await shown(ctx, source.name, source.upstream, source.available, commit)), done);
+}
+
+// Queues an update of the instance to the platform's waiting release, which Workers Builds deploys, and with
+// it the Sources' whose changes were shown beside its own.
+async function instanceUpdate(ctx: AppContext, record: InstanceRecord, who: Viewer, commit: string, sources: unknown, done: string[]) {
   if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
-  return queued(await queueUpdate(ctx, record.repo.name, who.email, (record.available ?? record.source)?.ref ?? "", true), done);
+  const to = await shown(ctx, record.repo.name, record.source, record.available, commit);
+  const last = (await ctx.apps.updates(record.repo.name)).at(-1);
+  // A try again brings what the last one was to.
+  const bring: Record<string, Version> = !commit && last?.state === "failed" ? { ...last.bring } : {};
+  for (const [name, at] of Object.entries((sources ?? {}) as Record<string, unknown>)) {
+    const source = await ctx.apps.source(name);
+    if (!source) throw new SetupError(`No such Source: ${name}.`);
+    bring[name] = await shown(ctx, name, source.upstream, source.available, text(at) || "none");
+  }
+  return queued(await queueUpdate(ctx, record.repo.name, who.email, to, { instance: true, bring }), done);
 }
 
 function queued({ update, already }: Awaited<ReturnType<typeof queueUpdate>>, done: string[]) {

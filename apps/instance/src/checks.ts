@@ -80,7 +80,7 @@ async function converging(ctx: AppContext, record: InstanceRecord): Promise<bool
   // One that stopped before it reached the apps is shown, with Try again; the apps are compared meanwhile.
   if (record.convergedOn === release || last?.converging === release) return false;
   if ((await ctx.apps.list()).length) {
-    await queueUpdate(ctx, record.repo.name, "the instance", record.source?.ref ?? "", true, release);
+    await queueUpdate(ctx, record.repo.name, "the instance", record.source, { instance: true, converging: release });
     return true;
   }
   await ctx.store.change({ kind: "set", fields: { convergedOn: release } });

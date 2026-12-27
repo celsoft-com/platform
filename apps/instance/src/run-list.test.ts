@@ -38,7 +38,7 @@ test("a run says what started it, linked: a push, a pull request, or the update 
   ]);
 
   apps.queued = [];
-  const { update } = await queueUpdate(ctx(), "pages", "ann@example.com", "v2", false);
+  const { update } = await queueUpdate(ctx(), "pages", "ann@example.com", { ref: "v2", commit: "2".repeat(40) });
   await githubEvent(ctx(), "push", push);
   expect((await apps.runs("blog"))[0]!.cause!.what).toBe("a push to pages by bob");
   apps.queued = [];
@@ -65,7 +65,7 @@ test("lists every run in one place, those under way first, and one opens with it
 });
 
 test("an app admin sees only their own apps' runs, and what started them without a link to it", async () => {
-  await queueUpdate(ctx(), "pages", "ann@example.com", "v2", false);
+  await queueUpdate(ctx(), "pages", "ann@example.com", { ref: "v2", commit: "2".repeat(40) });
   const [update] = await apps.updates("pages");
   for (const name of ["blog", "docs"]) await apps.enqueue({ ...newRun(name, "deploy", { kind: "prod" }, "main", "ann@example.com"), id: name, cause: causeOf(update!) });
   expect((await list(BOB)).map((r) => [r.id, r.cause])).toEqual([["blog", { what: "the update of pages" }]]);

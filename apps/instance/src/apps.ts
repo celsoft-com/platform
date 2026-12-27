@@ -27,7 +27,7 @@ export interface Source {
   repo: Repo;
   // The repo it was cloned from, and its commit last merged in; a repo adopted as it is has none.
   upstream?: Upstream;
-  // The upstream's newer release, or newer default-branch commit if it makes no releases, not merged yet.
+  // The upstream's newer release, not merged yet.
   available?: { ref: string; commit: string };
   // The clone still to be made, kept until it is, so Clone again can try it again.
   cloning?: { ref: string; commit: string; author: string };

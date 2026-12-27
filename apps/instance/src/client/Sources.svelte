@@ -7,7 +7,7 @@
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
   import { active, recent, when } from './runs';
-  import { get, LOOKS_MISSED, post, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
+  import { get, LOOKS_MISSED, post, type Changes, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
 
   let { returned }: { returned?: StepResult & { doing?: { what: string; since: string } } } = $props();
 
@@ -110,6 +110,28 @@
     await load();
   }
 
+  // Updating shows every commit it brings first, and updates to exactly what was shown; the instance's own
+  // brings in the other Sources waiting too, so theirs are shown with it.
+  let updating = $state<SourceRow>();
+  let changes = $state<Changes[]>();
+  let unread = $state('');
+  const along = $derived(changes && changes.length > 1 ? `${changes.slice(1).map((c) => c.source).join(', ')} ${changes.length === 2 ? 'is' : 'are'}` : '');
+  async function look(s: SourceRow) {
+    ((updating = s), (changes = undefined), (unread = ''));
+    const answer = await get<{ changes: Changes[] }>(`/admin/api/sources/${s.name}/changes`);
+    if (updating !== s) return;
+    if ('error' in answer) unread = answer.error;
+    else if (answer.changes.length) changes = answer.changes;
+    else unread = 'Nothing is waiting on it any more.';
+  }
+  async function submitUpdate(): Promise<string | void> {
+    const [own, ...others] = changes!;
+    const answer = await post(`/admin/api/sources/${own!.source}/update`, { commit: own!.to.commit, sources: Object.fromEntries(others.map((c) => [c.source, c.to.commit])) });
+    await load();
+    if (answer.error) return answer.error;
+    updating = undefined;
+  }
+
   async function clone(s: SourceRow) {
     refused = undefined;
     const answer = await post(`/admin/api/sources/${s.name}/clone`, {});
@@ -199,7 +221,7 @@
                 <Badge tone="accent" dot>Updating{s.last?.ref ? ` to ${s.last.ref}` : ''}</Badge>
               {:else if s.available}
                 <Badge tone="info">{s.available.ref} waiting</Badge>
-                {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Update to {s.available.ref}</Button>{/if}
+                {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => look(s)}>Update to {s.available.ref}</Button>{/if}
               {:else if unfinished(s)}
                 {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Try again</Button>{/if}
               {:else if !s.instance && s.last?.state === 'stopped' && s.last.commit}
@@ -237,7 +259,7 @@
     {#if found}
       <p class="body-sm">{found.repo.owner}/{found.repo.name}: {found.repo.private ? 'private' : 'public'}, default branch {found.repo.defaultBranch}{found.release ? `, latest release ${found.release}` : ''}.</p>
       {#if found.clone}
-        <p class="body-sm note">Makes {found.into}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}. GitHub asks you once to let the instance make it as you.</p>
+        <p class="body-sm note">Makes {found.into}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}, without its GitHub workflows. GitHub asks you once to let the instance make it as you.</p>
       {:else if found.installed}
         <p class="body-sm note"><span class="ok"><Icon name="check" /></span>The repo is in {owner} with the GitHub App on it, so it is adopted as it is.</p>
       {:else if found.installUrl}
@@ -248,6 +270,37 @@
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (adopting = false)}>Cancel</Button>
       <Button variant="primary" type="submit">{!found ? 'Read repo' : found.clone ? 'Continue on GitHub' : 'Adopt'}</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
+{#if updating}
+  <Dialog open size="lg" title={`Update ${updating.name}`} description={updating.instance ? `These changes go into this instance, which holds every key you gave it.${along ? ` ${along} waiting too, so what is new there comes along, listed last.` : ''}` : `These changes are merged and deployed to ${updating.apps.length ? updating.apps.join(', ') : 'no app yet'}, database migrations included.`} icon="refresh-cw" onclose={() => (updating = undefined)} onsubmit={submitUpdate}>
+    {#if unread}
+      <p class="sd-field-error">{unread}</p>
+    {:else if !changes}
+      <p class="body-sm dim">Reading its commits from GitHub.</p>
+    {:else}
+      <div class="changes">
+        {#each changes as c (c.source)}
+          <section class="brought">
+            <div class="row spread">
+              <span class="body-sm"><span class="mono-sm">{c.upstream}</span> {c.from.ref} to {c.to.ref}, {c.total} {c.total === 1 ? 'commit' : 'commits'}</span>
+              <Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(c.compare, '_blank', 'noopener')}>Compare on GitHub</Button>
+            </div>
+            <ul>
+              {#each c.commits as k (k.commit)}
+                <li class="body-sm"><a class="mono-sm" href={k.url} target="_blank" rel="noopener">{k.commit.slice(0, 7)}</a> {k.title} <span class="dim">{k.by}, {when(k.at)}</span></li>
+              {/each}
+            </ul>
+            {#if c.total > c.commits.length}<p class="body-sm dim">GitHub lists {c.commits.length} of them here; the comparison has all {c.total}.</p>{/if}
+          </section>
+        {/each}
+      </div>
+    {/if}
+    {#snippet footer()}
+      <Button variant="quiet" onclick={() => (updating = undefined)}>Cancel</Button>
+      {#if changes}<Button variant="primary" type="submit">Update to {changes[0]!.to.ref}</Button>{/if}
     {/snippet}
   </Dialog>
 {/if}
@@ -271,6 +324,11 @@
   .source:last-child { border-bottom: 0; }
   .source > .setting { border-bottom: 0; }
   .update { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 0 var(--space-4); }
+  .changes { display: flex; flex-direction: column; gap: var(--space-6); max-height: 55vh; overflow-y: auto; }
+  .brought { display: flex; flex-direction: column; gap: var(--space-2); }
+  .brought ul { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+  .brought a { color: var(--accent); }
+  .spread { justify-content: space-between; }
   .dim { margin: 0; color: var(--ink-300); }
   .pad { padding: var(--space-4); margin: 0; }
   .note { margin: 0; color: var(--ink-200); }

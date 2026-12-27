@@ -70,10 +70,11 @@ adopts them.
 3. **Continue on GitHub:** GitHub asks you once to let the instance make
    `<owner>/<upstream>-deployed`, a private clone of it. Sources then shows each step of the clone on its row.
    A repo already in your owner is adopted as it is instead, once the GitHub App is on it.
-4. **From then on:** when the upstream has a newer version, Sources shows it waiting. The instance
+   Either way it holds none of the upstream's GitHub workflows, which would run in your account.
+4. **From then on:** when the upstream makes a newer release, Sources shows it waiting. The instance
    looks every 15 minutes and whenever you open Sources, which says when it last did; **Look again**
-   looks now. **Update**
-   merges in the newest and deploys every app on the Source, showing each step there until every app is
+   looks now. **Update** lists every commit the release brings, with a link to compare them on GitHub;
+   confirm, and it merges exactly that release and deploys every app on the Source, showing each step there until every app is
    live. If something stops it, it says what and how to fix it, and **Try again** goes on from there. **Remove** works once no app uses it,
    and leaves the repo on GitHub.
 
@@ -116,7 +117,8 @@ adopts them.
 ## Updating the instance
 
 1. **Its repo:** Sources lists it first, as this instance's own Source.
-2. **Update:** when a newer platform version is out, Sources shows it waiting; **Update** merges it
+2. **Update:** when a newer platform version is out, Sources shows it waiting; **Update** lists
+   its commits, and those of the other Sources waiting, which come along; confirm, and it merges it
    into that repo, and Cloudflare builds and deploys it, usually in a few minutes. Each step shows on
    the row, through the restart, until this instance runs the new version and its build machine does
    too. The update then brings every app and preview along by itself, one at a time: it puts back
@@ -132,9 +134,12 @@ adopts them.
 ## Before adopting Sources with an older GitHub App
 
 An instance whose GitHub App was made before Sources were cloned needs two changes to it, which
-Settings, GitHub lists with links: give it Administration, Contents and Workflows read and write, set its
+Settings, GitHub lists with links: give it Administration and Contents read and write, set its
 Callback URL to the address shown, then accept the new permissions where it is installed. Give it Checks,
 read only, there too: it only lets an update show how Cloudflare's build of the instance goes.
+
+It no longer needs Workflows. Update this instance and each Source once first, which removes the
+workflows an earlier clone brought from its upstream, then set Workflows to No access there.
 
 ## Narrowing an older instance's token
 

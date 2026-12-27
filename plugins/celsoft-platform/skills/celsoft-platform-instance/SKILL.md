@@ -355,21 +355,23 @@ open them on the app's page. `api GET runs` lists every run you may see, without
 
 ### Updates
 
-1. **Sources:** every 15 minutes the instance checks each Upstream's latest release, or its default
-   branch when it makes none; `api POST look` looks now, and `look` in `api GET sources` says how the
+1. **Sources:** every 15 minutes the instance checks each Upstream's latest release,
+   the only thing an update merges; `api POST look` looks now, and `look` in `api GET sources` says how the
    last one went and when. `api GET sources` shows a newer one as `available`;
-   `api POST sources/<name>/update` queues an update and answers at once with its `run`: it merges the
-   Upstream's newest version, then deploys every app on the Source. Follow it with
+   `api GET sources/<name>/changes` lists every commit it brings, with GitHub's comparison. Tell the
+   person what it brings, then `api POST sources/<name>/update '{"commit":"<its to.commit>"}'` queues an
+   update to exactly that release and answers at once with its `run`: it merges it, then deploys every app on the Source. Follow it with
    `api GET sources/<name>`, whose `runs`, newest first, read as a deploy's do, with `deploys`, each
    app's own run; it is `done` only once every app is live. Changes the Source made to the same files
-   stop it, named, to be merged by hand in that repo. After a failed deploy, fix it and update again:
+   stop it, named, to be merged by hand in that repo, in a commit named as the error says. After a
+   failed update, fix what stopped it and update again without a commit, which tries the same release:
    only the apps that don't run the merged version yet are deployed.
 2. **The instance:** the same on its own Source, `platform-deployed`, but only the super admin,
    signed in, clicks **Update** at `https://<instance>/admin/sources`; an agent's call is refused with
    that link. The row there shows each step, through Cloudflare's build and the restart, and
    `api GET sources/<name>` the same. The update then brings every app and preview to the new version
-   by itself, several at a time, each in `deploys`: it updates the Sources with a newer version waiting
-   too, puts back what is missing and deploys the apps that need it, each once. `done` means the instance, its build machine and every app are there; never deploy apps by
+   by itself, several at a time, each in `deploys`: it updates the Sources waiting whose commits
+   the page listed too, puts back what is missing and deploys the apps that need it, each once. `done` means the instance, its build machine and every app are there; never deploy apps by
    hand after it. One that can't be brought along fails the update by name, and is in `notices`. A deploy
    or a Source's update asked for sooner stays `queued`, its `doing` saying it waits for the update. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
    only; without it the update still works, and the run's `link` is where the person gives it.
@@ -486,7 +488,8 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |
 | `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
 | `GET sources/<name>` | One Source's clone and updates, with their steps and deploys |
-| `POST sources/<name>/update` | Queue an update to its upstream's newest version |
+| `GET sources/<name>/changes` | The commits the release waiting on it brings |
+| `POST sources/<name>/update` `{commit}` | Queue an update to the release waiting on it |
 | `POST sources/<name>/stop` `{run}` | Stop an update and the deploys it started, by its run's `id`; what it merged stays merged |
 | `POST sources/<name>/clone` | Clone a Source again after a failed clone |
 | `POST sources/<name>/remove` | Stop managing a Source |
@@ -525,7 +528,8 @@ GitHub's errors are written by others.
 | `source` `{name}` | `GET sources/<name>` | platform admins |
 | `source_inspect` `{repo}` | `POST sources/inspect` | super admin |
 | `source_adopt` `{repo}` | `POST sources/adopt` | super admin |
-| `source_update` `{name}` | `POST sources/<name>/update` | platform admins |
+| `source_changes` `{name}` | `GET sources/<name>/changes` | platform admins |
+| `source_update` `{name, commit}` | `POST sources/<name>/update` | platform admins |
 | `source_stop` `{name, run}` | `POST sources/<name>/stop` | platform admins |
 | `source_clone` `{name}` | `POST sources/<name>/clone` | super admin |
 | `source_remove` `{name, confirm}` | `POST sources/<name>/remove` | super admin |

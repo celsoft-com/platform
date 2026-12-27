@@ -91,7 +91,9 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **CI:** `test.yml` runs the tests on every pull request. `release.yml` runs `test` and
   `test:template` side by side on every push to main, and a newer push cancels the ones still
   running; when both pass it publishes `@celsoft/platform` if its version is new and the commit is
-  still main's head, and a publish under way is never cut off. CI never deploys the demo.
+  still main's head, then makes a GitHub release of that commit, `v<version>-<run number>`; neither is
+  ever cut off. Instances update only to those releases, so what lands reaches them by itself once its
+  tests pass, with no version bump. CI never deploys the demo.
 - **Tests before landing:** never run the whole suite (`mise run test` with no file, or
   `mise run test:template`) before landing; run at most the one test file you are changing,
   `mise run test -- <file>`. The release run is where it all runs.

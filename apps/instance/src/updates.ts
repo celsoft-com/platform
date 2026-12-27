@@ -1,4 +1,4 @@
-// An update of a Source, the instance's own included, is a run: the newest version found, merged, and
+// An update of a Source, the instance's own included, is a run: the release a person was shown, merged, and
 // then followed to its end, each app's deploy, or Cloudflare's build of the instance, the restart onto
 // it and its new build machine. It shows on the Source's row, on every admin's page and to agents.
 // docs/design.md section 16, Sources and Updating, is the design.
@@ -14,9 +14,18 @@ import { list } from "./resources.ts";
 import { active, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
 
+export interface Version {
+  ref: string;
+  commit: string;
+}
+
 export interface Update extends RunRecord {
   kind: "update";
   source: string;
+  // The release it merges, the one whose commits were shown, or the one merged already, to finish.
+  to?: Version;
+  // The waiting releases of Sources shown with the instance's own, which its update brings in too, by Source.
+  bring?: Record<string, Version>;
   // The instance's own Source, which Cloudflare builds.
   instance?: true;
   // Its first: the upstream cloned into the new repo, at the version the Source was adopted at.
@@ -44,7 +53,7 @@ export interface Update extends RunRecord {
 }
 
 export interface Carry {
-  found?: { ref: string; commit: string };
+  found?: Version;
   // The Source's newest commit before the merge.
   head?: string;
   // The commit the instance ran when the update started.
@@ -100,10 +109,10 @@ const short = (commit: string) => commit.slice(0, 7);
 const minutes = (ms: number) => Math.round(ms / 60_000);
 export const full = (repo: { owner: string; name: string }) => `${repo.owner}/${repo.name}`;
 
-// An upstream's newest version: its latest release, or its default branch if it makes none.
-export async function newest(repo: GitHubRepo): Promise<{ ref: string; commit: string }> {
-  const ref = (await repo.latestRelease()) ?? (await repo.repo()).defaultBranch;
-  return { ref, commit: await repo.commit(ref) };
+// An upstream's newest release, the only thing an update takes; none while it has made none.
+export async function newestRelease(repo: GitHubRepo): Promise<Version | undefined> {
+  const ref = await repo.latestRelease();
+  return ref === undefined ? undefined : { ref, commit: await repo.commit(`tags/${ref}`) };
 }
 
 type Named = { owner: string; name: string };
@@ -111,28 +120,31 @@ type Named = { owner: string; name: string };
 export interface GitWork {
   from: Named;
   into: Named & { defaultBranch: string };
-  found: { ref: string; commit: string };
+  commit: string;
+  // The release the commit must be, which the machine checks too.
+  tag?: string | undefined;
   base?: string | undefined;
   by: string;
+  message: string;
 }
 
 // What the machine that clones and merges is handed: the one token that writes the repo. It is a
 // machine of its own, never a build's, and no app code runs there.
-export async function gitInput(ctx: AppContext, { from, into, found, base, by }: GitWork): Promise<string> {
+export async function gitInput(ctx: AppContext, { from, into, commit, tag, base, by, message }: GitWork): Promise<string> {
   const gh = github(ctx);
-  const token = await new GitHubRepo(into.owner, into.name, gh, ctx.fetcher).writeToken();
+  const { token, workflows } = await new GitHubRepo(into.owner, into.name, gh, ctx.fetcher).writeToken();
   const sourceToken = await new GitHubRepo(from.owner, from.name, gh, ctx.fetcher).token();
-  return JSON.stringify({ source: full(from), commit: found.commit, target: full(into), branch: into.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(base ? { base } : {}), author: { name: by, email: by }, message: `Update from ${full(from)} ${found.ref}` });
+  return JSON.stringify({ source: full(from), commit, ...(tag ? { tag } : {}), target: full(into), branch: into.defaultBranch, token, workflows, ...(sourceToken ? { sourceToken } : {}), ...(base ? { base } : {}), author: { name: by, email: by }, message });
 }
 
 // Queues an update of a Source, or answers with the one already under way, so asking twice updates once.
-export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging?: string, cause?: RunRecord["cause"]): Promise<{ update: Update; already: boolean }> {
+export async function queueUpdate(ctx: AppContext, source: string, by: string, to: Version | undefined, { instance, converging, bring, cause }: { instance?: boolean; converging?: string; bring?: Record<string, Version>; cause?: RunRecord["cause"] } = {}): Promise<{ update: Update; already: boolean }> {
   const last = (await ctx.apps.updates(source)).at(-1);
   // One that only brings the apps along never stands in for an update asked for, which goes after it.
   if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
   // One stopped after its merge left Cloudflare's build going, so there is nothing to build again.
   const again = last?.state === "failed" ? (last.commit ?? last.again) : last?.state === "stopped" && !last.commit ? last.again : undefined;
-  const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}), ...(cause ? { cause } : {}) };
+  const update: Update = { ...fresh(source, by, to?.ref ?? ""), ...(to && !converging ? { to } : {}), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(bring && Object.keys(bring).length ? { bring } : {}), ...(again ? { again } : {}), ...(cause ? { cause } : {}) };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
 }
@@ -191,7 +203,7 @@ interface Step extends UpdateEnv {
 
 const MACHINE_STEP = 1;
 const MERGE_STEP = 2;
-const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [find, startMachine, merge, follow, machineOfItsOwn, converge];
+const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [check, startMachine, merge, follow, machineOfItsOwn, converge];
 const FOLLOW_STEP = 3;
 // A clone starts its machine and uses it on the same steps as an update.
 const CLONE_STEPS: typeof STEPS = [reach, startMachine, clone];
@@ -275,15 +287,14 @@ async function subject({ ctx, record }: UpdateEnv, run: Update): Promise<Pick<St
   return { from: source.upstream, into: source.repo, base: source.upstream.commit };
 }
 
-// Keeps what a Source, or the instance's own record, is known to have or have waiting.
-async function keep({ ctx }: UpdateEnv, run: Update, change: { taken: { ref: string; commit: string } } | { available: { ref: string; commit: string } }): Promise<void> {
-  if (run.instance) return void (await ctx.store.change({ kind: "set", fields: "taken" in change ? { source: change.taken, available: undefined } : change }));
+// Keeps what a Source, or the instance's own record, now has.
+async function keep({ ctx }: UpdateEnv, run: Update, taken: Version): Promise<void> {
+  if (run.instance) return void (await ctx.store.change({ kind: "set", fields: { source: taken, available: undefined } }));
   const upstream = (await ctx.apps.source(run.source))?.upstream;
-  const patch: Partial<Source> = "taken" in change ? { upstream: { ...(upstream as Upstream), ...change.taken }, available: undefined } : change;
-  await ctx.apps.patchSource(run.source, patch);
+  await ctx.apps.patchSource(run.source, { upstream: { ...(upstream as Upstream), ...taken }, available: undefined });
 }
 
-async function find(s: Step): Promise<boolean> {
+async function check(s: Step): Promise<boolean> {
   const { ctx, run, say, carry, from, base } = s;
   if (run.converging) {
     await say.done("This instance runs a new version, so every app is brought to it.");
@@ -291,13 +302,19 @@ async function find(s: Step): Promise<boolean> {
     s.progress.step = FOLLOW_STEP;
     return true;
   }
-  await say.doing(`Finding the newest ${full(from)}`);
-  const found = await newest(new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher));
-  carry.found = found;
-  run.ref = found.ref;
+  const { to } = run;
+  if (!to) throw new SetupError(`This update was asked for without showing what it brings; look at that on Sources, then update again.`);
+  carry.found = to;
   if (run.instance) carry.before = (await s.release()).commit;
-  if (found.commit !== base) await keep(s, run, { available: found });
-  await say.done(`The newest ${full(from)} is ${found.ref} (${short(found.commit)}).`);
+  if (to.commit === base) {
+    await say.done(`${full(from)} ${to.ref} (${short(to.commit)}) was merged before, so nothing new comes in.`);
+    return true;
+  }
+  await say.doing(`Checking that ${to.ref} is a release of ${full(from)}`);
+  const commit = await new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher).release(to.ref);
+  if (!commit) throw new SetupError(`${full(from)} has no release ${to.ref}, and only releases are merged. Look again for the newest on Sources.`);
+  if (commit !== to.commit) throw new SetupError(`${full(from)}'s release ${to.ref} is ${short(commit)} now, not ${short(to.commit)}, whose changes were shown. Look again on Sources, then look at what it changes.`);
+  await say.done(`${to.ref} (${short(commit)}) is a release of ${full(from)}.`);
   return true;
 }
 
@@ -330,7 +347,7 @@ async function clone({ ctx, env, run, say, from, into }: Step): Promise<boolean>
   const { ref, commit } = source.cloning;
   await say.doing(`Cloning ${full(from)} ${ref} into ${full(into)}`);
   const machine = env.builder(mergeMachine(run));
-  await machineStep(machine, run, "Cloning", "/git/clone", await gitInput(ctx, { from, into, found: { ref, commit }, by: run.by }));
+  await machineStep(machine, run, "Cloning", "/git/clone", await gitInput(ctx, { from, into, commit, by: run.by, message: `Clone of ${full(from)} ${ref} (${short(commit)})` }));
   await machine.destroy().catch(() => undefined);
   await say.done(`Cloned ${full(from)} at ${ref} into ${full(into)}; add apps from it.`);
   await ctx.apps.patchSource(run.source, { cloning: undefined, upstream: { ...source.upstream!, ref, commit } });
@@ -342,6 +359,7 @@ async function merge(s: Step): Promise<boolean> {
   const found = carry.found!;
   const target = full(into);
   const version = `${full(from)} ${found.ref}`;
+  const message = `Update from ${version} (${short(found.commit)})`;
   await say.doing(`Merging ${version} into ${target}`);
   const machine = env.builder(mergeMachine(run));
   if (!carry.head) {
@@ -349,10 +367,10 @@ async function merge(s: Step): Promise<boolean> {
     // Kept before the push, so a merge asked for again knows its own work from what was there.
     await say.doing(`Merging ${version} into ${target}`);
   }
-  const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, run, "Merging", "/git/merge", await gitInput(ctx, { from, into, found, base, by: run.by }));
-  if (result.conflicts) throw new SetupError(`${version} changes what ${target} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then update again. Nothing was changed.`);
+  const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, run, "Merging", "/git/merge", await gitInput(ctx, { from, into, commit: found.commit, tag: found.commit === base ? undefined : found.ref, base, by: run.by, message }));
+  if (result.conflicts) throw new SetupError(`${version} changes what ${target} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, in a commit named "${message}", then update again. Nothing was changed.`);
   await machine.destroy().catch(() => undefined);
-  await keep(s, run, { taken: found });
+  await keep(s, run, found);
   run.commit = result.commit;
   carry.mergedAt = env.now().getTime();
   const already = result.upToDate === true && result.commit === carry.head;
@@ -556,13 +574,14 @@ function outcome(name: string, run: Run): string {
 export const releaseId = (release: Release) => release.commit ?? release.machine;
 
 // The updates of Sources an update of the instance brings in, so that their apps deploy once, on both: those
-// with a newer version waiting, and those under way. One that only brings the apps along starts none.
+// whose waiting release was shown with the instance's own, and those under way.
 async function sourcesToo({ ctx, run }: Step): Promise<NonNullable<Update["sources"]>> {
   const found: NonNullable<Update["sources"]> = [];
   for (const { name, available, cloning } of await ctx.apps.sources()) {
     if (cloning) continue;
     const going = (await ctx.apps.updates(name)).find(active);
-    const update = going ?? (available && !run.converging ? (await queueUpdate(ctx, name, run.by, available.ref, false, undefined, causeOf(run))).update : undefined);
+    const to = run.bring?.[name];
+    const update = going ?? (to && to.commit === available?.commit ? (await queueUpdate(ctx, name, run.by, to, { cause: causeOf(run) })).update : undefined);
     if (update) found.push({ source: name, update: update.id, ...(going ? {} : { started: true }) });
   }
   return found;

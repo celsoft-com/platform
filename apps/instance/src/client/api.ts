@@ -125,6 +125,18 @@ export interface SourceRow {
   last?: UpdateView;
 }
 
+// What the release waiting on a Source brings: its commits, newest first, of which GitHub lists at most 250.
+export interface Changes {
+  source: string;
+  upstream: string;
+  from: { ref: string; commit: string };
+  to: { ref: string; commit: string };
+  // GitHub's page of every change in them.
+  compare: string;
+  total: number;
+  commits: { commit: string; title: string; by: string; at: string; url: string }[];
+}
+
 export interface AppRow {
   name: string;
   address: string;

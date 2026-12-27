@@ -313,14 +313,18 @@ async function upload({ account, jwt, buckets }) {
   return { jwt: completion };
 }
 
-// Git: cloning a source into an app's new repo, and merging a newer source into it. Only the
+// Git: cloning a source into an app's new repo, and merging a newer release of it. Only the
 // instance's git machine does this, never a build machine, since it holds a token that writes the repo.
+// What it pushes is one commit of its own, never the source's history: GitHub would run the workflows
+// the source wrote, and refuses a push of any commit that touches one to an app without that permission.
 const GIT = join(WORK, "git");
 const remote = (repo) => `${process.env.GIT_REMOTE ?? "https://github.com/"}${repo}.git`;
 const header = (token) => `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 
 const HEX = /^[0-9a-f]{40}$/;
 const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const TAG = /^[A-Za-z0-9][A-Za-z0-9._+/-]*$/;
+const WORKFLOWS = ".github/workflows";
 
 // Runs git with its arguments as given, never through a shell, so nothing in a repo name, branch,
 // tag or message can run a command. A token reaches git only through its environment.
@@ -356,6 +360,7 @@ function checkGitInput(input) {
   if (!REPO_NAME.test(input.source ?? "") || !REPO_NAME.test(input.target ?? "")) throw new Failed("a repo must be owner/name");
   if (!HEX.test(input.commit ?? "") || (input.base !== undefined && !HEX.test(input.base))) throw new Failed("a commit must be a full SHA");
   if (input.branch !== undefined && (!/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.startsWith("-"))) throw new Failed("not a branch name");
+  if (input.tag !== undefined && !TAG.test(input.tag)) throw new Failed("not a tag name");
 }
 
 async function freshGit() {
@@ -364,60 +369,90 @@ async function freshGit() {
   await gitOk(["init", "-q", "-b", "main"]);
 }
 
+// A commit's files as a tree, less some of them.
+async function treeWithout(commit, paths) {
+  await gitOk(["read-tree", commit]);
+  if (paths.length) await gitOk(["--literal-pathspecs", "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", ...paths]);
+  return gitOk(["write-tree"]);
+}
+
+const treeOf = (commit) => gitOk(["rev-parse", `${commit}^{tree}`]);
+const holds = async (commit, held) => (await git(["merge-base", "--is-ancestor", held, commit])).code === 0;
+const workflowsIn = async (commit) => (await gitOk(["ls-tree", "-r", "-z", commit, "--", WORKFLOWS], { quiet: true })).split("\0").filter(Boolean);
+
 async function clone(input) {
   checkGitInput(input);
   await freshGit();
-  await gitOk(["fetch", "-q", "--no-tags", remote(input.source), input.commit], { auth: input.sourceToken });
-  await gitOk(["push", "-q", remote(input.target), `${input.commit}:refs/heads/main`], { auth: input.token });
+  await gitOk(["fetch", "-q", "--no-tags", "--depth=1", remote(input.source), input.commit], { auth: input.sourceToken });
+  const tree = await treeWithout(input.commit, [WORKFLOWS]);
+  // Cut off after its push and asked for again, it finds its own work there.
+  if ((await git(["fetch", "-q", "--no-tags", remote(input.target), "refs/heads/main"], { auth: input.token })).code === 0 && (await treeOf("FETCH_HEAD")) === tree) {
+    note("already cloned");
+    return { commit: await gitOk(["rev-parse", "FETCH_HEAD"]) };
+  }
+  const commit = await gitOk(["commit-tree", tree, "-m", input.message], { author: input.author });
+  await gitOk(["push", "-q", remote(input.target), `${commit}:refs/heads/main`], { auth: input.token });
   note(`cloned ${input.source} at ${input.commit.slice(0, 7)} into ${input.target}`);
-  return { commit: input.commit };
+  return { commit };
 }
 
-// Merges the source at a newer commit into the repo's branch. A repo cloned with the source's
-// history merges as git does; one that started as a copy of its files, as Deploy to Cloudflare
-// makes, takes the source's changes since the commit it started from.
+// The source's commit the repo was last brought to: the one the instance knows of, a later one the
+// histories share, as after a merge by hand, or, for a copy of its files, as Deploy to Cloudflare makes,
+// its last commit older than the repo's first.
+async function mergedLast(input, head) {
+  const shared = await git(["merge-base", head, input.commit]);
+  if (input.base) {
+    if ((await git(["cat-file", "-e", `${input.base}^{commit}`])).code !== 0) await gitOk(["fetch", "-q", "--no-tags", remote(input.source), input.base], { auth: input.sourceToken });
+    return shared.code === 0 && (await holds(shared.stdout, input.base)) ? shared.stdout : input.base;
+  }
+  if (shared.code === 0) return shared.stdout;
+  const root = (await gitOk(["rev-list", "--max-parents=0", head])).split("\n").at(-1);
+  const started = await gitOk(["log", "-1", "--format=%cI", root]);
+  const base = await gitOk(["rev-list", "-1", `--before=${started}`, input.commit]);
+  if (!base) throw new Failed(`the repo shares no history with ${input.source}, and no source commit is older than its first commit, so there is nothing to merge from`);
+  note(`the repo started from ${input.source} at ${base.slice(0, 7)}`);
+  return base;
+}
+
+// Brings the repo's branch what the source changed since the version it was last brought to, up to a newer
+// release, as one commit. The source's workflows never come along, and ones that came before go, where the
+// token may touch them (`workflows`); the repo's own stay.
 async function merge(input) {
   checkGitInput(input);
   await freshGit();
   const { author, message } = input;
   await gitOk(["fetch", "-q", "--no-tags", remote(input.target), `refs/heads/${input.branch}`], { auth: input.token });
-  await gitOk(["checkout", "-q", "-B", "work", "FETCH_HEAD"]);
-  await gitOk(["fetch", "-q", "--no-tags", remote(input.source), input.commit], { auth: input.sourceToken });
+  const head = await gitOk(["rev-parse", "FETCH_HEAD"]);
   const source = input.commit;
-  if ((await git(["merge-base", "--is-ancestor", source, "HEAD"])).code === 0) {
-    note("already up to date");
-    return { commit: await gitOk(["rev-parse", "HEAD"]), upToDate: true };
-  }
-  const conflicts = async () => (await git(["diff", "--name-only", "--diff-filter=U"])).stdout.split("\n").filter(Boolean);
-  let commit;
-  if ((await git(["merge-base", "HEAD", source])).code === 0) {
-    if ((await git(["merge", "-q", "-m", message, source], { author })).code !== 0) {
-      const files = await conflicts();
-      await git(["merge", "--abort"]);
-      return { conflicts: files };
-    }
-    commit = await gitOk(["rev-parse", "HEAD"]);
-  } else {
-    let base = input.base;
-    if (!base) {
-      const root = (await gitOk(["rev-list", "--max-parents=0", "HEAD"])).split("\n").at(-1);
-      const started = await gitOk(["log", "-1", "--format=%cI", root]);
-      base = await gitOk(["rev-list", "-1", `--before=${started}`, source]);
-      if (!base) throw new Failed(`the repo shares no history with ${input.source}, and no source commit is older than its first commit, so there is nothing to merge from`);
-      note(`the repo started from ${input.source} at ${base.slice(0, 7)}`);
-    }
-    if (!(await gitOk(["diff", "--name-only", base, source]))) {
-      note("the source has not changed since the repo started");
-      return { commit: await gitOk(["rev-parse", "HEAD"]), upToDate: true };
-    }
-    const patch = await gitOk(["diff", "--binary", base, source], { quiet: true });
-    if ((await git(["apply", "--3way", "--index"], { input: patch })).code !== 0) {
-      const files = await conflicts();
-      return { conflicts: files.length ? files : ["(the changes did not apply)"] };
-    }
-    const tree = await gitOk(["write-tree"]);
-    commit = await gitOk(["commit-tree", tree, "-p", "HEAD", "-p", source, "-m", message], { author });
-  }
+  if (input.tag) {
+    const tag = `refs/tags/${input.tag}`;
+    await gitOk(["fetch", "-q", "--no-tags", remote(input.source), `+${tag}:${tag}`], { auth: input.sourceToken });
+    const at = await gitOk(["rev-parse", `${tag}^{commit}`]);
+    if (at !== source) throw new Failed(`${input.source}'s release ${input.tag} is ${at.slice(0, 7)} now, not ${source.slice(0, 7)}, so nothing was merged`);
+  } else await gitOk(["fetch", "-q", "--no-tags", remote(input.source), source], { auth: input.sourceToken });
+
+  const upToDate = (why) => {
+    note(why);
+    return { commit: head, upToDate: true };
+  };
+  // Merged by a push that was cut off before it answered, or by hand, which a conflict asks for.
+  const subjects = (await gitOk(["log", "--format=%s", head], { quiet: true })).split("\n");
+  if (subjects.includes(message) || (await holds(head, source))) return upToDate("already up to date");
+  const base = await mergedLast(input, head);
+  if (await holds(base, source)) return upToDate("the repo has a later version already");
+
+  const inherited = new Set(input.workflows ? await workflowsIn(base) : []);
+  const stale = (await workflowsIn(head)).filter((entry) => inherited.has(entry)).map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  // Commits that only git's merge sees, so the three meet at the base whatever their histories are.
+  const from = await gitOk(["commit-tree", await treeWithout(base, [WORKFLOWS]), "-m", "base"], { author });
+  const ours = await gitOk(["commit-tree", await treeWithout(head, stale), "-p", from, "-m", "ours"], { author });
+  const theirs = await gitOk(["commit-tree", await treeWithout(source, [WORKFLOWS]), "-p", from, "-m", "theirs"], { author });
+  const merged = await git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], { quiet: true });
+  const [tree, ...conflicts] = merged.stdout.split("\0").filter(Boolean);
+  if (merged.code === 1) return { conflicts };
+  if (merged.code !== 0) throw new Failed(`\`git merge-tree\` failed with code ${merged.code}`);
+  if (tree === (await treeOf(head))) return upToDate("the source changed nothing the repo has");
+  const commit = await gitOk(["commit-tree", tree, "-p", head, "-m", message], { author });
   await gitOk(["push", "-q", remote(input.target), `${commit}:refs/heads/${input.branch}`], { auth: input.token });
   note(`merged ${input.source} at ${source.slice(0, 7)} into ${input.target}`);
   return { commit, merged: source };
