@@ -283,7 +283,7 @@ async function merge(s: Step): Promise<boolean> {
   const already = result.upToDate === true && result.commit === carry.head;
   if (!already) await say.done(`Merged ${version} into ${target} and pushed it (${short(result.commit)}).`);
   if (run.instance) return !already || alreadyMerged(s);
-  const apps = (await ctx.apps.list()).filter((a) => a.source === run.source);
+  const apps = (await ctx.apps.list()).filter((a) => a.source === run.source && !a.removing);
   // With nothing pushed, only an app that does not run it yet, as after a failed deploy, is deployed.
   const behind = already ? apps.filter((a) => a.deployed?.commit !== run.commit) : apps;
   run.deploys = behind.map((a) => ({ app: a.name }));
@@ -339,7 +339,7 @@ async function once(carry: Carry, key: string, say: () => Promise<void>): Promis
 // Follows the deploy of each app on the Source to its end. A deploy counts as the push's when it has
 // its commit, or was queued after the merge, as when a newer push replaced it in the queue.
 async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise<boolean | Wait> {
-  const names = new Set((await ctx.apps.list()).filter((a) => a.source === run.source).map((a) => a.name));
+  const names = new Set((await ctx.apps.list()).filter((a) => a.source === run.source && !a.removing).map((a) => a.name));
   const deploys: NonNullable<Update["deploys"]> = [];
   const waiting: string[] = [];
   const running: string[] = [];
@@ -503,7 +503,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
       else await once(carry, `check ${name}`, () => say.done(outcome(name, found)));
       continue;
     }
-    if (!app || (target.kind === "preview" && !app.previews.includes(target.pr))) {
+    if (!app || app.removing || (target.kind === "preview" && !app.previews.includes(target.pr))) {
       await once(carry, `check ${name}`, () => say.done(`${name} was removed, so it is not checked.`));
       continue;
     }

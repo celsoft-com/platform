@@ -254,8 +254,10 @@ instance (the **old Worker**).
    the person agrees, `'{"worker":"<old worker>","dryRun":false}'` (as a connector, the answer's
    `confirm` link, where the person retires it) deletes the old Worker, its
    Hyperdrive connections, R2 buckets (one still holding files is set to expire them within a day,
-   and the instance deletes it once empty, by the date the answer gives; retiring again after then
-   shows it gone) and Neon project; what an app or another Worker still uses stays, and so does its sending domain.
+   and the instance deletes it once empty; `api GET apps` lists it as `emptying` until then, with the
+   date) and Neon project; what an app or another Worker still uses stays, and so does its sending
+   domain. It is a run of kind `retire` on the app that took the address: follow it with
+   `api GET apps/<name>`.
 
 **What never moves:** share links, API tokens, every account but the owner's, and connector
 sign-ins. People who had accounts sign up again; tokens are made again. Keep the old site a while
@@ -357,7 +359,9 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
    its Workers, previews, connections, keys and DNS records, and its sending domain once no app sends
    from it; its Neon project and files stay, and adding the app back by the same name finds them.
    `"data":true` deletes those too, for good. The default sender cannot be removed while other apps
-   send email, until another is chosen.
+   send email, until another is chosen. It answers `run`, followed with `api GET apps/<name>`, which
+   once the app is gone answers `removed`, that run with all it did. Nothing else runs for the app
+   meanwhile. After one that failed, posting it again deletes what is left, and a deploy keeps the app.
 2. **A Source:** `api POST sources/<name>/remove`, super admin, once no app uses it; the repo stays
    on GitHub.
 
@@ -405,10 +409,10 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | Route | Does |
 | --- | --- |
 | `GET state` | Who you act as, what is wrong now (`notices`), the build machine, setup |
-| `GET apps` | Apps you see, with each one's last run |
+| `GET apps` | Apps you see, with each one's last run, and `emptying`, buckets still to be deleted |
 | `POST apps/inspect` `{source, dir}` | What an app on a Source needs |
 | `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
-| `GET apps/<name>` | One app and its runs |
+| `GET apps/<name>` | One app and its runs, or `removed`, the run that removed it |
 | `POST apps/<name>/deploy` | Deploy it again |
 | `POST apps/<name>/repair` `{pr}` | Put it, or a preview, right: run what failed again, or put back what is missing |
 | `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |

@@ -4,7 +4,7 @@
   import { Button, Dialog, Field, Icon, PropertyList, Switch } from './lib/service-dark';
   import Report from './Report.svelte';
   import RunSteps from './RunSteps.svelte';
-  import { heard } from './clock.svelte';
+  import { heard, instanceTime } from './clock.svelte';
   import { get, LOOKS_MISSED, post, type AppRow, type RunView, type StepResult } from './api';
   import { active, when } from './runs';
 
@@ -27,7 +27,9 @@
 
   let page = $state<Page>();
   let failed = $state('');
-  let report = $state<StepResult>({ done: [] });
+  let report = $state<StepResult & { doing?: { what: string; since: string } }>({ done: [] });
+  // Its removal, once done: nothing else of it is left to show.
+  let removed = $state<RunView>();
   let install = $state('');
   let build = $state('');
   let test = $state('');
@@ -43,12 +45,16 @@
   // Looks gone unanswered in a row, as while the instance restarts onto a new version; the runs go on.
   let missed = 0;
   async function load(first = false) {
-    const answer = await get<Page>(`/admin/api/apps/${name}`);
+    const answer = await get<Page | { removed: RunView }>(`/admin/api/apps/${name}`);
     if ('error' in answer) {
       if (page?.runs.some(active) && answer.passing && ++missed < LOOKS_MISSED) return void (timer = setTimeout(() => load(), 3000));
       return (failed = answer.error);
     }
     missed = 0;
+    if ('removed' in answer) {
+      page = undefined;
+      return void (removed = answer.removed);
+    }
     heard(answer.now);
     page = answer;
     if (first) {
@@ -120,14 +126,17 @@
     const answer = await post(`/admin/api/apps/${name}/remove`, { confirm, data });
     if (answer.error) return answer.error;
     removing = false;
-    go('/admin');
+    report = answer;
+    await load();
   }
 
   // A Worker this app took its address from: the super admin reads what retiring it deletes and keeps, then retires it.
   let retiring = $state<{ worker: string; done: string[] }>();
   async function askRetire(worker: string) {
+    report = { done: [], doing: { what: `Reading what ${worker} uses, and what of it anything else does`, since: instanceTime() } };
     const answer = await post('/admin/api/retire', { worker });
-    if (answer.error) return void (report = answer);
+    report = { done: [], error: answer.error };
+    if (answer.error) return;
     retiring = { worker, done: answer.done.filter((d) => !d.startsWith('Nothing was deleted;')) };
   }
   async function submitRetire(): Promise<string | void> {
@@ -137,6 +146,8 @@
     retiring = undefined;
     await load();
   }
+
+  const going = $derived(page?.runs.find((r) => r.kind === 'remove' && active(r)));
 
   const rows = $derived.by(() => {
     if (!page) return [];
@@ -155,19 +166,27 @@
 
 {#if failed}
   <section class="sd-panel"><p class="sd-field-error pad">{failed}</p></section>
+{:else if removed}
+  <section class="sd-panel">
+    <div class="sd-panel-head"><h2 class="sd-panel-title">{name} was removed</h2></div>
+    <div class="sd-stack">
+      <RunSteps run={removed} />
+      <div><Button onclick={() => go('/admin')}>All apps</Button></div>
+    </div>
+  </section>
 {:else if page}
   <PropertyList title={page.app.name} rows={rows}>
     {#snippet actions()}
       <div class="actions">
-        <Button variant="primary" size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>
+        {#if !going}<Button variant="primary" size="sm" icon="rocket" onclick={() => deploy()}>Deploy now</Button>{/if}
         <Button size="sm" icon="link" onclick={() => void window.open(`https://${page!.app.address}`, '_blank', 'noopener')}>Open</Button>
         <Button size="sm" icon="git-branch" onclick={() => void window.open(`https://github.com/${page!.app.repo}${page!.app.dir ? `/tree/HEAD/${page!.app.dir}` : ''}`, '_blank', 'noopener')}>GitHub repo</Button>
-        {#if page!.canManage}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}
+        {#if page!.canManage && !going}<Button size="sm" variant="danger" icon="trash-2" onclick={() => ((confirm = ''), (data = false), (removing = true))}>Remove</Button>{/if}
       </div>
     {/snippet}
   </PropertyList>
 
-  <Report done={report.done} error={report.error} />
+  <Report done={report.done} doing={report.doing} error={report.error} />
 
   {#if !page.installed && page.installUrl}
     <section class="sd-panel">
@@ -192,7 +211,7 @@
     {/each}
   </section>
 
-  {#if page.secrets.length}
+  {#if page.secrets.length && !page.app.removing}
     <section class="sd-panel">
       <div class="sd-panel-head">
         <h2 class="sd-panel-title">Secrets</h2>
@@ -214,7 +233,7 @@
     </section>
   {/if}
 
-  <section class="sd-panel">
+  {#if !page.app.removing}<section class="sd-panel">
     <div class="sd-panel-head"><h2 class="sd-panel-title">Settings</h2></div>
     <div class="sd-stack">
       {#if page.canManage}<Field label="Address" bind:value={address} mono autocomplete="off" hint="A new address moves the app: its next deploy serves it there, with email from there, and retires the old one." />{/if}
@@ -238,7 +257,7 @@
       <Field label="Test" bind:value={test} mono autocomplete="off" placeholder="The test script, if any" />
       <div><Button variant="primary" onclick={() => saveSettings()}>Save</Button></div>
     </div>
-  </section>
+  </section>{/if}
 {/if}
 
 {#if secretName}

@@ -166,13 +166,15 @@ describe("adding an app", () => {
 
   test("from a Source deploys its repo, with no GitHub step", async () => {
     const { body } = await call(PLATFORM, "add", add);
+    // Its page opens on the first deploy, whose steps begin with what was checked here.
+    expect((await call(PLATFORM, "pages")).body.runs).toEqual([expect.objectContaining({ id: body.run, state: "queued", done: body.done.slice(0, -1) })]);
     expect(body.error).toBeUndefined();
     expect(body.authorize).toBeUndefined();
     expect(made).toEqual([]);
     expect(apps.apps.get("pages")).toMatchObject({ source: "pages-deployed", address: "pages.acme.dev", admins: ["bob@example.com"], addedBy: "pat@example.com" });
     expect(policy).toEqual(["ann@example.com", "pat@example.com", "bob@example.com"]);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "pages", kind: "deploy", ref: "main" })]);
-    expect(body.done).toContain("Added pages, and queued its first deploy of acme/pages-deployed.");
+    expect(body.done).toContain("Queued its first deploy of acme/pages-deployed.");
   });
 
   test("refuses with no such Source, or one not cloned yet", async () => {

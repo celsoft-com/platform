@@ -154,9 +154,11 @@ export async function sendingKey(resend: Resend, hostname: string, domain: MailD
   return { key: made.id, token: made.token };
 }
 
-// Deletes the keys of Workers by their hostnames, but for the one still used.
-export async function dropKeys(resend: Resend, hostnames: string[], used?: string): Promise<void> {
-  for (const k of await resend.keys()) if (k.id !== used && hostnames.some((h) => keyFor(k.name, h))) await resend.deleteKey(k.id);
+// Deletes the keys of Workers by their hostnames, but for the one still used, answering how many.
+export async function dropKeys(resend: Resend, hostnames: string[], used?: string): Promise<number> {
+  const needless = (await resend.keys()).filter((k) => k.id !== used && hostnames.some((h) => keyFor(k.name, h)));
+  for (const k of needless) await resend.deleteKey(k.id);
+  return needless.length;
 }
 
 async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {

@@ -175,13 +175,13 @@ export async function admitted(ctx: Context, record: InstanceRecord): Promise<Se
   return new Set((await cf.policy(record.account, policy.id)).include?.flatMap((r) => r.email?.email ?? []));
 }
 
-// Cloudflare Access lets in exactly the super admin, the platform admins and every app's admins.
-export async function syncAccess(ctx: Context, record: InstanceRecord, platformAdmins = record.admins ?? []): Promise<void> {
+// Cloudflare Access lets in exactly the super admin, the platform admins and every app's admins, but for an app about to go.
+export async function syncAccess(ctx: Context, record: InstanceRecord, platformAdmins = record.admins ?? [], without?: string): Promise<void> {
   const cf = stored(ctx);
   const name = policyName(record.script);
   const policy = (await cf.policies(record.account)).find((p) => p.name === name);
   if (!policy) throw new SetupError("This instance's Access rule is missing; reset the super admin at /reset to make it again.");
-  const everyone = [...new Set([record.email, ...platformAdmins, ...(await appAdmins(ctx.apps))])];
+  const everyone = [...new Set([record.email, ...platformAdmins, ...(await appAdmins(ctx.apps, without))])];
   await cf.savePolicy(record.account, policy.id, name, everyone);
   const allowed = await admitted(ctx, record);
   const missing = everyone.filter((e) => !allowed.has(e));

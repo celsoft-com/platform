@@ -172,8 +172,10 @@ export class World {
     if (host === "console.neon.tech") {
       let m: RegExpExecArray | null;
       if (path === "/api/v2/projects" && method === "POST") {
-        this.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
-        return Response.json({ project: { id: "proj-1", region_id: "aws-us-east-2", pg_version: 18 } });
+        const { name } = (JSON.parse(String(init!.body)) as { project: { name: string } }).project;
+        const id = name === "blog" ? "proj-blog" : "proj-1";
+        this.projects.set(id, { branches: [{ id: "br-main", name: "main", default: true }] });
+        return Response.json({ project: { id, region_id: "aws-us-east-2", pg_version: 18 } });
       }
       if ((m = /^\/api\/v2\/projects\/([^/]+)$/.exec(path))) {
         if (method === "DELETE") return this.projects.delete(m[1]!), Response.json({});

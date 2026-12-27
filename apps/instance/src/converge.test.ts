@@ -1,7 +1,7 @@
 // An update of the instance bringing its apps along, the scheduled check and what every admin page then
 // shows, over the same fakes a deploy runs on, with each app's own runs really run.
 import { beforeEach, describe, expect, test } from "vitest";
-import { appRoute, appStep, deployEnv, newRun, type AppContext } from "./app-routes.ts";
+import { appRoute, appStep, deployEnv, githubEvent, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
 import { type Progress, type Run } from "./deploy.ts";
@@ -342,4 +342,94 @@ test("an address changed again while a deploy still waits on email is moved to, 
 test("a preview the app does not have is not repaired", async () => {
   expect((await repair("blog", { pr: 9 })).error).toBe("blog has no preview 9.");
   expect((await repair("blog", {}, BOB)).error).toBe("No such app.");
+});
+
+describe("removing an app", () => {
+  const post = async (route: string, body: object = {}, who = SUPER) => (await appRoute(new Request(`https://${HOST}/`, { method: "POST", body: JSON.stringify(body) }), route, who, ctx())).json() as Promise<{ done: string[]; error?: string; run?: string }>;
+  const page = async (name: string, who = SUPER) => (await appRoute(new Request(`https://${HOST}/`), name, who, ctx())).json() as Promise<Record<string, any>>;
+
+  test("is a run whose steps show in order as they finish, the same to whoever reloads, and stay once it is gone", async () => {
+    const asked = await post("blog/remove", { confirm: "blog", data: true });
+    expect(asked).toMatchObject({ done: ["Queued removing blog, with its database and files."], run: expect.any(String) });
+    expect(await page("blog")).toMatchObject({ app: { removing: true }, runs: [{ id: asked.run, kind: "remove", state: "queued" }, { kind: "deploy" }] });
+    const doing: string[] = [];
+    during = async (run) => {
+      if (run.kind !== "remove" || !run.doing || doing.at(-1) === run.doing.what) return;
+      doing.push(run.doing.what);
+      if (doing.length !== 2) return;
+      apps.history.set("blog", [structuredClone(run)]);
+      // Meanwhile it is only removed: asked for again it is the same run, and nothing else is started.
+      expect(await post("blog/remove", { confirm: "blog" })).toMatchObject({ run: asked.run, done: ["blog is being removed already, by ann@example.com."] });
+      for (const route of ["blog/deploy", "blog/repair", "blog/settings"]) expect((await post(route)).error).toBe("blog is being removed.");
+      await githubEvent(ctx(), "push", { repository: { id: 7 }, ref: "refs/heads/main", after: "f".repeat(40), pusher: { name: "ann" } });
+      expect(apps.queued.map((r) => r.app)).toEqual(["pages"]);
+      apps.queued = [];
+    };
+    await settle();
+    expect(doing).toEqual([
+      "Deleting the Worker blog",
+      "Deleting its sending keys",
+      "Deleting its DNS records",
+      "Deleting the file bucket blog--uploads",
+      "Deleting the file bucket blog--pr-uploads",
+      "Deleting the app's Neon project",
+      "Deleting the file bucket blog--files",
+      "Deleting the file bucket blog--previews",
+    ]);
+    expect(await apps.get("blog")).toBeUndefined();
+    const { removed } = await page("blog");
+    expect(removed).toMatchObject({ id: asked.run, state: "done" });
+    expect(removed.done[0]).toBe("Deleted the Worker blog and its address.");
+    expect(removed.done.at(-1)).toBe("Removed blog.");
+    expect(await page("blog", BOB)).toEqual({ error: "No such app." });
+  });
+
+  test("that fails says what it was on and why on every admin page, and Try again finishes it", async () => {
+    world.refuse.set("DELETE /projects/proj-blog", { status: 400, message: "the project is locked" });
+    await post("blog/remove", { confirm: "blog", data: true });
+    await settle();
+    expect(await last("blog")).toMatchObject({ state: "failed", stopped: "Deleting the app's Neon project", error: expect.stringContaining("the project is locked") });
+    const [notice] = await shown();
+    expect(notice).toMatchObject({ title: "blog was not removed", run: { state: "failed" }, button: { label: "Try again", route: "apps/blog/remove", body: { confirm: "blog", data: true } } });
+    // Deleting for good is never an agent's to repeat from a notice, and the check leaves the app alone.
+    expect((await shown({ ...SUPER, agent: "claude" } as Viewer))[0]).not.toHaveProperty("button");
+    expect((await check()).done.join(" ")).not.toContain("blog");
+    expect((await post("blog/repair")).error).toContain("stopped part way");
+
+    world.refuse.clear();
+    await post(notice!.button!.route.slice("apps/".length), notice!.button!.body);
+    expect((await shown())[0]).toMatchObject({ title: "blog was not removed", run: { state: "queued" } });
+    await settle();
+    expect(await apps.get("blog")).toBeUndefined();
+    expect(await shown()).toEqual([]);
+  });
+
+  test("that failed is undone by deploying it, which makes again what was deleted", async () => {
+    world.refuse.set("DELETE /projects/proj-blog", { status: 400, message: "the project is locked" });
+    await post("blog/remove", { confirm: "blog", data: true });
+    await settle();
+    expect(world.scripts.has("blog")).toBe(false);
+    await apps.patch("blog", { admins: ["bob@example.com"] });
+    expect((await post("blog/deploy", {}, BOB)).error).toContain("a platform admin removes it again");
+    expect((await post("blog/deploy")).error).toBeUndefined();
+    await settle();
+    expect(world.scripts.has("blog")).toBe(true);
+    expect((await apps.get("blog"))!.removing).toBeUndefined();
+    expect(await shown()).toEqual([]);
+  });
+
+  test("leaves what still holds files listed until it is gone, and says so once it is late", async () => {
+    world.holding.add("blog--files");
+    await post("blog/remove", { confirm: "blog", data: true });
+    await settle();
+    const list = async () => (await page("")).emptying;
+    expect(await list()).toEqual([{ bucket: "blog--files", app: "blog", since: expect.any(String), by: expect.stringMatching(/^\d{4}-\d\d-\d\d$/) }]);
+    expect(await shown()).toEqual([]);
+    await apps.setEmptying("blog--files", { bucket: "blog--files", app: "blog", since: new Date(Date.now() - 5 * 86_400_000).toISOString() });
+    expect(await shown()).toMatchObject([{ title: "The file bucket blog--files is not empty yet", button: { label: "Check again", route: "check" } }]);
+    world.holding.clear();
+    await check();
+    expect(await list()).toBeUndefined();
+    expect(await shown()).toEqual([]);
+  });
 });

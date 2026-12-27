@@ -1,8 +1,9 @@
 <!-- Every app the viewer may see, with how its latest run went. -->
 <script lang="ts">
   import { Badge, Button } from './lib/service-dark';
-  import { get, type AppRow } from './api';
-  import { runTone, runWord } from './runs';
+  import { onDestroy } from 'svelte';
+  import { get, LOOKS_MISSED, type AppRow, type EmptyingRow } from './api';
+  import { active, runTone, runWord, when } from './runs';
 
   let { go }: { go: (path: string) => void } = $props();
 
@@ -10,13 +11,28 @@
   let canAdd = $state(false);
   let failed = $state('');
 
+  // Buckets of what was removed, which Cloudflare still has to empty.
+  let emptying = $state<EmptyingRow[]>([]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let missed = 0;
+  let gone = false;
+
   async function load() {
-    const answer = await get<{ apps: AppRow[]; canAdd: boolean }>('/admin/api/apps');
-    if ('error' in answer) return (failed = answer.error);
+    const answer = await get<{ apps: AppRow[]; emptying?: EmptyingRow[]; canAdd: boolean }>('/admin/api/apps');
+    if (gone) return;
+    if ('error' in answer) {
+      if (apps && answer.passing && ++missed < LOOKS_MISSED) return void (timer = setTimeout(load, 3000));
+      return (failed = answer.error);
+    }
+    missed = 0;
     apps = answer.apps;
+    emptying = answer.emptying ?? [];
     canAdd = answer.canAdd;
+    // While a run goes on, how it stands, and an app removed, show as it happens.
+    if (apps.some((a) => active(a.last))) timer = setTimeout(load, 3000);
   }
   load();
+  onDestroy(() => ((gone = true), clearTimeout(timer)));
 
   function open(event: MouseEvent, name: string) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
@@ -53,6 +69,26 @@
     </div>
   {/if}
 </section>
+
+{#if emptying.length}
+  <section class="sd-panel">
+    <div class="sd-panel-head">
+      <h2 class="sd-panel-title">Buckets being emptied</h2>
+      <p class="sd-panel-sub">Each is deleted once its files have expired.</p>
+    </div>
+    <div class="rows">
+      {#each emptying as e (e.bucket)}
+        <div class="sd-setting">
+          <div class="sd-setting-text">
+            <span class="sd-setting-label mono-sm">{e.bucket}</span>
+            <span class="sd-setting-desc">{e.app ? `Of the app ${e.app}, removed` : `Of the Worker ${e.worker}, retired`} {when(e.since)}</span>
+          </div>
+          <div class="sd-setting-control"><div class="row"><Badge tone="info">Gone by {e.by}</Badge></div></div>
+        </div>
+      {/each}
+    </div>
+  </section>
+{/if}
 
 <style>
   .head { display: flex; align-items: center; justify-content: space-between; }

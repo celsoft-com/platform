@@ -5,12 +5,14 @@ import { factsOf, nameOf, targetKey } from "./app-setup.ts";
 import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
-import { remove, runStep, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
+import { isSender, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
+import { emptyBy } from "./emptying.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
-import { active, type Wait } from "./runs.ts";
+import { retirable, retire, type RetireEnv } from "./retire.ts";
+import { active, Reporter, type Say, type Wait } from "./runs.ts";
 import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
@@ -74,6 +76,20 @@ export function newRun(app: string, kind: Run["kind"], target: Run["target"], re
 // so a later one that waits long never undoes what an admin changed meanwhile.
 export async function appStep(ctx: AppContext, record: InstanceRecord, host: string, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   const app = await ctx.apps.get(run.app);
+  if (run.kind === "remove" || run.kind === "retire") {
+    const say = new Reporter(run, save);
+    const what = run.kind === "remove" ? `Removing ${run.app}` : `Retiring ${run.worker}`;
+    if (progress.tries > STEP_TRIES) throw new SetupError(`${what} was cut off ${STEP_TRIES} times; Try again goes on with what is left.`);
+    if (progress.tries > 1) await say.done(`${what} was cut off; going on with what is left.`);
+    if (run.kind === "retire") {
+      const env = retireEnv(ctx, record, host);
+      await retire(env, await retirable(env, run.worker), false, say);
+    } else {
+      if (app) await removeApp(ctx, record, host, app, run.data === true, say);
+      await say.done(`Removed ${run.app}.`);
+    }
+    return false;
+  }
   if (!app) throw new Error(`${run.app} is no longer an app here.`);
   const source = await ctx.apps.source(app.source);
   if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
@@ -85,6 +101,51 @@ export async function appStep(ctx: AppContext, record: InstanceRecord, host: str
   return more;
 }
 
+async function removeApp(ctx: AppContext, record: InstanceRecord, host: string, app: App, data: boolean, say: Say): Promise<void> {
+  await remove(deployEnv(ctx, record, host, {}), app, data, say);
+  if (app.admins.length) {
+    await say.doing("Updating who Cloudflare Access lets in to this instance");
+    await syncAccess(ctx, record, undefined, app.name);
+    await say.done(`Cloudflare Access lets nobody in as ${app.name}'s admin now.`);
+  }
+  // Last, so a removal that stops before finds the app again.
+  await ctx.apps.delete(app.name);
+}
+
+export function retireEnv(ctx: AppContext, record: InstanceRecord, host: string): RetireEnv {
+  const { cf, neon, resend, account, now } = deployEnv(ctx, record, host, {});
+  return { cf, ...(neon ? { neon } : {}), ...(resend ? { resend } : {}), account, script: record.script, host, apps: ctx.apps, now };
+}
+
+// Retiring a Worker outside the instance: what it would delete and keep, read while the caller waits, or
+// with "dryRun": false a run on the app that took its address.
+export async function retireRoute(ctx: AppContext, who: Viewer, body: Record<string, unknown>, done: string[]) {
+  if (who.role !== "super") throw new SetupError("Only the super admin retires a Worker outside the instance.");
+  const env = retireEnv(ctx, await claimed(ctx), ctx.self.host);
+  const found = await retirable(env, body.worker);
+  if (body.dryRun !== false) return retire(env, found, true, new Reporter({ done, warnings: [] as string[] } as Run, async () => {}));
+  const { taker, worker } = found;
+  if (taker.removing) throw new SetupError(`${taker.name} is being removed.`);
+  const going = (await ctx.apps.runs(taker.name)).find((r) => active(r) && r.kind === "retire" && r.worker === worker);
+  const run = going ?? { ...newRun(taker.name, "retire", { kind: "prod" }, "", who.email), worker };
+  if (going) done.push(`${worker} is being retired already, by ${going.by}.`);
+  else {
+    await ctx.apps.enqueue(run, ctx.self.host);
+    done.push(`Queued retiring ${worker}, which ${taker.name}'s page shows.`);
+  }
+  return { worker, app: taker.name, dryRun: false, run: run.id };
+}
+
+// Queues a deploy of the Source's newest commit, answering its run; `done` starts the run with what was confirmed for it.
+async function queueDeploy(ctx: AppContext, app: string, source: Source | undefined, by: string, done: string[] = []): Promise<{ run: string }> {
+  const run = { ...newRun(app, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", by), done };
+  await ctx.apps.enqueue(run, ctx.self.host);
+  return { run: run.id };
+}
+
+// The runs that deploy, clean up or check an app since it was last added: not its removal, nor a Worker's retired for it.
+export const workOn = (runs: Run[]) => runs.slice(runs.findLastIndex((r) => r.kind === "remove" && r.state === "done") + 1).filter((r) => r.kind !== "remove" && r.kind !== "retire");
+
 // A run that compares the app, or one of its previews, with how it should be set up and puts right what is
 // missing; should only a deploy do that, it deploys the commit that runs now.
 export async function newCheck(ctx: AppContext, app: App, target: Target, by: string): Promise<Run> {
@@ -93,7 +154,7 @@ export async function newCheck(ctx: AppContext, app: App, target: Target, by: st
   return newRun(app.name, "check", target, now?.ref ?? (await ctx.apps.source(app.source))?.repo.defaultBranch ?? "main", by, now?.commit);
 }
 
-export const runsOf = async (ctx: AppContext, app: App, target: Target) => (await ctx.apps.runs(app.name)).filter((r) => targetKey(r.target) === targetKey(target));
+export const runsOf = async (ctx: AppContext, app: App, target: Target) => workOn(await ctx.apps.runs(app.name)).filter((r) => targetKey(r.target) === targetKey(target));
 
 // What puts an app or a preview right: the run that failed again, or, when none did, a check.
 async function repair(ctx: AppContext, app: App, source: Source, target: Target, by: string, done: string[]): Promise<{ run: string }> {
@@ -176,8 +237,9 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   if (route === "" && !post) {
     const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
     const sources = await ctx.apps.sources();
-    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a, sources), last: (await ctx.apps.runs(a.name)).at(-1) })));
-    return json({ apps: rows, canAdd: manages(who) });
+    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a, sources), last: (await ctx.apps.runs(a.name)).findLast((r) => r.kind !== "retire") })));
+    const emptying = manages(who) ? (await ctx.apps.emptying()).map((e) => ({ ...e, by: emptyBy(e) })) : [];
+    return json({ apps: rows, ...(emptying.length ? { emptying } : {}), canAdd: manages(who), now: new Date().toISOString() });
   }
 
   if (route === "inspect" && post) {
@@ -194,6 +256,11 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
   const [name = "", action = ""] = route.split("/");
   const app = await ctx.apps.get(name);
+  if (!app && action === "" && !post && manages(who)) {
+    // Removed: whoever watches its page still sees how that went.
+    const run = (await ctx.apps.runs(name)).findLast((r) => r.kind === "remove" && r.state === "done");
+    if (run) return json({ removed: run, now: new Date().toISOString() });
+  }
   if (!app || !sees(who, app)) return json({ error: "No such app." }, 404);
 
   const source = await ctx.apps.source(app.source);
@@ -217,7 +284,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
       build: app.build,
-      runs: (await ctx.apps.runs(app.name)).slice().reverse(),
+      runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse(),
       // Write-only: only whether each is set.
       secrets: secretNames.map((s) => ({ name: s, set: Boolean(declared[s]) })),
       installed,
@@ -228,12 +295,24 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   }
   if (!post) return json({ error: "Not found." }, 404);
 
+  const removal = (await ctx.apps.runs(app.name)).findLast((r) => r.kind === "remove");
+  if (app.removing && action !== "remove" && !(action === "deploy" && !active(removal))) {
+    return json({ done: [], error: active(removal) ? `${app.name} is being removed.` : `Removing ${app.name} stopped part way; remove it again, or deploy it to keep it.` }, 400);
+  }
+
   switch (action) {
     case "deploy":
       return attempt(async (done) => {
         if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);
-        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+        if (app.removing) {
+          if (!manages(who)) throw new SetupError(`Removing ${app.name} stopped part way; a platform admin removes it again, or deploys it to keep it.`);
+          await ctx.apps.patch(app.name, { removing: undefined });
+          if (app.admins.length) await syncAccess(ctx, record);
+          done.push(`${app.name} stays; the deploy makes again what removing it had deleted, but never its data.`);
+        }
+        const queued = await queueDeploy(ctx, app.name, source, who.email);
         done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
+        return queued;
       });
     case "repair":
       return attempt(async (done) => {
@@ -279,14 +358,16 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           await syncAccess(ctx, record);
           done.push(patch.admins.length ? `${patch.admins.join(", ")} administer ${app.name}.` : `${app.name} has no app admins.`);
         }
+        let queued: { run: string } | undefined;
         if (patch.address) {
-          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+          queued = await queueDeploy(ctx, app.name, source, who.email);
           done.push(`Queued a deploy that moves ${app.name} from ${app.address} to ${address}.`);
         } else if ("mailDomain" in patch && app.deployed) {
-          await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
+          queued = await queueDeploy(ctx, app.name, source, who.email);
           done.push(`Queued a deploy that sends ${app.name}'s email from ${patch.mailDomain ?? (patch.ownDomain ? "its own address" : "the default sender's domain")}.`);
         }
         done.push("Saved.");
+        return queued;
       });
     }
     case "secret":
@@ -302,10 +383,16 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       return attempt(async (done) => {
         if (!manages(who)) throw new SetupError("Only platform admins remove apps.");
         if (text(body.confirm) !== app.name) throw new SetupError(`Type ${app.name} to confirm.`);
-        await remove(deployEnv(ctx, record, ctx.self.host, {}), app, body.data === true, done);
-        await ctx.apps.delete(app.name);
-        await syncAccess(ctx, record);
-        done.push(`Removed ${app.name}.`);
+        if (app.removing && active(removal)) {
+          done.push(`${app.name} is being removed already, by ${removal!.by}.`);
+          return { run: removal!.id };
+        }
+        await isSender(deployEnv(ctx, record, ctx.self.host, {}), app);
+        const run: Run = { ...newRun(app.name, "remove", { kind: "prod" }, "", who.email), ...(body.data === true ? { data: true } : {}) };
+        await ctx.apps.patch(app.name, { removing: true });
+        await ctx.apps.enqueue(run, ctx.self.host);
+        done.push(`Queued removing ${app.name}${run.data ? ", with its database and files" : ", keeping its database and files"}.`);
+        return { run: run.id };
       });
   }
   return json({ error: "Not found." }, 404);
@@ -313,23 +400,24 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
 
 // Settings, Email: the app every other sends from. One already sending from its own address takes the
 // part at once; another first deploys to make its sending domain, and apps keep the old one meanwhile.
-export async function nominate(ctx: AppContext, who: Viewer, name: string, done: string[]): Promise<void> {
+export async function nominate(ctx: AppContext, who: Viewer, name: string, done: string[]): Promise<{ run: string } | void> {
   const record = await claimed(ctx);
   const app = await ctx.apps.get(name);
   if (!app?.sending) throw new SetupError(`${name} has not deployed with email, so it cannot be the default sender yet.`);
+  if (app.removing) throw new SetupError(`${name} is being removed.`);
   if (record.sender?.app === name) return void done.push(`${name} is already the default sender.`);
   const own = ownMail(app);
   const ready = app.sending === own;
   const sender = { app: name, domain: ready ? own : (record.sender?.domain ?? app.sending) };
   await ctx.store.change({ kind: "set", fields: { sender } });
   if (ready) return void done.push(`${name} is the default sender; other apps send from ${own}, each from its next deploy.`);
-  const source = await ctx.apps.source(app.source);
-  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source?.repo.defaultBranch ?? "main", who.email), ctx.self.host);
+  const queued = await queueDeploy(ctx, name, await ctx.apps.source(app.source), who.email);
   done.push(`${name} is the default sender. Queued a deploy that ${app.mailDomain ? `sends from ${own}` : `makes its sending domain ${own}`}; apps send from ${sender.domain} until then, and switch on their next deploy.`);
+  return queued;
 }
 
 // The apps that could be the default sender: those that send email, with the domain each would share.
-export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending).map((a) => ({ name: a.name, address: ownMail(a) }));
+export const senders = async (ctx: AppContext) => (await ctx.apps.list()).filter((a) => a.sending && !a.removing).map((a) => ({ name: a.name, address: ownMail(a) }));
 
 // The sending domains an app may choose: those Resend already holds and has verified, in one of the account's domains.
 async function heldDomains(ctx: AppContext, record: InstanceRecord): Promise<string[]> {
@@ -369,6 +457,7 @@ function summary(app: App, sources: Source[]) {
     ...(app.tookOver ? { tookOver: app.tookOver } : {}),
     available: source?.available,
     previews: app.previews,
+    ...(app.removing ? { removing: true } : {}),
   };
 }
 
@@ -496,9 +585,11 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);
   }
-  await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
-  done.push(`Added ${name}, and queued its first deploy of ${full}.`);
-  return { name };
+  done.push(`Added ${name}.`);
+  // Its page opens on that run, so what was checked here is its first steps.
+  const queued = await queueDeploy(ctx, name, source, who.email, [...done]);
+  done.push(`Queued its first deploy of ${full}.`);
+  return { name, ...queued };
 }
 
 // GitHub's events for Sources' repos: a push to the default branch deploys every app on it, unless a
@@ -508,7 +599,7 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
   if (!repoId) return;
   const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);
   if (!source) return;
-  const apps = (await ctx.apps.list()).filter((a) => a.source === source.name);
+  const apps = (await ctx.apps.list()).filter((a) => a.source === source.name && !a.removing);
   for (const app of apps) {
     if (event === "push" && payload.ref === `refs/heads/${source.repo.defaultBranch}` && payload.after && !payload.deleted) {
       const runs = await ctx.apps.runs(app.name);

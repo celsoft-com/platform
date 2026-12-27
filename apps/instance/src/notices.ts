@@ -4,12 +4,13 @@
 // runs and checks themselves, so one goes by itself once what it is about is right.
 
 import { factsOf, nameOf, targetKey, targetsOf } from "./app-setup.ts";
-import { manages, sees, type AppContext } from "./app-routes.ts";
+import { manages, sees, workOn, type AppContext } from "./app-routes.ts";
 import type { App, Target } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
 import type { Run } from "./deploy.ts";
 import { ITSELF, type InstanceRun } from "./instance-runs.ts";
-import { active } from "./runs.ts";
+import { emptyBy } from "./emptying.ts";
+import { active, type RunRecord } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
 import { updateView, type Update, type UpdateView } from "./updates.ts";
 
@@ -31,14 +32,42 @@ const just = (run: { finishedAt?: string }) => Date.now() - Date.parse(run.finis
 
 export async function notices(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
   const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
-  const found = await Promise.all([...(manages(who) ? [troubles(ctx, record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, a))]);
+  const found = await Promise.all([...(manages(who) ? [troubles(ctx, record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, who, a))]);
   return found.flat();
 }
 
-async function ofApp(ctx: AppContext, app: App): Promise<Notice[]> {
-  const runs = await ctx.apps.runs(app.name);
+// The last of a kind of run when it failed, or when it tries again what the one before it failed.
+function unsettled<R extends RunRecord>(runs: R[]): R | undefined {
+  const last = runs.at(-1);
+  return last?.state === "failed" || (active(last) && runs.at(-2)?.state === "failed") ? last : undefined;
+}
+
+async function ofApp(ctx: AppContext, who: Viewer, app: App): Promise<Notice[]> {
+  const all = await ctx.apps.runs(app.name);
+  if (app.removing) return ofRemoval(who, app, all);
+  const runs = workOn(all);
   const targets = new Map<string, Target>([...targetsOf(app), ...runs.map((r) => r.target)].map((t) => [targetKey(t), t]));
-  return [...targets].flatMap(([key, target]) => ofTarget(app, key, target, runs.filter((r) => targetKey(r.target) === key)) ?? []);
+  return [...targets].flatMap(([key, target]) => ofTarget(app, key, target, runs.filter((r) => targetKey(r.target) === key)) ?? []).concat(manages(who) ? ofRetiring(who, app, all) : []);
+}
+
+// Deleting for good is a person's to try again, on these pages, as it was theirs to ask for.
+const again = (may: boolean, run: Run | undefined, route: string, body: Record<string, unknown>) => (may && !active(run) ? { button: { label: "Try again", route, body } } : {});
+
+function ofRemoval(who: Viewer, app: App, all: Run[]): Notice[] {
+  const removals = all.filter((r) => r.kind === "remove");
+  const run = unsettled(removals);
+  if (!run && removals.length) return [];
+  const body = { confirm: app.name, data: run?.data === true };
+  return [{ id: `${app.name}/remove`, app: app.name, title: `${app.name} was not removed`, ...(run ? { problems: [], run } : { problems: ["Its removal did not start."] }), ...again(manages(who) && !who.agent, run, `apps/${app.name}/remove`, body) }];
+}
+
+function ofRetiring(who: Viewer, app: App, all: Run[]): Notice[] {
+  const retiring = all.filter((r) => r.kind === "retire");
+  return [...new Set(retiring.map((r) => r.worker!))].flatMap((worker) => {
+    const run = unsettled(retiring.filter((r) => r.worker === worker));
+    if (!run) return [];
+    return [{ id: `${app.name}/retire/${worker}`, app: app.name, title: `${worker} was not retired`, problems: [], run, ...again(who.role === "super" && !who.agent, run, "retire", { worker, dryRun: false }) }];
+  });
 }
 
 function ofTarget(app: App, key: string, target: Target, runs: Run[]): Notice | undefined {
@@ -107,6 +136,13 @@ async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice
       const going = runs.find(active);
       return { id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], ...(going ? { run: going } : { button }) };
     });
+  const check = checks.find(active);
+  for (const entry of await ctx.apps.emptying()) {
+    const by = emptyBy(entry);
+    if (Date.now() < Date.parse(by) + 86_400_000) continue;
+    const problems = [`Its files were to expire by ${by}, and Cloudflare still holds some. Delete them in Cloudflare, R2, ${entry.bucket}; the instance's next check then deletes the bucket.`];
+    found.push({ id: `bucket/${entry.bucket}`, title: `The file bucket ${entry.bucket} is not empty yet`, problems, ...(check ? { run: check } : { button: { label: "Check again", route: "check", body: {} } }) });
+  }
   for (const runs of [looks, checks]) {
     const last = runs.at(-1);
     if (last?.state === "done" && last.by !== ITSELF && just(last) && runs.at(-2)?.state === "failed") found.push({ id: `check/${last.kind}`, title: "The instance's checks go through again", problems: [], run: last });

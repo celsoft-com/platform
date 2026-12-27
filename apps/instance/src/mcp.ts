@@ -61,7 +61,7 @@ export const TOOLS: Record<string, Tool> = {
     answer: (a) => (Array.isArray(a.notices) ? { ...a, notices: a.notices.map((n: Args) => (n.run ? { ...n, run: unloggedUpdate(n.run as UpdateAnswer) } : n)) } : a),
   },
   apps: {
-    description: "The apps you see, each with its address, Source and last run.",
+    description: "The apps you see, each with its address, Source and last run; and for platform admins emptying, the file buckets of what was removed that the instance deletes once their files have expired, each with the date it is gone by.",
     input: z.object({}),
     roles: ALL,
     route: () => ["GET", "apps"],
@@ -69,7 +69,7 @@ export const TOOLS: Record<string, Tool> = {
     answer: (a) => (Array.isArray(a.apps) ? { ...a, apps: a.apps.map((row: Args) => ({ ...row, last: unlogged(row.last as RunAnswer | undefined) })) } : a),
   },
   app: {
-    description: "One app: its address, Source, email, admins, build commands, its secrets (only whether each is set; the person pastes each on the app's page) and its runs, newest first, each with the steps done, warnings and the error that stopped it. A run the build stopped says how many lines it logged; app_log gives them.",
+    description: "One app: its address, Source, email, admins, build commands, its secrets (only whether each is set; the person pastes each on the app's page) and its runs, newest first, each with the steps done, warnings the step under way and since when, and the error that stopped it. Removing it and retiring a Worker it took its address from are runs here too; one removed answers removed, that run. A run the build stopped says how many lines it logged; app_log gives them.",
     input: z.object({ name }),
     roles: ALL,
     route: (a) => ["GET", `apps/${seg(a.name)}`],

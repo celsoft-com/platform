@@ -36,7 +36,8 @@ export const targetKey = (target: Target) => (target.kind === "prod" ? "prod" : 
 export const factsOf = (app: App, target: Target): Facts | undefined => factsShape.safeParse(app.setups?.[targetKey(target)]).data;
 
 // Every Worker the app has: its prod, once deployed, and each open pull request's preview.
-export const targetsOf = (app: App): Target[] => [{ kind: "prod" }, ...app.previews.map((pr) => ({ kind: "preview" as const, pr }))];
+// None of one being removed: nothing is made or put back for it.
+export const targetsOf = (app: App): Target[] => (app.removing ? [] : [{ kind: "prod" }, ...app.previews.map((pr) => ({ kind: "preview" as const, pr }))]);
 
 export const nameOf = (app: string, target: Target) => (target.kind === "prod" ? app : `${app}'s preview ${target.pr}`);
 

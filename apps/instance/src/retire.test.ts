@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, test } from "vitest";
+import { appStep, newRun } from "./app-routes.ts";
 import type { App } from "./apps.ts";
 import { Cloudflare } from "./cloudflare.ts";
+import type { Progress, Run } from "./deploy.ts";
 import { MemoryApps } from "./memory-apps.ts";
+import { MemoryStorage } from "./memory-runs.ts";
 import { Neon } from "./neon.ts";
+import { notices } from "./notices.ts";
 import { Resend } from "./resend.ts";
-import { retire, type RetireEnv } from "./retire.ts";
+import { retirable, retire as run, type RetireEnv } from "./retire.ts";
 import { handle } from "./routes.ts";
-import type { InstanceRecord, Viewer } from "./setup.ts";
+import { advance, Reporter, type RunRecord } from "./runs.ts";
+import type { InstanceRecord } from "./setup.ts";
 
 // The account after pages took pages.acme.dev over from the old site's Worker, pages-old: the old
 // Worker still holds its own connection, bucket and database, and one of each an app or another
@@ -16,7 +21,6 @@ import type { InstanceRecord, Viewer } from "./setup.ts";
 const OLD_HOST = "ep-old-1-pooler.us-east-2.aws.neon.tech";
 const APP_HOST = "ep-app-2.us-east-2.aws.neon.tech";
 const KEY = `pia_${"k".repeat(43)}`;
-const SUPER: Viewer = { email: "ann@example.com", role: "super" };
 
 interface World {
   scripts: Record<string, { type: string; name: string; id?: string; bucket_name?: string }[]>;
@@ -30,6 +34,8 @@ interface World {
   hyperdrives: { id: string; name: string; origin: { host: string; user: string; database: string } }[];
   projects: string[];
   deleted: string[];
+  // A path whose deletion fails.
+  failing?: string;
 }
 
 let world: World;
@@ -71,6 +77,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const endpoints = /^\/projects\/(p-old|p-app)\/endpoints$/.exec(path)?.[1];
     if (endpoints) return Response.json({ endpoints: [{ id: endpoints === "p-old" ? "ep-old-1" : "ep-app-2", host: "", branch_id: "b" }] });
     const project = /^\/projects\/([^/]+)$/.exec(path)?.[1];
+    if (project && method === "DELETE" && world.failing?.endsWith(project)) return Response.json({ message: "Neon is down" }, { status: 503 });
     if (project && method === "DELETE") return (world.projects = world.projects.filter((p) => p !== project)), Response.json({});
   }
   if (url.host === "api.resend.com") {
@@ -96,6 +103,7 @@ const APP: App = {
 };
 
 const env = (): RetireEnv => ({ cf: new Cloudflare("cf", fetcher, true), neon: new Neon("neon", fetcher), resend: new Resend("re", fetcher), account: "acct", script: "platform", host: "platform.acme.dev", apps, now: () => new Date("2026-12-10T12:00:00Z") });
+const retire = async (e: RetireEnv, body: { worker: string; dryRun?: boolean }, done: string[]) => run(e, await retirable(e, body.worker), body.dryRun !== false, new Reporter({ done, warnings: [] as string[] } as RunRecord, async () => {}));
 const refusal = (promise: Promise<unknown>) => promise.then(() => "(no refusal)", (error: Error) => error.message);
 
 beforeEach(async () => {
@@ -163,7 +171,7 @@ const KEEPS = [
 describe("retiring an old site", () => {
   test("a dry run, the default, lists what it would delete and what it keeps, and deletes nothing", async () => {
     const done: string[] = [];
-    const result = await retire(env(), SUPER, { worker: "pages-old" }, done);
+    const result = await retire(env(), { worker: "pages-old" }, done);
     expect(result).toEqual({ worker: "pages-old", app: "pages", address: "pages.acme.dev", dryRun: true, delete: WOULD, keep: KEEPS });
     expect(done[0]).toBe("pages took pages.acme.dev over from pages-old, which serves no address now.");
     expect(done).toContain("Would delete the Worker pages-old, and with it its workers.dev address.");
@@ -172,7 +180,7 @@ describe("retiring an old site", () => {
 
   test("retiring deletes the old Worker and what only it used, keeps what an app or another Worker uses, and records it", async () => {
     const done: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, done);
+    await retire(env(), { worker: "pages-old", dryRun: false }, done);
     expect(world.deleted).toEqual([
       "api.cloudflare.com /accounts/acct/access/apps/a1",
       "api.cloudflare.com /accounts/acct/access/apps/a2",
@@ -194,68 +202,67 @@ describe("retiring an old site", () => {
     expect(app?.tookOver).toEqual([{ worker: "pages-old", address: "pages.acme.dev", retired: "2026-12-10T12:00:00.000Z" }]);
     // Run again, nothing is left, and the kept record still recognizes the Worker.
     const again: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, again);
+    await retire(env(), { worker: "pages-old", dryRun: false }, again);
     expect(again).toEqual(["The account has no Worker named pages-old; nothing is left to retire."]);
   });
 
   test("a bucket still holding files has them expire, and a retire run again deletes it once it is empty", async () => {
     world.holding.push("pages-old-files");
     const done: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, done);
-    expect(done).toContain("The file bucket pages-old-files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-12-12. Retire pages-old again after then to see it gone.");
+    await retire(env(), { worker: "pages-old", dryRun: false }, done);
+    expect(done).toContain("The file bucket pages-old-files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-12-12. Apps lists it until then.");
     expect(world.lifecycles["pages-old-files"]).toEqual([expect.objectContaining({ deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } })]);
     expect(await apps.emptying()).toEqual([{ bucket: "pages-old-files", since: "2026-12-10T12:00:00.000Z", worker: "pages-old" }]);
     expect(world.scripts["pages-old"]).toBeUndefined();
 
     const dry: string[] = [];
-    expect((await retire(env(), SUPER, { worker: "pages-old" }, dry)).delete).toEqual(["delete the file bucket pages-old-files once it is empty"]);
+    expect((await retire(env(), { worker: "pages-old" }, dry)).delete).toEqual(["delete the file bucket pages-old-files once it is empty"]);
     expect(dry).toEqual(["Would delete the file bucket pages-old-files once it is empty; its files expire by 2026-12-12."]);
 
     const waiting: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, waiting);
-    expect(waiting).toEqual(["The file bucket pages-old-files still holds files, which expire by 2026-12-12; the instance deletes it once it is empty, so retire pages-old again after then to see it gone."]);
+    await retire(env(), { worker: "pages-old", dryRun: false }, waiting);
+    expect(waiting).toEqual(["The file bucket pages-old-files still holds files, which expire by 2026-12-12; the instance deletes it once it is empty, and Apps lists it until then."]);
     expect(world.buckets).toContain("pages-old-files");
 
     world.holding = [];
     const emptied: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, emptied);
+    await retire(env(), { worker: "pages-old", dryRun: false }, emptied);
     expect(emptied).toEqual(["Deleted the file bucket pages-old-files, empty now."]);
     expect(world.buckets).not.toContain("pages-old-files");
     expect(await apps.emptying()).toEqual([]);
 
     const again: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, again);
+    await retire(env(), { worker: "pages-old", dryRun: false }, again);
     expect(again).toEqual(["The account has no Worker named pages-old; nothing is left to retire."]);
   });
 
   test("a retire run again after someone deleted the bucket by hand says so", async () => {
     world.holding.push("pages-old-files");
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, []);
+    await retire(env(), { worker: "pages-old", dryRun: false }, []);
     world.buckets = world.buckets.filter((b) => b !== "pages-old-files");
     const done: string[] = [];
-    await retire(env(), SUPER, { worker: "pages-old", dryRun: false }, done);
+    await retire(env(), { worker: "pages-old", dryRun: false }, done);
     expect(done).toEqual(["The file bucket pages-old-files is gone already."]);
     expect(await apps.emptying()).toEqual([]);
   });
 
   test("a takeover kept after the move is recognized too", async () => {
     await apps.put({ ...APP, tookOver: [{ worker: "pages-old", address: "pages.acme.dev" }] });
-    expect((await retire(env(), SUPER, { worker: "pages-old" }, [])).delete).toEqual(WOULD);
+    expect((await retire(env(), { worker: "pages-old" }, [])).delete).toEqual(WOULD);
   });
 
-  test("refuses a Worker no app took an address over from, an app's own Worker, and anyone but the super admin", async () => {
-    expect(await refusal(retire(env(), SUPER, { worker: "blog" }, []))).toBe("No app of this instance took an address over from blog, so the instance will not retire it.");
-    expect(await refusal(retire(env(), SUPER, { worker: "pages" }, []))).toBe("pages is a Worker of the app pages, never retired here.");
-    expect(await refusal(retire(env(), SUPER, { worker: "platform" }, []))).toBe("platform is this instance's own Worker, never retired here.");
-    expect(await refusal(retire(env(), { email: "pat@example.com", role: "platform" }, { worker: "pages-old" }, []))).toBe("Only the super admin retires a Worker outside the instance.");
+  test("refuses a Worker no app took an address over from, and an app's own Worker", async () => {
+    expect(await refusal(retire(env(), { worker: "blog" }, []))).toBe("No app of this instance took an address over from blog, so the instance will not retire it.");
+    expect(await refusal(retire(env(), { worker: "pages" }, []))).toBe("pages is a Worker of the app pages, never retired here.");
+    expect(await refusal(retire(env(), { worker: "platform" }, []))).toBe("platform is this instance's own Worker, never retired here.");
     expect(world.deleted).toEqual([]);
   });
 
   test("refuses while the old Worker still serves an address, or before the app serves the one it took", async () => {
     world.domains.push({ id: "d2", hostname: "old.acme.dev", service: "pages-old", zone_id: "z1" });
-    expect(await refusal(retire(env(), SUPER, { worker: "pages-old", dryRun: false }, []))).toBe("pages-old still serves old.acme.dev; the instance retires only a Worker that serves no address.");
+    expect(await refusal(retire(env(), { worker: "pages-old", dryRun: false }, []))).toBe("pages-old still serves old.acme.dev; the instance retires only a Worker that serves no address.");
     world.domains = [];
-    expect(await refusal(retire(env(), SUPER, { worker: "pages-old", dryRun: false }, []))).toBe("pages does not serve pages.acme.dev yet; deploy it, then retire pages-old.");
+    expect(await refusal(retire(env(), { worker: "pages-old", dryRun: false }, []))).toBe("pages does not serve pages.acme.dev yet; deploy it, then retire pages-old.");
     expect(world.deleted).toEqual([]);
   });
 
@@ -264,7 +271,7 @@ describe("retiring an old site", () => {
     apps.owned.add("hyperdrive:pages");
     world.scripts["pages-old"]!.push({ type: "r2_bucket", name: "OLD", bucket_name: "pages--files" });
     apps.owned.add("bucket:pages--files");
-    const result = await retire(env(), SUPER, { worker: "pages-old" }, []);
+    const result = await retire(env(), { worker: "pages-old" }, []);
     expect(result.keep).toEqual(expect.arrayContaining(["the Hyperdrive connection pages, which this instance made for an app", "the file bucket pages--files, which this instance made for an app"]));
     expect(result.delete.some((d) => d.includes("pages--files") || d.includes("connection pages,"))).toBe(false);
   });
@@ -275,11 +282,50 @@ describe("retiring an old site", () => {
       agents: [{ id: "a1", name: "claude", hash: createHash("sha256").update(KEY).digest("hex"), by: "ann@example.com", at: "2026-12-10T00:00:00Z", used: new Date().toISOString() }],
     };
     const ctx = { store: { get: async () => record, change: async () => record }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "re" }, fetcher };
-    const response = await handle(new Request("https://platform.acme.dev/agent/api/retire", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify({ worker: "pages-old" }) }), ctx);
-    const body = (await response.json()) as { dryRun: boolean; delete: string[]; error?: string };
+    const call = async (input: object) => (await handle(new Request("https://platform.acme.dev/agent/api/retire", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: JSON.stringify(input) }), ctx)).json() as Promise<{ done: string[]; dryRun: boolean; delete: string[]; run?: string; error?: string }>;
+    const body = await call({ worker: "pages-old" });
     expect(body.error).toBeUndefined();
     expect(body.dryRun).toBe(true);
     expect(body.delete).toEqual(WOULD);
     expect(world.deleted).toEqual([]);
+
+    // Confirmed, it is a run on the app that took the address; asked for again, it is that one.
+    const queued = await call({ worker: "pages-old", dryRun: false });
+    expect(queued).toMatchObject({ dryRun: false, app: "pages", run: expect.any(String), done: ["Queued retiring pages-old, which pages's page shows."] });
+    expect(await apps.runs("pages")).toEqual([expect.objectContaining({ id: queued.run, kind: "retire", worker: "pages-old", state: "queued", by: "ann@example.com" })]);
+    expect(await call({ worker: "pages-old", dryRun: false })).toMatchObject({ run: queued.run, done: ["pages-old is being retired already, by ann@example.com."] });
+    expect(world.deleted).toEqual([]);
+  });
+
+  test("its run says each deletion as it does it, one that fails names what it was on, and trying again goes on with what is left", async () => {
+    const asked = { ...newRun("pages", "retire", { kind: "prod" }, "", "ann@example.com"), worker: "pages-old" };
+    const step = async (r: Run, during: (r: Run) => void = () => {}) => {
+      const storage = new MemoryStorage();
+      await storage.put("runs", [r]);
+      await advance<Run, Progress>(storage, { now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (run, progress, save) => appStep(ctx, record, "platform.acme.dev", run, async (x) => (during(x), save(x)), progress) });
+      return (await storage.get<Run[]>("runs"))![0]!;
+    };
+    const record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a" } as InstanceRecord;
+    const ctx = { store: { get: async () => record, change: async () => record }, apps, self: { version: "v", host: "platform.acme.dev" }, secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "re" }, fetcher };
+
+    world.failing = "/projects/p-old";
+    const doing: string[] = [];
+    const failed = await step(asked, (r) => r.doing && doing.at(-1) !== r.doing.what && doing.push(r.doing.what));
+    expect(doing[0]).toBe("Reading what pages-old uses, and what of it anything else does");
+    expect(doing.at(-1)).toBe("Deleting the Neon project pages-old (p-old) and every branch and backup in it");
+    expect(failed).toMatchObject({ state: "failed", stopped: doing.at(-1), error: expect.stringContaining("Neon is down") });
+    expect(failed.done.at(-1)).toBe('Deleted the Resend sending key "platform pr-3.pages.acme.dev".');
+
+    apps.history.set("pages", [failed]);
+    const [notice] = await notices(ctx, record, { email: "ann@example.com", role: "super" });
+    expect(notice).toMatchObject({ title: "pages-old was not retired", run: { state: "failed" }, button: { label: "Try again", route: "retire", body: { worker: "pages-old", dryRun: false } } });
+    expect((await notices(ctx, record, { email: "pat@example.com", role: "platform" }))[0]).not.toHaveProperty("button");
+
+    world.failing = undefined;
+    const again = await step({ ...asked, id: "again" });
+    expect(again.state).toBe("done");
+    expect(again.done.at(-1)).toBe("Retired pages-old.");
+    apps.history.set("pages", [failed, again]);
+    expect(await notices(ctx, record, { email: "ann@example.com", role: "super" })).toEqual([]);
   });
 });

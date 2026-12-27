@@ -10,22 +10,27 @@ import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
-import { bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
+import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
 import { Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
   // A check compares the app with how it should be set up and puts right what is missing, going on as a
   // deploy when only that does.
-  kind: "deploy" | "cleanup" | "check";
+  kind: "deploy" | "cleanup" | "check" | "remove" | "retire";
   target: Target;
   url?: string;
+  // Removing the app deletes its database and files too.
+  data?: true;
+  // The Worker outside the instance, whose address the app took, that this retires.
+  worker?: string;
   // Someone asked for it from what every admin page shows at the top, where it shows how it goes.
   asked?: true;
 }
 
-// A queued run for the same target is needless once a newer one is queued, since only the newest matters.
-export const sameTarget = (run: Run) => (queued: Run) => queued.kind === run.kind && JSON.stringify(queued.target) === JSON.stringify(run.target);
+// A queued run for the same target is needless once a newer one is queued, since only the newest matters;
+// every one is once the app is to be removed.
+export const sameTarget = (run: Run) => (queued: Run) => run.kind === "remove" || (queued.kind === run.kind && queued.worker === run.worker && JSON.stringify(queued.target) === JSON.stringify(run.target));
 
 // One build machine, started for one run and destroyed after it.
 export interface Builder {
@@ -253,7 +258,7 @@ export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: 
 async function prepare({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
-  await say.doing("Preparing what the app needs");
+  await say.doing(`Reading ${app.repo.owner}/${app.repo.name} from GitHub`);
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;
   await say.done(`Deploying ${app.repo.owner}/${app.repo.name} at ${run.ref} (${commit.slice(0, 7)}) to ${hostname}.`);
@@ -271,6 +276,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
   if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
 
+  await say.doing(`Checking that ${hostname} is free for this app`);
   await checkAddress(env, app.zone, hostname, n.worker, target.kind === "prod" ? app.takeOver : undefined);
   await say.done(`${hostname} is free for this app.`);
 
@@ -281,6 +287,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   // Email first: a sending domain Resend has no room for stops the run before anything changes.
   if (f.email) {
+    await say.doing("Preparing its email");
     const { mail, token } = await prepareEmail(env, app, f, target, workerSecrets.includes("EMAIL_API_KEY") ? factsOf({ ...app, ...patch }, target)?.mail ?? undefined : undefined, say);
     carry.mail = mail;
     if (token) generated.EMAIL_API_KEY = token;
@@ -289,12 +296,18 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   if (f.database) {
     const made = await prepareDatabase(env, app, target, say, patch);
+    await say.doing(`Connecting the Worker ${n.worker} to its database`);
     const hyperdrive = await ensureHyperdrive(env, n.hyperdrive, made.uri, say);
     carry.database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
   }
 
   // Whether it takes files too, only its build says.
-  for (const bucket of bucketsOf(app.name, target, { files: f.files, uploads: false })) await ensureBucket(env, bucket, say);
+  for (const bucket of bucketsOf(app.name, target, { files: f.files, uploads: false })) await prepareBucket(env, bucket, say);
+}
+
+async function prepareBucket(env: DeployEnv, bucket: Bucket, say: Say): Promise<void> {
+  await say.doing(`Preparing the file bucket ${bucket.name}`);
+  await ensureBucket(env, bucket, say);
 }
 
 // The build: nothing in the machine can reach anything but this app.
@@ -335,7 +348,7 @@ async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): 
   const bundle = await step<Bundle>("/bundle");
   await say.done(`Bundled the Worker (${Math.round(bundle.modules.reduce((sum, m) => sum + (m.content.length * 3) / 4, 0) / 1024)} KB).`);
 
-  await say.doing("Uploading the Worker");
+  if (built.wrangler.assets) await say.doing("Uploading the static files");
   let assetsJwt: string | undefined;
   const files = Object.keys(bundle.assets.manifest).length;
   if (built.wrangler.assets) {
@@ -360,7 +373,8 @@ async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): 
   };
   carry.facts = facts;
   const setup = await describe(app, run.target, facts);
-  for (const bucket of setup.buckets) await ensureBucket(env, bucket, say);
+  for (const bucket of setup.buckets) await prepareBucket(env, bucket, say);
+  await say.doing(`Uploading the Worker ${n.worker}`);
   const form = scriptForm({
     setup,
     wrangler: built.wrangler,
@@ -386,6 +400,7 @@ async function serve({ env, app, run, say, carry, patch, n, hostname }: Step): P
   await cf.setWorkersDev(account, n.worker, false);
   const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
   const held = target.kind === "prod" ? attached.find((d) => d.service === app.takeOver) : undefined;
+  if (held) await say.doing(`Taking ${hostname} over from the Worker ${held.service}`);
   if (held) await takeAddress(env, hostname, held, n.worker, app.zone.id, say);
   else if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
   await say.done(`https://${hostname} serves the app.`);
@@ -618,12 +633,14 @@ function randomSecret(): string {
 async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Say, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
+  await say.doing("Preparing the database");
   // A project an earlier try of this run made is in patch, not yet on the app.
   const known = patch.resources?.neonProject ?? app.resources.neonProject;
   let project = known ? await neon.project(known) : undefined;
   if (known && !project) throw new SetupError(`${app.name}'s Neon project ${known}, which holds its database, is gone. ${GONE}`);
   const made = !project;
   if (!project) {
+    await say.doing("Making the app's own Neon project");
     project = await neon.createProject(app.name);
     patch.resources = { ...app.resources, neonProject: project.id, region: project.region_id };
     await say.done(`Made the app's own Neon project, Postgres ${project.pg_version} in ${project.region_id}.`);
@@ -639,6 +656,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
   } else {
     const name = `pr-${target.pr}`;
     const found = branches.find((b) => b.name === name);
+    if (!found) await say.doing(`Copying the prod database to the preview's branch ${name}`);
     branch = found ?? (await neon.createBranch(project.id, name, prod.id, true));
     copied = !found;
     if (copied) await say.done(`Copied the prod database to the preview's branch ${name}.`);
@@ -649,6 +667,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
 // Neon includes ten branches a project, so only the newest few backups are kept.
 async function backup(env: DeployEnv, project: string, prod: Branch, branches: Branch[], say: Say): Promise<void> {
   const name = `${BACKUP_PREFIX}${env.now().toISOString().replace(/[-:]/g, "").slice(0, 15)}`;
+  await say.doing("Backing up the prod database");
   await env.neon!.createBranch(project, name, prod.id, false);
   const old = branches.filter((b) => b.name.startsWith(BACKUP_PREFIX)).sort((a, b) => b.name.localeCompare(a.name)).slice(BACKUPS_KEPT - 1);
   for (const b of old) await env.neon!.deleteBranch(project, b.id);
@@ -663,6 +682,7 @@ async function releaseDomain(env: DeployEnv, name: string, app: string, now: str
   if ((await env.apps()).some((a) => a.name !== app && a.sending === name)) return;
   const domain = await env.resend.findDomain(name);
   if (domain) {
+    await say.doing(`Deleting the sending domain ${name}`);
     const zone = zoneFor(name, await env.cf.zones(env.account));
     for (const r of zone ? (domain.records ?? []) : []) {
       for (const e of await env.cf.records(zone!.id, `${r.name}.${zone!.name}`)) if (e.type === r.type && e.comment?.startsWith(dnsComment(""))) await env.cf.deleteRecord(zone!.id, e.id);
@@ -673,17 +693,18 @@ async function releaseDomain(env: DeployEnv, name: string, app: string, now: str
   await env.owned.set(ownedDomain(name), false);
 }
 
-// The records the instance made below an address, except a sending domain's that Resend still holds.
-async function dropRecords(env: DeployEnv, zone: string, app: string, under: (name: string) => boolean): Promise<void> {
+// The records the instance made below an address, except a sending domain's that Resend still holds; answers how many went.
+async function dropRecords(env: DeployEnv, zone: string, app: string, under: (name: string) => boolean): Promise<number> {
   const held = env.resend ? (await env.resend.domains()).map((d) => d.name) : [];
-  for (const record of await env.cf.commented(zone, dnsComment(app))) {
-    if (under(record.name) && !held.some((h) => record.name.endsWith(`.${h}`))) await env.cf.deleteRecord(zone, record.id);
-  }
+  const needless = (await env.cf.commented(zone, dnsComment(app))).filter((r) => under(r.name) && !held.some((h) => r.name.endsWith(`.${h}`)));
+  for (const record of needless) await env.cf.deleteRecord(zone, record.id);
+  return needless.length;
 }
 
 // An address the app moved away from: its domains, its previews' domains and keys, and its sending
 // domain and records once nothing sends from them.
 async function retireAddress(env: DeployEnv, app: App, old: { address: string; zone: { id: string } }, sending: string | undefined, say: Say): Promise<void> {
+  await say.doing(`Retiring the app's old address ${old.address}`);
   const ours = new Set([app.name, ...app.previews.map((pr) => names(app.name, { kind: "preview", pr }).worker)]);
   for (const hostname of [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))]) {
     for (const d of await env.cf.domains(env.account, hostname)) if (d.hostname === hostname && ours.has(d.service)) await env.cf.detachDomain(env.account, d.id);
@@ -704,19 +725,27 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
   const n = names(app.name, run.target);
   await removeWorker(env, n.worker, n.hyperdrive, say);
   if (env.neon && app.resources.neonProject) {
+    await say.doing(`Deleting the database branch ${n.branch}`);
     const branch = (await env.neon.branches(app.resources.neonProject)).find((b) => b.name === n.branch);
     if (branch) {
       await env.neon.deleteBranch(app.resources.neonProject, branch.id);
       await say.done(`Deleted the database branch ${branch.name}.`);
     }
   }
-  if (env.resend) await dropKeys(env.resend, [previewAddress(pr, app.address)]);
+  await deleteKeys(env, [previewAddress(pr, app.address)], say);
   const key = targetKey(run.target);
   const without = <T>(kept: Record<string, T> | undefined) => kept && Object.fromEntries(Object.entries(kept).filter(([k]) => k !== key));
   return { patch: { previews: app.previews.filter((p) => p !== pr), ...(app.setups ? { setups: without(app.setups) } : {}), ...(app.checks ? { checks: without(app.checks) } : {}) } };
 }
 
+async function deleteKeys(env: DeployEnv, hostnames: string[], say: Say): Promise<void> {
+  if (!env.resend) return;
+  await say.doing("Deleting its sending keys");
+  if (await dropKeys(env.resend, hostnames)) await say.done("Deleted its sending keys in Resend.");
+}
+
 async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, say: Say): Promise<void> {
+  await say.doing(`Deleting the Worker ${worker}`);
   if (await env.cf.script(env.account, worker)) {
     await env.cf.deleteScript(env.account, worker);
     await say.done(`Deleted the Worker ${worker} and its address.`);
@@ -731,15 +760,9 @@ async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, 
 
 // Removes an app: every Worker, address, connection, sending domain and record the instance made
 // for it. With `data`, its database and files too; without, they stay for adding it back. The
-// default sender stays while other apps send email, until another is chosen.
-export async function remove(env: DeployEnv, app: App, data: boolean, done: string[]): Promise<void> {
-  const say = new Reporter({ done, warnings: [] } as unknown as Run, async () => {});
-  const sender = await env.sender.get();
-  if (sender?.app === app.name) {
-    const others = (await env.apps()).filter((a) => a.name !== app.name && a.sending).map((a) => a.name);
-    if (others.length) throw new SetupError(`${app.name} is the default sender, and ${list(others)} send${others.length === 1 ? "s" : ""} email too; choose another app to send from in Settings, Email, then remove ${app.name}.`);
-    await env.sender.set(undefined);
-  }
+// default sender stays while other apps send email, until another is chosen. Safe to run again.
+export async function remove(env: DeployEnv, app: App, data: boolean, say: Say): Promise<void> {
+  if (await isSender(env, app)) await env.sender.set(undefined);
   for (const pr of app.previews) {
     const n = names(app.name, { kind: "preview", pr });
     await removeWorker(env, n.worker, n.hyperdrive, say);
@@ -747,32 +770,41 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
   const prod = names(app.name, { kind: "prod" });
   await removeWorker(env, prod.worker, prod.hyperdrive, say);
   for (const d of await env.cf.domains(env.account, app.address)) if (d.service === app.name) await env.cf.detachDomain(env.account, d.id);
-  if (env.resend) {
-    await dropKeys(env.resend, [app.address, ...app.previews.map((pr) => previewAddress(pr, app.address))]);
-    for (const name of new Set([app.sending ?? app.address, app.address])) await releaseDomain(env, name, app.name, undefined, say);
-  }
-  await dropRecords(env, app.zone.id, app.name, () => true);
+  await deleteKeys(env, [app.address, ...app.previews.map((pr) => previewAddress(pr, app.address))], say);
+  if (env.resend) for (const name of new Set([app.sending ?? app.address, app.address])) await releaseDomain(env, name, app.name, undefined, say);
+  await say.doing("Deleting its DNS records");
+  if (await dropRecords(env, app.zone.id, app.name, () => true)) await say.done("Deleted the DNS records the instance made for it.");
   const previews = names(app.name, { kind: "preview", pr: 0 });
   // Held uploads are never the app's data, so they go either way.
-  for (const bucket of [prod.uploads, previews.uploads]) await removeBucket(env, app.name, bucket, done);
+  for (const bucket of [prod.uploads, previews.uploads]) await removeBucket(env, app.name, bucket, say);
   if (!data) {
-    done.push("Kept the app's database and files; adding it back with the same name finds them.");
+    await say.done("Kept the app's database and files; adding it back with the same name finds them.");
     return;
   }
   if (env.neon && app.resources.neonProject) {
+    await say.doing("Deleting the app's Neon project");
     await env.neon.deleteProject(app.resources.neonProject);
     await say.done("Deleted the app's Neon project and every backup in it.");
-  }
-  for (const bucket of [prod.bucket, previews.bucket]) await removeBucket(env, app.name, bucket, done);
+  } else if (app.resources.neonProject) await say.warn(`This instance has no Neon key, so the app's Neon project ${app.resources.neonProject} stays, with its database and backups; delete it in Neon.`);
+  for (const bucket of [prod.bucket, previews.bucket]) await removeBucket(env, app.name, bucket, say);
 }
 
-async function removeBucket(env: DeployEnv, app: string, bucket: string, done: string[]): Promise<void> {
+// Whether it is the default sender; refused while other apps send from its domain.
+export async function isSender(env: DeployEnv, app: App): Promise<boolean> {
+  if ((await env.sender.get())?.app !== app.name) return false;
+  const others = (await env.apps()).filter((a) => a.name !== app.name && a.sending).map((a) => a.name);
+  if (others.length) throw new SetupError(`${app.name} is the default sender, and ${list(others)} send${others.length === 1 ? "s" : ""} email too; choose another app to send from in Settings, Email, then remove ${app.name}.`);
+  return true;
+}
+
+async function removeBucket(env: DeployEnv, app: string, bucket: string, say: Say): Promise<void> {
+  await say.doing(`Deleting the file bucket ${bucket}`);
   if (!(await env.cf.bucketExists(env.account, bucket)) || !(await env.owned.has(`bucket:${bucket}`))) return;
   const entry = { bucket, since: env.now().toISOString(), app };
   if (await deleteOrEmpty(env.cf, env.account, env.emptying, entry)) {
     await env.owned.set(`bucket:${bucket}`, false);
-    done.push(`Deleted the file bucket ${bucket}.`);
-  } else done.push(expiring(entry));
+    await say.done(`Deleted the file bucket ${bucket}.`);
+  } else await say.done(expiring(entry));
 }
 
 export type { Zone };

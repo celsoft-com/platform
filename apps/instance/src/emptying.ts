@@ -21,7 +21,7 @@ export interface EmptyingStore {
 const EXPIRE_DAYS = 1;
 export const emptyBy = (entry: Emptying) => new Date(Date.parse(entry.since) + (EXPIRE_DAYS + 1) * 86_400_000).toISOString().slice(0, 10);
 
-export const expiring = (entry: Emptying) => `The file bucket ${entry.bucket} still holds files; they now expire within a day, and the instance deletes the empty bucket itself by ${emptyBy(entry)}.`;
+export const expiring = (entry: Emptying) => `The file bucket ${entry.bucket} still holds files; they now expire within a day, and the instance deletes the empty bucket itself by ${emptyBy(entry)}. Apps lists it until then.`;
 
 // Deletes the bucket, true, or when it still holds files sets them to expire and keeps it to delete once empty.
 export async function deleteOrEmpty(cf: Cloudflare, account: string, store: EmptyingStore, entry: Emptying): Promise<boolean> {

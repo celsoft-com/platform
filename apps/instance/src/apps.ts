@@ -62,6 +62,8 @@ export interface App {
   // domains, such as the address the app moves to; the instance never makes or deletes it.
   mailDomain?: string;
   previews: number[];
+  // Set once someone removes it, until its removal is done or it is deployed again after one that failed.
+  removing?: true;
   // What each of its Workers' last deploy learned, by "prod" or "pr-<n>", from which its setup is worked
   // out; one from an earlier version of the instance may lack what this one asks.
   setups?: Record<string, Facts>;
@@ -224,7 +226,7 @@ export interface AppStore extends EmptyingStore {
   own(resource: string, owned: boolean): Promise<void>;
 }
 
-export const appAdmins = async (apps: AppStore) => [...new Set((await apps.list()).flatMap((a) => a.admins))];
+export const appAdmins = async (apps: AppStore, without?: string) => [...new Set((await apps.list()).flatMap((a) => (a.name === without ? [] : a.admins)))];
 
 // Apps stored before Sources held their repo, upstream, update and clone still to make themselves.
 export interface LegacyApp extends Omit<App, "source"> {

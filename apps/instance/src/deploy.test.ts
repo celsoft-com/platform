@@ -2,14 +2,17 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { namespaceId } from "./app-setup.ts";
-import { deploy, cleanup, pendingMigrations, remove, runStep, STEP_TRIES, type DeployEnv, type Progress, type Run } from "./deploy.ts";
+import { deploy, cleanup, pendingMigrations, remove as removeApp, runStep, STEP_TRIES, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { finishAll } from "./emptying.ts";
 import { BRANCH_URI, COMMIT, DB_URI, FakeBuilder, PAGES, PR_COMMIT, World, WRANGLER } from "./fake-world.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
+import { Reporter } from "./runs.ts";
 
 let world: World;
+// Removes an app at once, `done` holding what it says.
+const remove = (env: DeployEnv, app: Placed, data: boolean, done: string[]) => removeApp(env, app, data, new Reporter({ done, warnings: [] as string[] } as Run, async () => {}));
 let builder: FakeBuilder;
 
 const APP: Placed = {
@@ -448,6 +451,23 @@ describe("previews", () => {
   });
 });
 
+test("every stretch of a deploy, and of cleaning a preview up, says what it is doing, in order", async () => {
+  const said = async (work: (save: (r: Run) => Promise<void>) => Promise<unknown>) => {
+    const doing: string[] = [];
+    await work(async (r) => void (r.doing && doing.at(-1) !== r.doing.what && doing.push(r.doing.what)));
+    return doing;
+  };
+  const from = ["Reading celsoft-com/pages from GitHub", "Checking that pages.acme.dev is free for this app", "Preparing its email", "Preparing the database"];
+  const rest = ["Connecting the Worker pages to its database", "Preparing the file bucket pages--files", "Starting the build machine", "Building the app", "Migrating the database", "Bundling the Worker"];
+  const first = await said((save) => deploy(env(), APP, run(), save));
+  expect(first.slice(0, 11)).toEqual([...from, "Making the app's own Neon project", ...rest]);
+  const app = { ...APP, resources: { neonProject: "proj-1" } };
+  expect((await said((save) => deploy(env(), app, run(), save))).slice(0, 11)).toEqual([...from, "Backing up the prod database", ...rest]);
+  const target = { kind: "preview" as const, pr: 4 };
+  expect(await said((save) => deploy(env(), app, run({ target, ref: "feature", commit: PR_COMMIT }), save))).toContain("Copying the prod database to the preview's branch pr-4");
+  expect(await said((save) => cleanup(env(), { ...app, previews: [4] }, run({ kind: "cleanup", target }), save))).toEqual(["Deleting the Worker pages--pr-4", "Deleting the database branch pr-4", "Deleting its sending keys"]);
+});
+
 describe("removing", () => {
   test("deletes what the instance made, keeping data unless asked", async () => {
     await deploy(env(), APP, run(), async () => {});
@@ -470,7 +490,7 @@ describe("removing", () => {
     world.holding.add("pages--files");
     const done: string[] = [];
     await remove(env(), { ...APP, resources: { neonProject: "proj-1" } }, true, done);
-    expect(done).toContain("The file bucket pages--files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-11-24.");
+    expect(done).toContain("The file bucket pages--files still holds files; they now expire within a day, and the instance deletes the empty bucket itself by 2026-11-24. Apps lists it until then.");
     expect(world.lifecycles.get("pages--files")).toEqual([expect.objectContaining({ deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } })]);
     expect(await emptying.emptying()).toEqual([{ bucket: "pages--files", since: "2026-11-22T12:00:00.000Z", app: "pages" }]);
 

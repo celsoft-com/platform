@@ -106,7 +106,7 @@ adopts them.
    API tokens and accounts other than the owner's never move, so keep it a while. Then an agent posts
    `retire` with its name, `mise run instance:api -- POST retire '{"worker":"<old worker>"}'`, which
    only lists what it would delete and keep; add `"dryRun":false` to delete the old Worker, its
-   Hyperdrive connections, R2 buckets and Neon project. What an app or another Worker still uses
+   Hyperdrive connections, R2 buckets and Neon project, each step shown on the app's page. What an app or another Worker still uses
    stays, and so does its sending domain.
 
 ## Updating the instance

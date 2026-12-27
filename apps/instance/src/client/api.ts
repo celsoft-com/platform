@@ -53,9 +53,11 @@ export interface RunRecord {
 
 export interface RunView extends RunRecord {
   // A check puts right what an app is missing, and reads as a deploy once it goes on as one.
-  kind: "deploy" | "cleanup" | "check";
+  kind: "deploy" | "cleanup" | "check" | "remove" | "retire";
   target: { kind: "prod" } | { kind: "preview"; pr: number };
   url?: string;
+  // The Worker outside the instance a retire deletes.
+  worker?: string;
 }
 
 // An update of a Source: the merge, then each app's deploy, or Cloudflare's build of the instance.
@@ -119,5 +121,16 @@ export interface AppRow {
   deployed?: { ref: string; commit: string; at: string };
   available?: { ref: string; commit: string };
   previews: number[];
+  // It is being removed, or its removal stopped part way.
+  removing?: boolean;
   last?: RunView;
+}
+
+// A file bucket of something removed, deleted once its files have expired, by a date.
+export interface EmptyingRow {
+  bucket: string;
+  since: string;
+  by: string;
+  app?: string;
+  worker?: string;
 }

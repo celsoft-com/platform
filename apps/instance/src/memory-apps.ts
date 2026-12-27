@@ -1,7 +1,7 @@
 // Apps kept in memory, for tests.
 
 import type { App, AppStore, Source } from "./apps.ts";
-import type { Run } from "./deploy.ts";
+import { sameTarget, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
 import type { AppContext } from "./app-routes.ts";
 import { instanceStep, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
@@ -75,7 +75,7 @@ export class MemoryApps implements AppStore {
     return [...(this.history.get(name) ?? []), ...this.queued.filter((r) => r.app === name)];
   }
   async enqueue(run: Run) {
-    this.queued = [...this.queued.filter((r) => !(r.app === run.app && r.kind === run.kind && JSON.stringify(r.target) === JSON.stringify(run.target))), run];
+    this.queued = [...this.queued.filter((r) => !(r.app === run.app && sameTarget(run)(r))), run];
   }
   async updates(source: string) {
     return structuredClone(this.updated.get(source) ?? []);
