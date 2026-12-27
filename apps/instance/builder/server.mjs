@@ -152,7 +152,7 @@ async function build(input) {
     pages: declared.pages,
   });
   app = { appDir, fw, config, declared, migrator, wrangler };
-  return { framework: fw.version, manager: pm.name, upToDate, pages: declared.pages, staticPoints: Object.keys(declared.staticPoints ?? {}), wrangler };
+  return { framework: fw.version, manager: pm.name, upToDate, pages: declared.pages, uploads: Boolean(declared.uploads && config.auth), staticPoints: Object.keys(declared.staticPoints ?? {}), wrangler };
 }
 
 async function migrate({ uri, forgetKeys }) {
@@ -165,7 +165,7 @@ async function migrate({ uri, forgetKeys }) {
     note("access triggers and static control points written");
   }
   await migrator.prepareTables(uri);
-  note("page cache and redirect tables written");
+  note("page cache, redirect and upload tables written");
   if (config.auth && forgetKeys) {
     await migrator.forgetSigningKeys(uri);
     note("signing keys this Worker cannot decrypt forgotten");

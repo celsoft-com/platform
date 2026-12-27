@@ -158,10 +158,12 @@ export function needs(f: Features): string[] {
 // The Cloudflare names of everything an app or one of its previews uses.
 export type Target = { kind: "prod" } | { kind: "preview"; pr: number };
 
+// `uploads` holds files on their way to the app's upload endpoints; previews share one apart from
+// prod's, so nothing held on one is within the other's reach.
 export function names(app: string, target: Target) {
-  if (target.kind === "prod") return { worker: app, hyperdrive: app, branch: undefined, bucket: `${app}--files`, filesPrefix: "" };
+  if (target.kind === "prod") return { worker: app, hyperdrive: app, branch: undefined, bucket: `${app}--files`, uploads: `${app}--uploads`, filesPrefix: "" };
   const suffix = `pr-${target.pr}`;
-  return { worker: `${app}--${suffix}`, hyperdrive: `${app}--${suffix}`, branch: suffix, bucket: `${app}--previews`, filesPrefix: `${suffix}/` };
+  return { worker: `${app}--${suffix}`, hyperdrive: `${app}--${suffix}`, branch: suffix, bucket: `${app}--previews`, uploads: `${app}--pr-uploads`, filesPrefix: `${suffix}/` };
 }
 
 export const previewAddress = (pr: number, address: string) => `pr-${pr}.${address}`;

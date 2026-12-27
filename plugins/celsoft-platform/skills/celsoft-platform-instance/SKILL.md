@@ -301,6 +301,9 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
 2. **The instance:** the same on its own Source, `platform-deployed`, but only the super admin,
    signed in, clicks **Update** at `https://<instance>/admin/sources`; an agent's call is refused with
    that link. Cloudflare Workers Builds deploys the merge in a few minutes.
+3. **Large uploads (`create_upload`):** an app that takes files gets them once the instance is updated
+   to 0.61.0 or later and the app, on `@celsoft/platform` 0.61.0 or later, deploys after that: the
+   deploy makes its bucket `<app>--uploads`, with no new permission. Until then the app works as before.
 
 ### Changing an app
 
@@ -326,7 +329,7 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
 
 1. **An app:** after the person agrees, `api POST apps/<name>/remove '{"confirm":"<name>"}'` deletes
    its Workers, previews, connections, keys and DNS records, and its sending domain once no app sends
-   from it; its Neon project and buckets stay, and adding the app back by the same name finds them.
+   from it; its Neon project and files stay, and adding the app back by the same name finds them.
    `"data":true` deletes those too, for good. The default sender cannot be removed while other apps
    send email, until another is chosen.
 2. **A Source:** `api POST sources/<name>/remove`, super admin, once no app uses it; the repo stays

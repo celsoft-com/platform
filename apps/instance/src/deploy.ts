@@ -64,6 +64,8 @@ export interface DeployEnv {
 export const BACKUP_PREFIX = "backup-";
 export const BACKUPS_KEPT = 3;
 export const PREVIEW_FILES_DAYS = 14;
+// An app deletes what it holds within about an hour; this is for what it never came back for.
+export const UPLOADS_DAYS = 1;
 export const VERIFY_WAIT_MS = 2 * 60_000;
 export const UNGENERATED = "The app's schema has changes with no migration. Run `npx @celsoft/platform db generate` in the app's repo, review the SQL in drizzle/, commit it, and deploy again.";
 
@@ -233,7 +235,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
     carry.database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
   }
 
-  if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview", say);
+  if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview" ? PREVIEW_FILES_DAYS : undefined, say);
 }
 
 // The build: nothing in the machine can reach anything but this app.
@@ -286,6 +288,7 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     ...carry.email?.vars,
     ...(f.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
   };
+  if (built.uploads) await ensureBucket(env, n.uploads, UPLOADS_DAYS, say);
   const form = await scriptForm({
     worker: n.worker,
     wrangler: built.wrangler,
@@ -293,6 +296,7 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     vars,
     hyperdrive: carry.database?.hyperdrive,
     bucket: f.files ? n.bucket : undefined,
+    uploads: built.uploads ? n.uploads : undefined,
     secrets: { ...env.appSecrets, ...carry.generated },
     assetsJwt,
     migrationTag: (await cf.script(account, n.worker))?.migration_tag,
@@ -397,6 +401,8 @@ interface Built {
   manager: string;
   upToDate: boolean;
   pages: string[];
+  // Whether the app takes files; a framework from before create_upload does not say.
+  uploads?: boolean;
   wrangler: Wrangler;
 }
 
@@ -427,6 +433,7 @@ export async function scriptForm(input: {
   vars: Record<string, string>;
   hyperdrive?: string | undefined;
   bucket?: string | undefined;
+  uploads?: string | undefined;
   secrets: Record<string, string>;
   assetsJwt?: string | undefined;
   migrationTag?: string | undefined;
@@ -440,6 +447,7 @@ export async function scriptForm(input: {
     { type: "version_metadata", name: "CF_VERSION_METADATA" },
     ...(input.hyperdrive ? [{ type: "hyperdrive", name: "DB", id: input.hyperdrive }] : []),
     ...(input.bucket ? [{ type: "r2_bucket", name: "FILES", bucket_name: input.bucket }] : []),
+    ...(input.uploads ? [{ type: "r2_bucket", name: "UPLOADS", bucket_name: input.uploads }] : []),
     ...objects.map((b) => ({ type: "durable_object_namespace", name: b.name, class_name: b.class_name })),
     ...(await Promise.all((w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:api`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
@@ -576,20 +584,19 @@ async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: 
   return saved.id;
 }
 
-async function ensureBucket(env: DeployEnv, bucket: string, preview: boolean, say: Reporter): Promise<void> {
+// With `days`, the bucket's files expire after that many.
+async function ensureBucket(env: DeployEnv, bucket: string, days: number | undefined, say: Reporter): Promise<void> {
   const exists = await env.cf.bucketExists(env.account, bucket);
   if (exists && !(await env.owned.has(`bucket:${bucket}`))) throw notOurs("file bucket", bucket);
   await env.owned.set(`bucket:${bucket}`, true);
+  if (!exists) await env.cf.createBucket(env.account, bucket);
+  // Set on every deploy, so a bucket made by one that was cut off before this gets it too.
+  if (days) await env.cf.expireBucket(env.account, bucket, days);
   if (exists && (await keep(env.emptying, bucket))) {
-    if (preview) await env.cf.expireBucket(env.account, bucket, PREVIEW_FILES_DAYS);
-    else await env.cf.keepBucketFiles(env.account, bucket);
+    if (!days) await env.cf.keepBucketFiles(env.account, bucket);
     await say.done(`Kept the file bucket ${bucket}, which removing the app had set to empty, and the files still in it.`);
   }
-  if (!exists) {
-    await env.cf.createBucket(env.account, bucket);
-    if (preview) await env.cf.expireBucket(env.account, bucket, PREVIEW_FILES_DAYS);
-    await say.done(`Made the file bucket ${bucket}${preview ? `, whose files expire after ${PREVIEW_FILES_DAYS} days` : ""}.`);
-  }
+  if (!exists) await say.done(`Made the file bucket ${bucket}${days ? `, whose files expire after ${days === 1 ? "a day" : `${days} days`}` : ""}.`);
 }
 
 // Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
@@ -808,6 +815,9 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
     for (const name of new Set([app.sending ?? app.address, app.address])) await releaseDomain(env, name, app.name, undefined, say);
   }
   await dropRecords(env, app.zone.id, app.name, () => true);
+  const previews = names(app.name, { kind: "preview", pr: 0 });
+  // Held uploads are never the app's data, so they go either way.
+  for (const bucket of [prod.uploads, previews.uploads]) await removeBucket(env, app.name, bucket, done);
   if (!data) {
     done.push("Kept the app's database and files; adding it back with the same name finds them.");
     return;
@@ -816,14 +826,16 @@ export async function remove(env: DeployEnv, app: App, data: boolean, done: stri
     await env.neon.deleteProject(app.resources.neonProject);
     await say.done("Deleted the app's Neon project and every backup in it.");
   }
-  for (const bucket of [prod.bucket, names(app.name, { kind: "preview", pr: 0 }).bucket]) {
-    if (!(await env.cf.bucketExists(env.account, bucket)) || !(await env.owned.has(`bucket:${bucket}`))) continue;
-    const entry = { bucket, since: env.now().toISOString(), app: app.name };
-    if (await deleteOrEmpty(env.cf, env.account, env.emptying, entry)) {
-      await env.owned.set(`bucket:${bucket}`, false);
-      await say.done(`Deleted the file bucket ${bucket}.`);
-    } else done.push(expiring(entry));
-  }
+  for (const bucket of [prod.bucket, previews.bucket]) await removeBucket(env, app.name, bucket, done);
+}
+
+async function removeBucket(env: DeployEnv, app: string, bucket: string, done: string[]): Promise<void> {
+  if (!(await env.cf.bucketExists(env.account, bucket)) || !(await env.owned.has(`bucket:${bucket}`))) return;
+  const entry = { bucket, since: env.now().toISOString(), app };
+  if (await deleteOrEmpty(env.cf, env.account, env.emptying, entry)) {
+    await env.owned.set(`bucket:${bucket}`, false);
+    done.push(`Deleted the file bucket ${bucket}.`);
+  } else done.push(expiring(entry));
 }
 
 export type { Zone };

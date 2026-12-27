@@ -394,9 +394,10 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const cf = stored(ctx);
   if (name === record.script || (await cf.script(record.account, name))) throw new SetupError(`This Cloudflare account already has a Worker named ${name}; choose another name.`);
   const n = names(name, { kind: "prod" });
+  const previews = names(name, { kind: "preview", pr: 0 });
   const taken = [
     ...((await cf.hyperdriveList(record.account)).some((h) => h.name === n.hyperdrive) && !(await ctx.apps.owns(`hyperdrive:${n.hyperdrive}`)) ? [`a Hyperdrive connection named ${n.hyperdrive}`] : []),
-    ...(await Promise.all([n.bucket, names(name, { kind: "preview", pr: 0 }).bucket].map(async (b) => ((await cf.bucketExists(record.account, b)) && !(await ctx.apps.owns(`bucket:${b}`)) ? [`a file bucket named ${b}`] : [])))).flat(),
+    ...(await Promise.all([n.bucket, n.uploads, previews.bucket, previews.uploads].map(async (b) => ((await cf.bucketExists(record.account, b)) && !(await ctx.apps.owns(`bucket:${b}`)) ? [`a file bucket named ${b}`] : [])))).flat(),
   ];
   if (taken.length) throw new SetupError(`This Cloudflare account already has ${taken.join(" and ")} that this instance did not make; choose another name.`);
   const zone = await checkNewAddress(ctx, record, address, name);

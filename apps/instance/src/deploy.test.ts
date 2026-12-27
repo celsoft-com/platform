@@ -232,6 +232,8 @@ class FakeBuilder implements Builder {
   gone = false;
   upToDate = true;
   wrangler: Wrangler = WRANGLER;
+  // Whether the app takes files, as frameworks since create_upload say.
+  uploads: boolean | undefined;
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
 
   async fetch(request: Request): Promise<Response> {
@@ -247,7 +249,7 @@ class FakeBuilder implements Builder {
       return Response.json({ error: "the machine is shutting down: `npm ci` was stopped by SIGTERM", stopped: true, log: ["$ npm ci", "npm error signal SIGTERM"] }, { status: 503 });
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
-    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], wrangler: this.wrangler });
+    if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
     return Response.json({});
@@ -704,6 +706,64 @@ describe("removing", () => {
     await remove(env(), { ...APP, resources: {} }, true, []);
     expect(world.hyperdrives.map((h) => h.id)).toEqual(["theirs"]);
     expect(world.buckets.has("pages--files")).toBe(true);
+  });
+});
+
+describe("held uploads", () => {
+  const buckets = () => binding("r2_bucket").map((b: { name: string; bucket_name: string }) => [b.name, b.bucket_name]);
+  const app = { ...APP, resources: { neonProject: "proj-1" } };
+
+  test("an app that takes files gets a bucket of its own to hold uploads in, whose files expire after a day", async () => {
+    builder.uploads = true;
+    const r = run();
+    await deploy(env(), APP, r, async () => {});
+    expect(buckets()).toEqual([["FILES", "pages--files"], ["UPLOADS", "pages--uploads"]]);
+    expect(world.lifecycles.get("pages--uploads")).toEqual([expect.objectContaining({ enabled: true, deleteObjectsTransition: { condition: { type: "Age", maxAge: 86400 } } })]);
+    expect(world.lifecycles.has("pages--files")).toBe(false);
+    expect(r.done).toContain("Made the file bucket pages--uploads, whose files expire after a day.");
+  });
+
+  test("one that takes none, or whose framework does not say, gets no such bucket", async () => {
+    await deploy(env(), APP, run(), async () => {});
+    expect(buckets()).toEqual([["FILES", "pages--files"]]);
+    expect([...world.buckets]).toEqual(["pages--files"]);
+  });
+
+  test("a bucket whose expiry was never set, as when a deploy was cut off, gets it on the next", async () => {
+    builder.uploads = true;
+    world.buckets.add("pages--uploads");
+    owned.add("bucket:pages--uploads");
+    await deploy(env(), APP, run(), async () => {});
+    expect(world.lifecycles.get("pages--uploads")).toHaveLength(1);
+  });
+
+  test("previews hold theirs apart from prod's", async () => {
+    builder.uploads = true;
+    world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
+    await deploy(env(), app, run({ target: { kind: "preview", pr: 4 }, ref: "feature", commit: PR_COMMIT }), async () => {});
+    expect(buckets()).toEqual([["FILES", "pages--previews"], ["UPLOADS", "pages--pr-uploads"]]);
+    expect("a".repeat(50).concat("--pr-uploads").length).toBeLessThanOrEqual(63);
+  });
+
+  test("removing the app removes it even when its data is kept, one still holding files once it is empty", async () => {
+    builder.uploads = true;
+    await deploy(env(), APP, run(), async () => {});
+    await remove(env(), app, false, []);
+    expect([...world.buckets]).toEqual(["pages--files"]);
+
+    await deploy(env(), app, run(), async () => {});
+    world.holding.add("pages--uploads");
+    await remove(env(), app, false, []);
+    expect((await emptying.emptying()).map((e) => e.bucket)).toEqual(["pages--uploads"]);
+    await deploy(env(), app, run(), async () => {});
+    expect(await emptying.emptying()).toEqual([]);
+    expect(world.lifecycles.get("pages--uploads")).toHaveLength(1);
+  });
+
+  test("a deploy refuses another bucket by that name", async () => {
+    builder.uploads = true;
+    world.buckets.add("pages--uploads");
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("file bucket named pages--uploads that this instance did not make");
   });
 });
 
