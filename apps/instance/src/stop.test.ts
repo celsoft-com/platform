@@ -104,12 +104,15 @@ const stop = async (run: string, who = ANN, app = "pages") => {
 // Runs a deploy until its machine is asked for `path`, whose answer does not come; hands back that alarm.
 async function until(id: string, path: string) {
   machine(id).hangAt = path;
-  for (let i = 0; i < 50; i++) {
-    const step = alarm();
-    await Promise.race([step, new Promise((done) => setTimeout(done, 20))]);
-    if (machine(id).asked.includes(path)) return { step };
+  const times = () => machine(id).asked.filter((p) => p === path).length;
+  const before = times();
+  while (active(await read(id))) {
+    let ended = false;
+    const step = alarm().finally(() => (ended = true));
+    while (!ended && times() === before) await new Promise((done) => setTimeout(done, 1));
+    if (times() > before) return { step };
   }
-  throw new Error(`the machine was never asked for ${path}`);
+  throw new Error(`the machine was never asked for ${path}: ${JSON.stringify(await read(id))}`);
 }
 
 const SOURCE: Source = { name: "pages", repo: { owner: "acme", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" }, addedBy: "", addedAt: "" };
@@ -201,6 +204,8 @@ describe("a deploy under way", () => {
     let go = () => {};
     const waited = new Promise<void>((done) => (go = done));
     world.fetch = async (input, init) => (String(input).endsWith("/hyperdrive/configs") ? waited.then(() => hang(input, init)) : hang(input, init));
+    // An app never deployed, so this makes its Neon project.
+    world.projects.clear();
     await apps.put(newApp("pages"));
     const id = await queue();
     const step = alarm();
