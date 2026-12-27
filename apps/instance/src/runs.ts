@@ -161,6 +161,11 @@ export async function enqueue<R extends RunRecord>(storage: RunStorage, run: R, 
   if (alarm === null) await storage.setAlarm(now);
 }
 
+// Keeps a run that is over already, such as one done while its caller waited.
+export async function record<R extends RunRecord>(storage: RunStorage, run: R): Promise<void> {
+  await saveRuns(storage, [...(await runs<R>(storage)), run]);
+}
+
 // Queues a run, unless one is under way or ended within `within` ms: that one answers for it.
 export async function join<R extends RunRecord>(storage: RunStorage, run: R, within: number, alarm: number | null, now: number): Promise<R> {
   const last = (await runs<R>(storage)).at(-1);

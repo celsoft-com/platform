@@ -11,7 +11,7 @@ import type { Emptying } from "./emptying.ts";
 import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import type { Held, KeyCarry } from "./keys.ts";
 import { readRelease } from "./release.ts";
-import { advance, enqueue, join, Pulse, runs, type Place, type StopAnswer } from "./runs.ts";
+import { advance, enqueue, join, Pulse, record, runs, type Place, type StopAnswer } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -160,6 +160,10 @@ export class AppRuns extends DurableObject<Env> {
   async enqueue(run: Run, host: string): Promise<void> {
     await this.ctx.storage.put("host", host);
     await enqueue(this.ctx.storage, run, sameTarget(run), await this.ctx.storage.getAlarm(), Date.now());
+  }
+
+  async record(run: Run): Promise<void> {
+    await record(this.ctx.storage, run);
   }
 
   async stop(id: string, by: string): Promise<StopAnswer> {
@@ -324,6 +328,7 @@ function apps(env: Env): AppStore {
     setSecret: (name, key, value) => stub.setAppSecret(name, key, value),
     runs: (name) => runs(name).list(),
     enqueue: (run, host) => runs(run.app).enqueue(run, host),
+    record: (run) => runs(run.app).record(run),
     stopRun: (app, run, by) => runs(app).stop(run, by),
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),

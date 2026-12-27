@@ -71,7 +71,7 @@ export const TOOLS: Record<string, Tool> = {
     answer: (a) => (Array.isArray(a.apps) ? { ...a, apps: a.apps.map((row: Args) => ({ ...row, last: unlogged(row.last as RunAnswer | undefined) })) } : a),
   },
   app: {
-    description: "One app: its address, Source, email, admins, build commands, its secrets (only whether each is set; the person pastes each on the app's page) and its runs, newest first, each with the steps done, warnings the step under way and since when, and the error that stopped it. Removing it and retiring a Worker it took its address from are runs here too; one removed answers removed, that run. A run the build stopped says how many lines it logged; app_log gives them.",
+    description: "One app: its address, Source, email, admins, build commands, its secrets (only whether each is set; the person pastes each on the app's page) and its runs, newest first, each with the steps done, warnings the step under way and since when, and the error that stopped it. Removing it, retiring a Worker it took its address from and a person's reset of its owner are runs here too; one removed answers removed, that run. A run the build stopped says how many lines it logged; app_log gives them.",
     input: z.object({ name }),
     roles: ALL,
     route: (a) => ["GET", `apps/${seg(a.name)}`],

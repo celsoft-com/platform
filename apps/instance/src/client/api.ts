@@ -59,7 +59,7 @@ export interface RunRecord {
 export interface RunView extends RunRecord {
   app: string;
   // A check puts right what an app is missing, and reads as a deploy once it goes on as one.
-  kind: "deploy" | "cleanup" | "check" | "remove" | "retire";
+  kind: "deploy" | "cleanup" | "check" | "remove" | "retire" | "owner";
   target: { kind: "prod" } | { kind: "preview"; pr: number };
   url?: string;
   // The Worker outside the instance a retire deletes.

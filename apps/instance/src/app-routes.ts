@@ -9,6 +9,7 @@ import { isSender, remove, runStep, STEP_TRIES, stopped, type Builder, type Depl
 import { emptyBy } from "./emptying.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
+import { ownerTargets, resetOwner } from "./owner.ts";
 import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { retirable, retire, type RetireEnv } from "./retire.ts";
@@ -151,8 +152,8 @@ async function queueDeploy(ctx: AppContext, app: string, source: Source | undefi
   return { run: run.id };
 }
 
-// The runs that deploy, clean up or check an app since it was last added: not its removal, nor a Worker's retired for it.
-export const workOn = (runs: Run[]) => runs.slice(runs.findLastIndex((r) => r.kind === "remove" && r.state === "done") + 1).filter((r) => r.kind !== "remove" && r.kind !== "retire");
+// The runs that deploy, clean up or check an app since it was last added: not its removal, nor a Worker's retired for it, nor a reset of its owner.
+export const workOn = (runs: Run[]) => runs.slice(runs.findLastIndex((r) => r.kind === "remove" && r.state === "done") + 1).filter((r) => r.kind !== "remove" && r.kind !== "retire" && r.kind !== "owner");
 
 // A run that compares the app, or one of its previews, with how it should be set up and puts right what is
 // missing; should only a deploy do that, it deploys the commit that runs now.
@@ -259,6 +260,21 @@ function ownerAddress(value: unknown): string {
   return owner;
 }
 
+// Makes an existing account the app's owner with a new password, in prod's database or a preview's, and
+// keeps that it was done, never the password, among the app's runs.
+async function ownerRoute(ctx: AppContext, record: InstanceRecord, app: App, who: Viewer, body: Record<string, unknown>, done: string[]) {
+  if (body.pr !== undefined && !Number.isInteger(body.pr)) throw new SetupError("A preview is named by its pull request's number.");
+  const target: Target = body.pr === undefined ? { kind: "prod" } : { kind: "preview", pr: body.pr as number };
+  const { neon, fetcher } = deployEnv(ctx, record, ctx.self.host, {});
+  if (!neon) throw new SetupError("This instance has no Neon key; the super admin adds one in Settings, Database.");
+  const startedAt = new Date().toISOString();
+  const email = await resetOwner({ neon, fetcher }, app, target, body.email, body.password);
+  done.push(`${email} is the owner of ${nameOf(app.name, target)}, with the new password, and is signed out everywhere.`);
+  const run: Run = { ...newRun(app.name, "owner", target, "", who.email), state: "done", done: [...done], startedAt, finishedAt: new Date().toISOString() };
+  await ctx.apps.record(run);
+  return { run: run.id };
+}
+
 function build(value: unknown): App["build"] {
   const input = (value ?? {}) as Record<string, unknown>;
   const out: App["build"] = {};
@@ -274,7 +290,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   if (route === "" && !post) {
     const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
     const sources = await ctx.apps.sources();
-    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a, sources), last: (await ctx.apps.runs(a.name)).findLast((r) => r.kind !== "retire") })));
+    const rows = await Promise.all(apps.map(async (a) => ({ ...summary(a, sources), last: (await ctx.apps.runs(a.name)).findLast((r) => r.kind !== "retire" && r.kind !== "owner") })));
     const emptying = manages(who) ? (await ctx.apps.emptying()).map((e) => ({ ...e, by: emptyBy(e) })) : [];
     return json({ apps: rows, ...(emptying.length ? { emptying } : {}), canAdd: manages(who), now: new Date().toISOString() });
   }
@@ -329,6 +345,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       email: { from: app.sending, own: app.ownDomain === true, ...(app.mailDomain ? { held: app.mailDomain } : {}), sender: record.sender?.app === app.name, ...(manages(who) ? { domains: await heldDomains(ctx, record).catch(() => []) } : {}) },
       admins: app.admins,
       ...(auth ? { owner: firstOwner(app) } : {}),
+      ownerTargets: ownerTargets(app),
       build: build(app.build),
       runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse(),
       // Write-only: only whether each is set.
@@ -425,6 +442,14 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         done.push("Saved.");
         return queued;
       });
+    }
+    case "owner": {
+      // A key may outlive its approver's intent, so taking over an account is a person's alone.
+      if (who.agent) {
+        const page = `https://${ctx.self.host}${ADMIN_PATH}/apps/${app.name}`;
+        return json({ done: [], error: `An agent never resets an app's owner; an admin does that signed in, on ${page}.`, page }, 403);
+      }
+      return attempt((done) => ownerRoute(ctx, record, app, who, body, done));
     }
     case "secret":
       return attempt(async (done) => {

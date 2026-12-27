@@ -15,5 +15,8 @@
   },
   "scripts": {
     "build": "vite build"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0"
   }
 }

@@ -15,6 +15,8 @@
     admins: string[];
     // The address that may make its first account, for an app with sign-in.
     owner?: string;
+    // Where it has accounts, so an owner to reset: prod and each preview.
+    ownerTargets: RunView['target'][];
     build: { install?: string; build?: string };
     runs: RunView[];
     secrets: { name: string; set: boolean }[];
@@ -118,6 +120,29 @@
     if (answer.error) return answer.error;
     report = answer;
     secretName = undefined;
+    await load();
+  }
+
+  // The new password is write-only too: sent once, then cleared.
+  let ownerEmail = $state('');
+  let ownerOn = $state(0);
+  let password = $state('');
+  let again = $state('');
+  let ownerReport = $state<StepResult>({ done: [] });
+  async function resetOwner(): Promise<string | void> {
+    ownerReport = { done: [] };
+    if (password !== again) {
+      ownerReport = { done: [], error: 'The two passwords differ; type the same one twice.' };
+      return ownerReport.error;
+    }
+    const on = page!.ownerTargets.find((t) => (t.kind === 'preview' ? t.pr : 0) === ownerOn);
+    if (!on) {
+      ownerReport = { done: [], error: 'Pick where to reset the owner.' };
+      return ownerReport.error;
+    }
+    ownerReport = await post(`/admin/api/apps/${name}/owner`, { email: ownerEmail, password, ...(on.kind === 'preview' ? { pr: on.pr } : {}) });
+    if (ownerReport.error) return ownerReport.error;
+    password = again = '';
     await load();
   }
 
@@ -232,6 +257,31 @@
             </div>
           </div>
         {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if page.ownerTargets.length}
+    <section class="sd-panel">
+      <div class="sd-panel-head">
+        <h2 class="sd-panel-title">Reset the owner</h2>
+        <p class="sd-panel-sub">For an owner who lost their password or email. Makes an account the app already has its only owner, with a new password, and signs that account out everywhere. Whoever was the owner before becomes an ordinary user.</p>
+      </div>
+      <div class="sd-stack">
+        <Field label="Account's email" type="email" bind:value={ownerEmail} autocomplete="off" />
+        <div class="sd-field">
+          <label class="sd-field-label" for="app-owner-on">On</label>
+          <div class="sd-select-wrap">
+            <select id="app-owner-on" class="sd-input sd-select" bind:value={ownerOn}>
+              {#each page.ownerTargets as t (t.kind === 'preview' ? t.pr : 0)}<option value={t.kind === 'preview' ? t.pr : 0}>{t.kind === 'preview' ? `Preview ${t.pr}` : 'Production'}</option>{/each}
+            </select>
+            <Icon name="chevron-down" />
+          </div>
+        </div>
+        <Field label="New password" type="password" bind:value={password} autocomplete="new-password" hint="8 to 128 characters. It is never shown again." />
+        <Field label="Same password again" type="password" bind:value={again} autocomplete="new-password" />
+        <Report done={ownerReport.done} error={ownerReport.error} />
+        <div><Button variant="danger" onclick={() => resetOwner()}>Reset owner</Button></div>
       </div>
     </section>
   {/if}

@@ -121,6 +121,22 @@ export class NeonFailure extends SetupError {
   }
 }
 
+type Row = Record<string, string | null>;
+
+// One statement over Neon's SQL over HTTP, the way Neon's serverless driver sends it, answered as text.
+export async function query(fetcher: typeof fetch, uri: string, sql: string, params: (string | null)[] = []): Promise<Row[]> {
+  const host = new URL(uri).hostname.replace(/^[^.]+\./, "api.");
+  const response = await fetcher(`https://${host}/sql`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "Neon-Connection-String": uri, "Neon-Raw-Text-Output": "true", "Neon-Array-Mode": "true" },
+    body: JSON.stringify({ query: sql, params }),
+  });
+  const result = (await response.json().catch(() => undefined)) as { fields?: { name: string }[]; rows?: (string | null)[][]; message?: string } | undefined;
+  if (!response.ok || !result?.fields || !result.rows) throw new SetupError(`The database refused a query (${response.status}${result?.message ? `: ${result.message}` : ""}).`);
+  const fields = result.fields;
+  return result.rows.map((row) => Object.fromEntries(row.map((value, i) => [fields[i]!.name, value])));
+}
+
 // Cloudflare's placement hint for a Neon region, such as aws-us-east-2 to aws:us-east-2.
 export function placement(region: string): string | undefined {
   const [, provider, rest] = /^(aws|azure|gcp)-(.+)$/.exec(region) ?? [];

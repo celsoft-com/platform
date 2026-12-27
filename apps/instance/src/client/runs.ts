@@ -26,6 +26,7 @@ function what(run: AnyRun): string {
   if (run.kind === "remove") return "Removal";
   if (run.kind === "retire") return `Retiring ${run.worker}`;
   const preview = run.target.kind === "preview" ? `Preview ${run.target.pr}` : "";
+  if (run.kind === "owner") return `${preview && `${preview} `}Owner reset`;
   if (run.kind === "check") return `${preview || "Setup"} check`;
   return run.kind === "cleanup" ? "Cleanup" : preview || "Deploy";
 }

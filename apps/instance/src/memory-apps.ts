@@ -86,6 +86,9 @@ export class MemoryApps implements AppStore {
   async enqueue(run: Run) {
     this.queued = [...this.queued.filter((r) => !(r.app === run.app && sameTarget(run)(r))), run];
   }
+  async record(run: Run) {
+    this.history.set(run.app, [...(this.history.get(run.app) ?? []), structuredClone(run)]);
+  }
   async stopRun(app: string, id: string, by: string): Promise<StopAnswer> {
     const run = this.queued.find((r) => r.app === app && r.id === id);
     if (!run) return "none";

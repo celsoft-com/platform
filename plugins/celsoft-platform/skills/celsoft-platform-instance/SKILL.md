@@ -404,7 +404,11 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
    **Enable Access**, choose the Free plan, and submit again.
 7. **Lost access to your email later:** open the instance's address, click
    **Lost access to your sign-in email?**, and submit a fresh token with the new email.
-8. **Agent key refused** (never approved, revoked, or its admin is no longer one): ask again with
+8. **An app's owner lost their password or email:** an app admin or platform admin, signed in, opens
+   `https://<instance>/admin/apps/<name>` and under **Reset the owner** makes an account the app already has its
+   owner, with a new password, on prod or a preview. Only a person does it: never ask for the
+   password, and an agent's call is refused with the page.
+9. **Agent key refused** (never approved, revoked, or its admin is no longer one): ask again with
    `access`.
 
 ### Keep it safe
@@ -423,7 +427,7 @@ The instance's own pages, for claude.ai and for anything only a person does:
 | Setup form, before claiming | `https://<instance>/` |
 | Lost sign-in email | `https://<instance>/reset` |
 | Apps, and Add app | `https://<instance>/admin` |
-| One app: runs, settings, secrets, remove | `https://<instance>/admin/apps/<name>` |
+| One app: runs, settings, secrets, owner, remove | `https://<instance>/admin/apps/<name>` |
 | Sources: adopt, update, remove | `https://<instance>/admin/sources` |
 | Settings: cloudflare, github, database, email, admins, addresses, agents, connectors | `https://<instance>/admin/settings/<category>` |
 

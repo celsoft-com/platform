@@ -16,8 +16,8 @@ import { passes, Reporter, retries, stop, type Place, type RunRecord, type RunSt
 export interface Run extends RunRecord {
   app: string;
   // A check compares the app with how it should be set up and puts right what is missing, going on as a
-  // deploy when only that does.
-  kind: "deploy" | "cleanup" | "check" | "remove" | "retire";
+  // deploy when only that does. An owner run is only the record of who reset the app's owner, never queued.
+  kind: "deploy" | "cleanup" | "check" | "remove" | "retire" | "owner";
   target: Target;
   url?: string;
   // Removing the app deletes its database and files too.

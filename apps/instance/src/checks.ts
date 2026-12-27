@@ -98,7 +98,7 @@ async function checkApp(ctx: AppContext, record: InstanceRecord, name: string, t
   const key = targetKey(target);
   // A run changes what is looked at, and ends with a look of its own.
   const newest = async () => {
-    const last = (await ctx.apps.runs(name)).findLast((r) => targetKey(r.target) === key);
+    const last = (await ctx.apps.runs(name)).findLast((r) => r.kind !== "owner" && targetKey(r.target) === key);
     return active(last) ? undefined : (last?.id ?? "");
   };
   const before = await newest();

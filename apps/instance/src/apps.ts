@@ -219,6 +219,8 @@ export interface AppStore extends EmptyingStore {
   runs(name: string): Promise<Run[]>;
   // Queues a run; a queued run for the same app and target is replaced, since only the newest matters.
   enqueue(run: Run, host: string): Promise<void>;
+  // Keeps a run that is over already, for the app's history.
+  record(run: Run): Promise<void>;
   // Stops an app's deploy, if it has not begun to change the app.
   stopRun(app: string, run: string, by: string): Promise<StopAnswer>;
   // A Source's updates, the instance's own included, oldest first.
