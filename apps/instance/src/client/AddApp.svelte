@@ -89,8 +89,10 @@
 {#if found}
   <section class="sd-panel">
     <div class="sd-panel-head">
-      <h2 class="sd-panel-title">{found.repo.owner}/{found.repo.name}</h2>
-      <p class="sd-panel-sub">{found.repo.private ? 'Private' : 'Public'}, default branch {found.repo.defaultBranch}</p>
+      <div>
+        <h2 class="sd-panel-title">{found.repo.owner}/{found.repo.name}</h2>
+        <p class="sd-panel-sub">{found.repo.private ? 'Private' : 'Public'}, default branch {found.repo.defaultBranch}</p>
+      </div>
     </div>
     <div class="sd-stack">
       <div>
@@ -129,8 +131,10 @@
 
   <section class="sd-panel">
     <div class="sd-panel-head">
-      <h2 class="sd-panel-title">Build</h2>
-      <p class="sd-panel-sub">Left empty, each is found from the repo: install by its lockfile, then its build script. Its tests never run here.</p>
+      <div>
+        <h2 class="sd-panel-title">Build</h2>
+        <p class="sd-panel-sub">Left empty, each is found from the repo: install by its lockfile, then its build script. Its tests never run here.</p>
+      </div>
     </div>
     <div class="sd-stack">
       <Field label="Install" bind:value={install} mono autocomplete="off" placeholder="npm ci" />

@@ -611,9 +611,11 @@
 {#if replacing}
   <Dialog open title={replacing.title} description="It is checked, then kept as this instance's secret. It is never shown again." icon="key-round" onclose={() => (replacing = undefined)} onsubmit={submitKey}>
     {@const maker = makers[replacing.key]}
-    {#if maker?.note?.()}<ul class="body-sm permissions">{#each maker.note() ?? [] as p}<li>{p}</li>{/each}</ul>{/if}
-    {#if maker}<Button variant="secondary" icon="link" onclick={() => open(maker.url())}>{maker.label}</Button>{/if}
-    <Field label={replacing.title} bind:value={draft} mono autocomplete="off" />
+    <div class="fields">
+      {#if maker?.note?.()}<ul class="body-sm permissions">{#each maker.note() ?? [] as p}<li>{p}</li>{/each}</ul>{/if}
+      {#if maker}<Button variant="secondary" icon="link" onclick={() => open(maker.url())}>{maker.label}</Button>{/if}
+      <Field label={replacing.title} bind:value={draft} mono autocomplete="off" />
+    </div>
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (replacing = undefined)}>Cancel</Button>
       <Button variant="primary" type="submit">Check and save</Button>
@@ -622,6 +624,8 @@
 {/if}
 
 <style>
+  /* A Dialog leaves the space between what is in it to the page. */
+  .fields { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-4); }
   .run { grid-column: 1 / -1; padding-top: var(--space-2); }
   .key { flex-flow: row wrap; align-items: center; gap: var(--space-3); }
   .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4) var(--space-8); box-sizing: border-box; }
@@ -635,10 +639,10 @@
   .topbar { flex: none; min-height: var(--topbar-height); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); padding: 0 var(--space-6); border-bottom: 1px solid var(--line-100); }
   .topbar h1 { margin: 0; }
   .who { min-width: 0; overflow-wrap: anywhere; color: var(--ink-300); }
-  .body-area { flex: 1; min-height: 0; overflow: auto; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); max-width: 1080px; width: 100%; box-sizing: border-box; }
+  .body-area { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); max-width: 1080px; width: 100%; box-sizing: border-box; }
   /* A panel clips what it cannot show, so everything here keeps its full height, and the page scrolls. */
   .body-area > :global(*) { flex-shrink: 0; }
-  .settings { height: 100%; display: flex; overflow-wrap: anywhere; }
+  .settings { height: 100%; display: flex; }
   @container sd-settings-main (max-width: 600px) {
     .topbar { min-height: 0; padding: var(--space-2) var(--space-3); }
     .body-area { padding: var(--space-3); gap: var(--space-4); }

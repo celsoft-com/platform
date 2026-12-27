@@ -73,8 +73,10 @@
 {#if emptying.length}
   <section class="sd-panel">
     <div class="sd-panel-head">
-      <h2 class="sd-panel-title">Buckets being emptied</h2>
-      <p class="sd-panel-sub">Each is deleted once its files have expired.</p>
+      <div>
+        <h2 class="sd-panel-title">Buckets being emptied</h2>
+        <p class="sd-panel-sub">Each is deleted once its files have expired.</p>
+      </div>
     </div>
     <div class="rows">
       {#each emptying as e (e.bucket)}

@@ -78,8 +78,10 @@
 {:else if runs}
   <section class="sd-panel">
     <div class="sd-panel-head">
-      <h2 class="sd-panel-title">Runs</h2>
-      <p class="sd-panel-sub">A run waits only for one that changes the same app, or this instance. Open one to watch it.</p>
+      <div>
+        <h2 class="sd-panel-title">Runs</h2>
+        <p class="sd-panel-sub">A run waits only for one that changes the same app, or this instance. Open one to watch it.</p>
+      </div>
     </div>
     {#if !runs.length}<p class="sd-list-empty">No runs yet.</p>{/if}
     <RunLines {runs} />

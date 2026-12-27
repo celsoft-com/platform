@@ -255,18 +255,20 @@
 
 {#if adopting}
   <Dialog open title="Adopt a Source" description={`Name a repo with an app in it. One outside ${owner} is cloned into ${owner}, once; one already in ${owner} is adopted as it is.`} icon="git-fork" onclose={() => (adopting = false)} onsubmit={adopt}>
-    <Field label="Upstream repo" bind:value={upstream} mono autocomplete="off" placeholder="celsoft-com/pages" oninput={() => (found = undefined)} />
-    {#if found}
-      <p class="body-sm">{found.repo.owner}/{found.repo.name}: {found.repo.private ? 'private' : 'public'}, default branch {found.repo.defaultBranch}{found.release ? `, latest release ${found.release}` : ''}.</p>
-      {#if found.clone}
-        <p class="body-sm note">Makes {found.into}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}, without its GitHub workflows. GitHub asks you once to let the instance make it as you.</p>
-      {:else if found.installed}
-        <p class="body-sm note"><span class="ok"><Icon name="check" /></span>The repo is in {owner} with the GitHub App on it, so it is adopted as it is.</p>
-      {:else if found.installUrl}
-        <p class="body-sm note">The repo is in {owner}; put the GitHub App on it first, then adopt it.</p>
-        <div><Button variant="secondary" icon="link" onclick={() => void window.open(found!.installUrl, '_blank', 'noopener')}>Install on this repo</Button></div>
+    <div class="fields">
+      <Field label="Upstream repo" bind:value={upstream} mono autocomplete="off" placeholder="celsoft-com/pages" oninput={() => (found = undefined)} />
+      {#if found}
+        <p class="body-sm">{found.repo.owner}/{found.repo.name}: {found.repo.private ? 'private' : 'public'}, default branch {found.repo.defaultBranch}{found.release ? `, latest release ${found.release}` : ''}.</p>
+        {#if found.clone}
+          <p class="body-sm note">Makes {found.into}, a private clone of {found.repo.owner}/{found.repo.name} at {found.release ?? found.repo.defaultBranch}, without its GitHub workflows. GitHub asks you once to let the instance make it as you.</p>
+        {:else if found.installed}
+          <p class="body-sm note"><span class="ok"><Icon name="check" /></span>The repo is in {owner} with the GitHub App on it, so it is adopted as it is.</p>
+        {:else if found.installUrl}
+          <p class="body-sm note">The repo is in {owner}; put the GitHub App on it first, then adopt it.</p>
+          <div><Button variant="secondary" icon="link" onclick={() => void window.open(found!.installUrl, '_blank', 'noopener')}>Install on this repo</Button></div>
+        {/if}
       {/if}
-    {/if}
+    </div>
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (adopting = false)}>Cancel</Button>
       <Button variant="primary" type="submit">{!found ? 'Read repo' : found.clone ? 'Continue on GitHub' : 'Adopt'}</Button>
@@ -315,6 +317,8 @@
 {/if}
 
 <style>
+  /* A Dialog leaves the space between what is in it to the page. */
+  .fields { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-4); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
   .look { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line-100); }
   .rows { padding: 0 var(--space-4); }
@@ -336,6 +340,7 @@
   p.body-sm { display: flex; gap: var(--space-2); margin: 0; }
   /* Under its text once the row stacks, as the kit's rows do. */
   @container sd-settings-main (max-width: 600px) {
+    .head { flex-wrap: wrap; }
     .row { justify-content: flex-start; }
   }
 </style>

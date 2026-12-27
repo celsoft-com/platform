@@ -54,7 +54,7 @@
         <div class="sd-setting setting">
           <div class="sd-setting-text">
             <span class="sd-setting-label">{n.title}</span>
-            {#each n.problems as problem}<span class="sd-setting-desc">{problem}</span>{/each}
+            {#each n.problems as problem}<p class="sd-setting-desc">{problem}</p>{/each}
           </div>
           <div class="sd-setting-control">
             <div class="row">

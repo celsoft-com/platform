@@ -245,8 +245,10 @@
   {#if page.secrets.length && !page.app.removing}
     <section class="sd-panel">
       <div class="sd-panel-head">
-        <h2 class="sd-panel-title">Secrets</h2>
-        <p class="sd-panel-sub">What platform.jsonc asks for. Each is kept by the instance and handed to the app's Workers; it is never shown again.</p>
+        <div>
+          <h2 class="sd-panel-title">Secrets</h2>
+          <p class="sd-panel-sub">What platform.jsonc asks for. Each is kept by the instance and handed to the app's Workers; it is never shown again.</p>
+        </div>
       </div>
       <div class="rows">
         {#each page.secrets as s (s.name)}
@@ -282,8 +284,10 @@
   {#if page.ownerTargets.length}
     <section class="sd-panel">
       <div class="sd-panel-head">
-        <h2 class="sd-panel-title">Reset the owner</h2>
-        <p class="sd-panel-sub">For an owner who lost their password or email, or whose account someone else got into. Makes an account the app already has its only owner, with a new password, and ends that account's sessions, API tokens and AI clients; its tokens must be made again and its clients connected again. If another account was the owner, it becomes an ordinary user and keeps its own sessions, tokens and clients at that level.</p>
+        <div>
+          <h2 class="sd-panel-title">Reset the owner</h2>
+          <p class="sd-panel-sub">For an owner who lost their password or email, or whose account someone else got into. Makes an account the app already has its only owner, with a new password, and ends that account's sessions, API tokens and AI clients; its tokens must be made again and its clients connected again. If another account was the owner, it becomes an ordinary user and keeps its own sessions, tokens and clients at that level.</p>
+        </div>
       </div>
       <div class="sd-stack">
         <Field label="Account's email" type="email" bind:value={ownerEmail} autocomplete="off" />
@@ -352,8 +356,10 @@
 
 {#if removing}
   <Dialog open title={`Remove ${name}`} description="Deletes its Workers, address and previews, and its sending domain once no app sends from it." icon="trash-2" onclose={() => (removing = false)} onsubmit={submitRemove}>
-    <Switch bind:checked={data} label="Also delete its database and files; this cannot be undone" />
-    <Field label={`Type ${name} to confirm`} bind:value={confirm} mono autocomplete="off" />
+    <div class="fields">
+      <Switch bind:checked={data} label="Also delete its database and files; this cannot be undone" />
+      <Field label={`Type ${name} to confirm`} bind:value={confirm} mono autocomplete="off" />
+    </div>
     {#snippet footer()}
       <Button variant="quiet" onclick={() => (removing = false)}>Cancel</Button>
       <Button variant="danger" type="submit">Remove</Button>
@@ -372,9 +378,12 @@
 {/if}
 
 <style>
+  /* A Dialog leaves the space between what is in it to the page. */
+  .fields { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-4); }
   .pad { padding: var(--space-4); margin: 0; }
   .rows { padding: 0 var(--space-4); }
   .note { margin: 0; color: var(--ink-200); }
-  .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
+  /* From no width of its own, so the name beside it keeps its own first. */
+  .actions { flex: 1 1 0; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
   .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 </style>
