@@ -11,6 +11,11 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **Guide:** [docs/how-it-works.md](docs/how-it-works.md) explains what the platform provides
   and what an app writes, summary first; update it whenever either side changes.
 
+- **Progress is shown as it happens:** the rule at the top of the design governs every change:
+  whatever takes more than a moment shows each real step where the person started it, to done or
+  failed with the reason and what to do; never an invented step, and what can't be seen is said.
+  Such work is a run (`apps/instance/src/runs.ts`), shown by `RunSteps.svelte`.
+
 ## Setup
 
 - **Direction:** the repo is becoming a Platform Instance each org deploys once

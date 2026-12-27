@@ -67,7 +67,8 @@ adopts them.
    `<owner>/<upstream>-deployed`, a private clone of it, and the instance clones the upstream in.
    A repo already in your owner is adopted as it is instead, once the GitHub App is on it.
 4. **From then on:** when the upstream has a newer version, Sources shows it waiting; **Update**
-   merges it in, and its push deploys every app on the Source. **Remove** works once no app uses it,
+   merges in the newest and deploys every app on the Source, showing each step there until every app is
+   live. If something stops it, it says what and how to fix it, and **Try again** goes on from there. **Remove** works once no app uses it,
    and leaves the repo on GitHub.
 
 ## Adding an app
@@ -110,13 +111,20 @@ adopts them.
 
 1. **Its repo:** Sources lists it first, as this instance's own Source.
 2. **Update:** when a newer platform version is out, Sources shows it waiting; **Update** merges it
-   into that repo, and Cloudflare deploys it.
+   into that repo, and Cloudflare builds and deploys it, usually in a few minutes. Each step shows on
+   the row, through the restart, until this instance runs the new version and its build machine does
+   too; then your apps can be updated straight away.
+3. **If its build fails:** the row says so with what Cloudflare said and a link to the build; **Try
+   again** builds the same version once more.
+4. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
+   where you give it. The update works without it.
 
 ## Before adopting Sources with an older GitHub App
 
 An instance whose GitHub App was made before Sources were cloned needs two changes to it, which
 Settings, GitHub lists with links: give it Administration, Contents and Workflows read and write, set its
-Callback URL to the address shown, then accept the new permissions where it is installed.
+Callback URL to the address shown, then accept the new permissions where it is installed. Give it Checks,
+read only, there too: it only lets an update show how Cloudflare's build of the instance goes.
 
 ## Getting back in
 
