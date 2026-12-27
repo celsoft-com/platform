@@ -124,7 +124,7 @@
 
 <style>
   .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
-  .card { width: 100%; max-width: 440px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
+  .card { box-sizing: border-box; width: 100%; max-width: 490px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
   h1, .intro { margin: 0; }
   .intro { color: var(--ink-200); }
   .permissions p { margin: 0 0 var(--space-1); color: var(--ink-300); }

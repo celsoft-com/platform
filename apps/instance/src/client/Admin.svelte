@@ -312,7 +312,7 @@
       {:else if connect}
         <h1 class="display">{connect.client} asks to act as you</h1>
         <p class="body intro">Approve only if you just added this instance as a connector in {connect.client}. It can then do what you can here as {state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}, but never change this instance's keys, admins or agents, or see any secret. It works until revoked in Settings, Agents, or until it goes unused for 30 days.</p>
-        <p class="body intro">Approving sends you, and your access, to <span class="mono">{connect.redirect}</span></p>
+        <p class="body intro">Approving sends you, and your access, to <span class="mono address">{connect.redirect}</span></p>
         {#if connect.existing.length}
           <p class="body intro">You already have a connector named {connect.client}, approved {connect.existing.map((at) => new Date(at).toLocaleString()).join(', ')}. Approving adds this one beside it, marked New in Settings, Agents.</p>
         {/if}
@@ -579,7 +579,7 @@
   .address { overflow-wrap: anywhere; }
   .key { display: flex; align-items: center; gap: var(--space-3); }
   .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
-  .card { width: 100%; max-width: 480px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
+  .card { box-sizing: border-box; width: 100%; max-width: 530px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
   h1, .intro, .step { margin: 0; }
   .intro { color: var(--ink-200); }
   .step { color: var(--ink-300); }
