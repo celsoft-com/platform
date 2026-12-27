@@ -156,8 +156,8 @@ describe("in step with the instance", () => {
       ...sourceActions.map((a) => `POST sources/<name>/${a}`),
       ...[...code("routes.ts").matchAll(/route === "([\w/-]+)"/g)].map((m) => m[1]).filter((r) => ["migration-tokens", "migration-tokens/revoke", "retire"].includes(r!)).map((r) => `POST ${r}`),
     ]);
-    // Secrets pass only from a person to the app's page, and GitHub's return is finished by the Sources page.
-    const unnamed = new Set(["POST apps/<name>/secret", "POST sources/authorized"]);
+    // Secrets, an owner's new password among them, pass only from a person to the app's page, and GitHub's return is finished by the Sources page.
+    const unnamed = new Set(["POST apps/<name>/secret", "POST apps/<name>/owner", "POST sources/authorized"]);
     for (const route of routes) expect(answered, route).toContain(route);
     for (const route of answered) if (!unnamed.has(route)) expect(routes, route).toContain(route);
   });
