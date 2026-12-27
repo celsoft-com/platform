@@ -38,6 +38,8 @@ export const factsOf = (app: App, target: Target): Facts | undefined => factsSha
 // Every Worker the app has: its prod, once deployed, and each open pull request's preview.
 export const targetsOf = (app: App): Target[] => [{ kind: "prod" }, ...app.previews.map((pr) => ({ kind: "preview" as const, pr }))];
 
+export const nameOf = (app: string, target: Target) => (target.kind === "prod" ? app : `${app}'s preview ${target.pr}`);
+
 const NAME = /^[A-Z][A-Z0-9_]*$/;
 
 // What the build said of the Worker's own settings, kept to what cannot reach beyond the app.
@@ -47,6 +49,13 @@ export function builtFacts(w: Wrangler): Pick<Facts, "vars" | "objects" | "limit
     objects: (w.durable_objects?.bindings ?? []).filter((b) => !b.script_name && NAME.test(b.name)).map((b) => ({ name: b.name, class_name: b.class_name })),
     limits: (w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map((r) => ({ name: r.name, limit: Number(r.simple?.limit), period: Number(r.simple?.period) })),
   };
+}
+
+// Whether the target's last upload was never served, as when its deploy failed after it, or the app is on
+// its way to another address: what a deploy does last is still to be done.
+function unfinished(app: App, target: Target, facts: Facts): boolean {
+  if (target.kind === "preview") return !app.previews.includes(target.pr);
+  return !app.deployed || facts.at > app.deployed.at || Boolean(app.moved?.length);
 }
 
 type Binding =
@@ -138,6 +147,7 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
   const { cf, account } = env;
   const { worker, hostname } = setup;
   const problems: Problem[] = [];
+  if (unfinished(app, target, facts)) problems.push({ what: `${nameOf(app.name, target)} has a deploy that did not finish`, by: "deploy" });
 
   const database = setup.database ? await lookDatabase(env, app, setup.database, problems) : undefined;
   for (const bucket of setup.buckets) await lookBucket(env, bucket, problems);
@@ -294,8 +304,18 @@ export const LOOKS = 6;
 const MAIL_LOOK: Wait = { wait: 15_000 };
 export const MAIL_LOOKS = 120;
 
+export const OLDER = "it was deployed before this version of the instance, which has since learned to give apps more";
+
 const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 export const sentence = (p: Problem) => `${capital(p.what)}.${"todo" in p ? ` ${p.todo}` : ""}`;
+
+// What only a look finds, for the scheduled check: each thing not as described, in a sentence, changing
+// nothing. None for an app that never deployed, whose own run says why.
+export async function compare(env: DeployEnv, app: App, target: Target): Promise<string[]> {
+  const facts = factsOf(app, target);
+  if (facts) return (await look(env, app, target, facts)).map(sentence);
+  return target.kind === "prod" && !app.deployed ? [] : [`${nameOf(app.name, target)} needs a new deploy: ${OLDER}.`];
+}
 
 export class NotInPlace extends SetupError {}
 
@@ -303,7 +323,9 @@ export class NotInPlace extends SetupError {}
 // everything is as described, to look again after a while, or what only a new deploy puts right; what is
 // left after that fails, saying what, why and what to do. Never deletes or replaces what holds data.
 export async function settle(env: DeployEnv, app: App, target: Target, facts: Facts, say: Say, at: Settling): Promise<true | Wait | { deploy: string[] }> {
-  await say.doing("Checking that everything the app needs is in place");
+  // Said again before what stops the run, which then reads as what the check found.
+  const checking = () => say.doing("Checking that everything the app needs is in place");
+  await checking();
   let problems: Problem[];
   try {
     problems = await look(env, app, target, facts);
@@ -336,6 +358,7 @@ export async function settle(env: DeployEnv, app: App, target: Target, facts: Fa
   }
   // Everything that can be done is, before what can't be stops the run.
   if (fixed && !failed.length) return { wait: 1_000 };
+  await checking();
 
   const stuck = problems.filter((p) => p.by === "person");
   if (failed.length || stuck.length) throw new NotInPlace([...failed, ...problems.filter((p) => p.by !== "now").map(sentence)].join(" "));

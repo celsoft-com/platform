@@ -148,12 +148,22 @@ const call = async (who: Viewer, route: string, body?: unknown) => {
 };
 
 let storage: MemoryStorage;
+// What becomes of a check of an app that an update queues, as the app's own runs would have it.
+let checked: (run: Run) => Partial<Run>;
+
+function endChecks() {
+  for (const run of apps.queued.filter((r) => r.kind === "check")) {
+    apps.queued = apps.queued.filter((r) => r !== run);
+    apps.history.set(run.app, [...(apps.history.get(run.app) ?? []), { ...run, state: "done", done: ["Everything the app needs is in place; nothing had to change."], ...checked(run) }]);
+  }
+}
 
 // Runs a Source's updates an alarm at a time, as its Durable Object does, for so many alarms or, by
 // default, to the end; each alarm comes when the last asked for it.
 async function drive(name: string, alarms = Infinity): Promise<Update> {
   await storage.put("runs", await apps.updates(name));
   for (let i = 0; i < alarms; i++) {
+    if (i > 5_000) throw new Error("the update never ends");
     if (!active((await runs<Update>(storage)).findLast((u) => active(u)))) break;
     clock = Math.max(clock, storage.alarm ?? 0);
     await advance<Update, UpdateProgress>(storage, {
@@ -165,6 +175,7 @@ async function drive(name: string, alarms = Infinity): Promise<Update> {
       },
     });
     apps.updated.set(name, await runs<Update>(storage));
+    endChecks();
   }
   return (await apps.updates(name)).at(-1)!;
 }
@@ -199,6 +210,7 @@ beforeEach(() => {
   release = { commit: OLD, machine: "machine-2" };
   clock = Date.now();
   storage = new MemoryStorage();
+  checked = () => ({});
 });
 
 describe("adopting a Source", () => {
@@ -398,12 +410,13 @@ describe("updating a Source", () => {
     expect(apps.queued.map((r) => [r.app, r.commit])).toEqual([["blog", MERGED]]);
   });
 
-  test("with every app on the newest already, an update ends there", async () => {
+  test("with every app on the newest already, an update deploys none and checks each", async () => {
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/pages-deployed"] = MERGED;
     await apps.patch("blog", { deployed: { ref: "main", commit: MERGED, at: "" } });
     await call(SUPER, "pages-deployed/update", {});
-    expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: expect.arrayContaining(["acme/pages-deployed already has celsoft-com/pages v2, and every app on it runs it."]) });
+    expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: ["The newest celsoft-com/pages is v2 (2222222).", "The machine to merge on is running.", "acme/pages-deployed already has celsoft-com/pages v2, and every app on it runs it.", "blog: Everything the app needs is in place; nothing had to change.", "Every app on it has everything it needs."] });
+    expect(apps.history.get("blog")!.map((r) => r.kind)).toEqual(["check"]);
     expect(apps.queued).toEqual([]);
   });
 
@@ -587,6 +600,46 @@ describe("updating the instance", () => {
     git.version = "machine-2";
     expect(await drive(NAME)).toMatchObject({ state: "done" });
     expect(recommits).toEqual([]);
+  });
+
+  test("brings every app and preview along at the end, the default sender first, one at a time, and says what each needed", async () => {
+    already();
+    holds.add(`${OLD}>${MERGED}`);
+    record.sender = { app: "pages", domain: "pages.acme.dev" };
+    await apps.put({ ...app("blog"), previews: [4] });
+    await apps.put(app("pages"));
+    const order: string[] = [];
+    checked = (run) => {
+      order.push(`${run.app} ${run.target.kind}`);
+      expect(apps.queued).toEqual([]);
+      return run.app === "pages" ? { done: ["Put back the file bucket pages--uploads, which was missing; its files expire after a day.", "Everything the app needs is in place now."] } : run.target.kind === "prod" ? { kind: "deploy" } : {};
+    };
+    await call(SUPER, `${NAME}/update`, {});
+    const update = await drive(NAME);
+    expect(order).toEqual(["pages prod", "blog prod", "blog preview"]);
+    expect(update).toMatchObject({ state: "done", deploys: [{ app: "pages", check: true }, { app: "blog" }, { app: "blog", pr: 4 }] });
+    expect(update.done.slice(-4)).toEqual([
+      "pages: Put back the file bucket pages--uploads, which was missing; its files expire after a day.",
+      "blog was deployed again, and has everything it needs.",
+      "blog's preview 4: Everything the app needs is in place; nothing had to change.",
+      "Every app has everything this version gives it.",
+    ]);
+    expect(record.convergedOn).toBe(OLD);
+    expect((await call(SUPER, NAME)).body.runs[0].deploys.map((d: { pr?: number; run?: Run }) => [d.pr, d.run?.state])).toEqual([[undefined, "done"], [undefined, "done"], [4, "done"]]);
+  });
+
+  test("one app that can't be put right fails it by name, after the rest were brought along", async () => {
+    already();
+    holds.add(`${OLD}>${MERGED}`);
+    for (const name of ["blog", "docs", "pages"]) await apps.put(app(name));
+    checked = (run) => (run.app === "blog" ? { state: "failed", error: "no room" } : {});
+    await call(SUPER, `${NAME}/update`, {});
+    const update = await drive(NAME);
+    expect(update).toMatchObject({ state: "failed", blamed: true, error: "This instance runs its new version, but blog is not set up as it should be; its run says why. Once that is fixed, Try again puts it right." });
+    expect(apps.history.get("pages")).toHaveLength(1);
+    checked = () => ({});
+    await call(SUPER, `${NAME}/update`, {});
+    expect((await drive(NAME)).state).toBe("done");
   });
 
   test("without permission to read checks it says so once, links to where that is given, and still follows it to the new version", async () => {

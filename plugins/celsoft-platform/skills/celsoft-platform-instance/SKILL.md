@@ -290,7 +290,17 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
 3. **No build machine:** `api GET state` answers `machine` with the cause and fix.
 4. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
    it and the fix.
-5. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
+5. **What is wrong now:** `api GET state` answers `notices`, also at the top of every admin page until
+   each is dealt with: a failed run, or something an app needs that went missing. Each has `title`,
+   `problems`, the `run` that failed or is putting it right, and `button`. Read them first when
+   anything seems off.
+6. **Put it right:** `api POST apps/<name>/repair`, with `{"pr":<n>}` for a preview, runs what failed
+   again, or else checks everything the app needs and puts back what is missing, deploying it when only
+   that does. It never deletes or replaces anything holding data; what only the person can do, such as
+   restoring a deleted Neon project, the run's `error` says.
+7. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
+   Resend. A new sending domain can take minutes to be verified; the run waits up to 30, saying so.
+8. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
    makes a new one with **Create token** and pastes it there.
 
 ### Updates
@@ -306,14 +316,15 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
 2. **The instance:** the same on its own Source, `platform-deployed`, but only the super admin,
    signed in, clicks **Update** at `https://<instance>/admin/sources`; an agent's call is refused with
    that link. The row there shows each step, through Cloudflare's build and the restart, and
-   `api GET sources/<name>` the same. `done` means the instance and its build machine both run the new
-   version, so apps can be updated straight after. A deploy asked for sooner waits for the new build
-   machine, saying so. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
+   `api GET sources/<name>` the same. The update then brings every app and preview to the new version
+   by itself, one at a time, each in `deploys`: it puts back what is missing and deploys the ones that
+   need it. `done` means the instance, its build machine and every app are there; never deploy apps by
+   hand after it. One that can't be brought along fails the update by name, and is in `notices`. A deploy
+   asked for sooner waits for the new build machine, saying so. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
    only; without it the update still works, and the run's `link` is where the person gives it.
-3. **Large uploads (`create_upload`):** an app that takes files gets them once the instance is updated
-   to 0.61.0 or later and the app, on `@celsoft/platform` 0.61.0 or later, deploys after that: the
-   deploy makes its bucket `<app>--uploads`, with no new permission. Until then the app works as before. A deploy that
-   can't make the bucket fails and says why.
+3. **Large uploads (`create_upload`):** an app that takes files on
+   `@celsoft/platform` 0.61.0 or later gets them with the instance's update, which makes its bucket
+   `<app>--uploads`, with no new permission. A deploy that can't make the bucket fails and says why.
 
 ### Changing an app
 
@@ -388,12 +399,13 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 
 | Route | Does |
 | --- | --- |
-| `GET state` | Who you act as, the build machine, setup |
+| `GET state` | Who you act as, what is wrong now (`notices`), the build machine, setup |
 | `GET apps` | Apps you see, with each one's last run |
 | `POST apps/inspect` `{source, dir}` | What an app on a Source needs |
 | `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
 | `GET apps/<name>` | One app and its runs |
 | `POST apps/<name>/deploy` | Deploy it again |
+| `POST apps/<name>/repair` `{pr}` | Put it, or a preview, right: run what failed again, or put back what is missing |
 | `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
 | `GET sources` | Sources, with updates waiting |
@@ -425,6 +437,7 @@ GitHub's errors are written by others.
 | `app_add` `{source, dir, name, address, sendFrom, build}` | `POST apps/add` | platform admins |
 | `app_settings` `{name, address, sendFrom, build}` | `POST apps/<name>/settings` | everyone |
 | `app_deploy` `{name}` | `POST apps/<name>/deploy` | everyone |
+| `app_repair` `{name, pr}` | `POST apps/<name>/repair` | everyone |
 | `app_remove` `{name}` | `POST apps/<name>/remove` | platform admins |
 | `sources` | `GET sources` | platform admins |
 | `source` `{name}` | `GET sources/<name>` | platform admins |

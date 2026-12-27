@@ -6,9 +6,15 @@ export const active = (run?: RunRecord) => run?.state === "queued" || run?.state
 
 export const runTone = (state: RunRecord["state"]) => (({ queued: "info", running: "accent", done: "success", failed: "danger" }) as const)[state];
 
+function what(run: RunView | UpdateView): string {
+  if (run.kind === "update") return run.converging ? "Check of every app" : "Update";
+  const preview = run.target.kind === "preview" ? `Preview ${run.target.pr}` : "";
+  if (run.kind === "check") return `${preview || "Setup"} check`;
+  return run.kind === "cleanup" ? "Cleanup" : preview || "Deploy";
+}
+
 export function runWord(run: RunView | UpdateView): string {
-  const what = run.kind === "update" ? "Update" : run.kind === "cleanup" ? "Cleanup" : run.target.kind === "preview" ? `Preview ${run.target.pr}` : "Deploy";
-  return `${what} ${run.state}`;
+  return `${what(run)} ${run.state}`;
 }
 
 export const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : "");

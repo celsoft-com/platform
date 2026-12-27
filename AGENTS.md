@@ -16,6 +16,13 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
   failed with the reason and what to do; never an invented step, and what can't be seen is said.
   Such work is a run (`apps/instance/src/runs.ts`), shown by `RunSteps.svelte`.
 
+- **Everything ends up as it should be, by itself:** the design's second rule. An app's setup is
+  described once, in `apps/instance/src/app-setup.ts`: what a deploy makes, what it ends by reading
+  back, what the instance's update brings every app to and what the scheduled check compares. To give
+  apps something new, add it to `describe` and `look` there, and any new fact it needs to
+  `factsShape`, never as optional, so apps deployed before get it with the instance's next update.
+  Never tell a person to deploy after an update, and never replace what holds data.
+
 ## Setup
 
 - **Direction:** the repo is becoming a Platform Instance each org deploys once

@@ -248,23 +248,25 @@ async function removeSource(ctx: AppContext, source: Source, done: string[]) {
 // The scheduled check: each upstream's newest version, the instance's own included, shown as waiting until someone updates.
 export async function checkUpdates(ctx: AppContext): Promise<void> {
   const gh = github(ctx);
+  const failed: string[] = [];
+  const missed = (what: string, error: unknown) => failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
   for (const source of await ctx.apps.sources()) {
     if (!source.upstream || source.cloning) continue;
     try {
       const found = await newest(new GitHubRepo(source.upstream.owner, source.upstream.name, gh, ctx.fetcher));
       if (found.commit !== source.upstream.commit && found.commit !== source.available?.commit) await ctx.apps.patchSource(source.name, { available: found });
     } catch (error) {
-      console.error(`checking ${source.name} for updates`, error);
+      missed(full(source.upstream), error);
     }
   }
   try {
     const record = await ctx.store.get();
-    if (!record?.repo) return;
-    const found = await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher));
-    if (found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.change({ kind: "set", fields: { available: found } });
+    const found = record?.repo && (await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher)));
+    if (found && found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.change({ kind: "set", fields: { available: found } });
   } catch (error) {
-    console.error("checking the platform for updates", error);
+    missed(full(PLATFORM_SOURCE), error);
   }
+  if (failed.length) throw new SetupError(failed.join(" "));
 }
 
 // Settings, GitHub: the App, where it is installed, and the Sources it manages; only the super admin sees it.

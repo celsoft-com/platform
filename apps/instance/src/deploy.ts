@@ -2,7 +2,7 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { builtFacts, describe, factsOf, GONE, LOOKS, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
+import { builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
 import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
 import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
@@ -135,6 +135,10 @@ export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run:
   return false;
 }
 
+// Whether what earlier steps kept is from a version of the instance that kept less: going on from it
+// would take an app that sends email for one that sends none.
+const older = ({ step, carry }: Progress) => (step > 0 && carry.features?.email && !carry.mail) || (step >= MACHINE_DONE && !carry.facts);
+
 async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   const say = new Reporter(run, save, env.now);
   const target = run.target;
@@ -144,6 +148,14 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
   try {
     if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
     if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
+    if (older(progress)) {
+      await env.builder(run.id).destroy().catch(() => undefined);
+      await say.done("The instance was updated while this ran, and prepares apps differently now; starting over.");
+      progress.carry = {};
+      // The caller goes on to the step after this one: the first.
+      progress.step = -1;
+      return true;
+    }
     try {
       if (progress.step > MACHINE_STEP && progress.step < MACHINE_DONE && !(await current(env, env.builder(run.id)))) throw new OldMachine();
       const answer = await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
@@ -183,8 +195,8 @@ async function checkStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run)
     }
     if ("wait" in answer) return answer;
     why = answer.deploy;
-  } else why = [app.deployed || run.target.kind === "preview" ? "it was deployed before this version of the instance, which has since learned to give apps more" : "it has not deployed yet"];
-  await say.done(`${app.name} needs a new deploy: ${why.join("; ")}. This goes on with it.`);
+  } else why = [app.deployed || run.target.kind === "preview" ? OLDER : "it has not deployed yet"];
+  await say.done(`${nameOf(app.name, run.target)} needs a new deploy: ${why.join("; ")}. This goes on with it.`);
   run.kind = "deploy";
   progress.carry = {};
   // The caller goes on to the step after this one: a deploy's first.

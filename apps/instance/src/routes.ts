@@ -4,6 +4,7 @@
 import { appDomains, appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
+import { runChecks } from "./checks.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
@@ -11,6 +12,7 @@ import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register,
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
+import { notices } from "./notices.ts";
 import { RELEASE_ASSET } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { retire, type RetireEnv } from "./retire.ts";
@@ -218,7 +220,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
   const record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who, ...(who.role !== "app" ? { agents: listed(record, who), ...(await machine(ctx, record)) } : {}) };
+    const base = { build: build(ctx), viewer: who, notices: await notices(ctx, record, who), ...(who.role !== "app" ? { agents: listed(record, who), ...(await machine(ctx, record)) } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
@@ -241,6 +243,17 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       tokenUrl: TOKEN_URL,
       permissions: ALL_PERMISSIONS,
       ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record), sources: await sourceRows(ctx, record) } : {}),
+    });
+  }
+
+  // Every page reads it again and again, so it asks no one but the instance's own storage.
+  if (route === "notices" && request.method === "GET") return json({ notices: await notices(ctx, record, who), now: new Date().toISOString() });
+  if (route === "check" && request.method === "POST") {
+    if (who.role === "app") return json({ error: "Only the super admin and platform admins run the instance's own checks." }, 403);
+    return attempt(async (done) => {
+      await runChecks(ctx);
+      const left = await notices(ctx, (await ctx.store.get())!, who);
+      done.push(left.length ? "Checked; what is still wrong is in the notices." : "Checked everything; nothing is wrong.");
     });
   }
 

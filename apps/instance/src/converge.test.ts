@@ -1,0 +1,266 @@
+// An update of the instance bringing its apps along, the scheduled check and what every admin page then
+// shows, over the same fakes a deploy runs on, with each app's own runs really run.
+import { beforeEach, describe, expect, test } from "vitest";
+import { appRoute, deployEnv, newRun, type AppContext } from "./app-routes.ts";
+import type { App, Source } from "./apps.ts";
+import { CHECKS_MISSED, runChecks } from "./checks.ts";
+import { runStep, type Progress, type Run } from "./deploy.ts";
+import { FakeBuilder, World } from "./fake-world.ts";
+import { MemoryApps } from "./memory-apps.ts";
+import { MemoryStorage } from "./memory-runs.ts";
+import { notices } from "./notices.ts";
+import { applyChange } from "./record.ts";
+import { active, advance } from "./runs.ts";
+import type { InstanceRecord, Viewer } from "./setup.ts";
+import { queueUpdate, startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
+
+const SUPER: Viewer = { email: "ann@example.com", role: "super" };
+const BOB: Viewer = { email: "bob@example.com", role: "app" };
+const HOST = "platform.acme.workers.dev";
+const NAME = "platform-deployed";
+
+let world: World;
+let apps: MemoryApps;
+let record: InstanceRecord;
+let version: string;
+let clock: number;
+
+const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const path = new URL(String(input)).pathname;
+  const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
+  if (path.endsWith("/access/apps")) return ok([{ id: "app", aud: "aud", domain: HOST, same_site_cookie_attribute: "lax", http_only_cookie_attribute: true }]);
+  if (path.endsWith("/access/policies")) return ok([{ id: "p", name: "platform super admin" }]);
+  if (path.endsWith("/access/policies/p")) return ok({ id: "p", include: [{ email: { email: "ann@example.com" } }, { email: { email: "bob@example.com" } }] });
+  if (path.endsWith("/durable_objects/namespaces")) return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
+  if (path.endsWith("/releases/latest")) return Response.json({ tag_name: "v1" });
+  return world.fetch(input, init);
+}) as typeof fetch;
+
+const ctx = (): AppContext => ({
+  store: { get: async () => record, change: async (c) => (record = applyChange(record, c)!) },
+  apps,
+  self: { version: "v", host: HOST },
+  secrets: { CLOUDFLARE_API_TOKEN: "cf", NEON_API_KEY: "neon", RESEND_API_KEY: "resend" },
+  fetcher,
+  builder: () => Object.assign(new FakeBuilder(), { uploads: true }),
+  release: async () => ({ commit: version, machine: "new" }),
+});
+
+const env = async (app: string) => ({ ...deployEnv(ctx(), record, HOST, await apps.secrets(app)), now: () => new Date(clock) });
+
+// Runs whatever is queued, each app's runs and the instance's updates side by side, to the end.
+const storages = new Map<string, MemoryStorage>();
+const storage = (key: string) => storages.get(key) ?? storages.set(key, new MemoryStorage()).get(key)!;
+async function settle(limit = 3_000) {
+  for (let i = 0; i < limit; i++) {
+    const queued = apps.queued.splice(0);
+    for (const run of queued) await storage(run.app).put("runs", [...((await storage(run.app).get<Run[]>("runs")) ?? []), run]);
+    let busy = false;
+    for (const app of await apps.list()) {
+      if (!((await storage(app.name).get<Run[]>("runs")) ?? []).some(active)) continue;
+      busy = true;
+      await advance<Run, Progress>(storage(app.name), {
+        now: () => clock,
+        start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
+        ended: async (run, { patch }) => void (await apps.patch(run.app, patch)),
+        step: async (run, progress, save) => runStep(await env(run.app), { ...(await apps.get(run.app))!, repo: SOURCE.repo }, run, save, progress),
+      });
+      apps.history.set(app.name, (await storage(app.name).get<Run[]>("runs"))!);
+    }
+    await storage(NAME).put("runs", await apps.updates(NAME));
+    if ((await apps.updates(NAME)).some(active)) {
+      busy = true;
+      await advance<Update, UpdateProgress>(storage(NAME), {
+        now: () => clock,
+        start: startUpdate,
+        step: async (run, progress, save) => updateStep({ ctx: ctx(), record, env: await env(""), release: async () => ({ commit: version, machine: "new" }) }, run, save, progress),
+      });
+      apps.updated.set(NAME, (await storage(NAME).get<Update[]>("runs"))!);
+    }
+    clock += 1_000;
+    if (!busy && !apps.queued.length) return;
+  }
+  throw new Error("the runs never end");
+}
+
+const last = async (app: string) => (await apps.runs(app)).at(-1)!;
+const shown = (who = SUPER) => notices(ctx(), record, who);
+// An update of the instance whose new version runs already: what is left of any, however it came.
+async function update() {
+  await queueUpdate(ctx(), NAME, "ann@example.com", "v2", true, true);
+  await settle();
+  return (await apps.updates(NAME)).at(-1)!;
+}
+const repair = async (app: string, body = {}, who = SUPER) => {
+  const response = await appRoute(new Request(`https://${HOST}/`, { method: "POST", body: JSON.stringify(body) }), `${app}/repair`, who, ctx());
+  return (await response.json()) as { done: string[]; error?: string; run?: string };
+};
+
+const SOURCE: Source = { name: "pages", repo: { owner: "celsoft-com", ownerId: 1, name: "pages", id: 7, private: false, defaultBranch: "main" }, addedBy: "", addedAt: "" };
+const newApp = (name: string): App => ({ name, source: "pages", dir: "", address: `${name}.acme.dev`, zone: { id: "z1", name: "acme.dev" }, admins: name === "pages" ? ["bob@example.com"] : [], build: {}, resources: {}, previews: [], addedBy: "", addedAt: "" });
+
+beforeEach(async () => {
+  world = new World();
+  apps = new MemoryApps();
+  storages.clear();
+  version = "a".repeat(40);
+  clock = Date.now();
+  record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "aud", host: HOST, repo: { owner: "acme", name: NAME, branch: "main" }, source: { ref: "v1", commit: version }, convergedOn: version };
+  apps.sourceRecords.set("pages", SOURCE);
+  for (const name of ["pages", "blog"]) {
+    await apps.put(newApp(name));
+    await apps.enqueue(newRun(name, "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await settle();
+    expect(await last(name)).toMatchObject({ state: "done" });
+  }
+  world.calls = [];
+});
+
+const writes = () => world.calls.filter((c) => c.method !== "GET" && c.url.host !== "api.github.com").map((c) => `${c.method} ${c.url.pathname}`);
+
+describe("an update of the instance", () => {
+  // As the version before left every app: it kept nothing of what a deploy learned, and gave no uploads bucket.
+  async function older() {
+    for (const app of await apps.list()) {
+      await apps.put({ ...app, setups: undefined } as unknown as App);
+      const worker = world.scripts.get(app.name)!;
+      worker.bindings = worker.bindings!.filter((b) => b.name !== "UPLOADS");
+      world.buckets.delete(`${app.name}--uploads`);
+    }
+  }
+
+  test("that expects a new bucket gives it to every app that has none, with no other click", async () => {
+    await older();
+    const run = await update();
+    expect(run).toMatchObject({ state: "done", deploys: [{ app: "pages" }, { app: "blog" }] });
+    for (const app of ["pages", "blog"]) {
+      expect(world.buckets.has(`${app}--uploads`)).toBe(true);
+      expect(world.scripts.get(app)!.bindings).toContainEqual({ type: "r2_bucket", name: "UPLOADS", bucket_name: `${app}--uploads` });
+    }
+    expect(await shown()).toEqual([]);
+  });
+
+  test("with nothing to do changes nothing", async () => {
+    await older();
+    await update();
+    world.calls = [];
+    const again = await update();
+    expect(again.state).toBe("done");
+    expect(again.done.slice(-3)).toEqual(["pages: Everything the app needs is in place; nothing had to change.", "blog: Everything the app needs is in place; nothing had to change.", "Every app has everything this version gives it."]);
+    expect(writes()).toEqual([]);
+  });
+
+  test("that can't put one app right fails, and that app's reason and button are on every admin page until it is", async () => {
+    world.buckets.delete("pages--uploads");
+    world.refuse.set("POST /r2/buckets", { status: 400, message: "bucket limit reached" });
+    expect(await update()).toMatchObject({ state: "failed", error: expect.stringContaining("pages is not set up as it should be") });
+    expect(await last("blog")).toMatchObject({ kind: "check", state: "done" });
+    const [notice, ...others] = await shown();
+    expect(others).toEqual([]);
+    expect(notice).toMatchObject({ title: "pages is not set up as it should be", run: { error: expect.stringContaining("bucket limit reached") }, button: { label: "Put it right", route: "apps/pages/repair", body: {} } });
+    // An app admin sees their own app's, and only that.
+    expect((await shown(BOB)).map((n) => n.app)).toEqual(["pages"]);
+
+    world.refuse.clear();
+    const { run } = await repair("pages");
+    expect((await shown())[0]).toMatchObject({ title: "pages is not set up as it should be", run: { id: run, state: "queued" } });
+    expect((await shown())[0]).not.toHaveProperty("button");
+    await settle();
+    expect(await shown()).toEqual([expect.objectContaining({ title: "pages is right again", problems: [] })]);
+    expect(world.buckets.has("pages--uploads")).toBe(true);
+  });
+});
+
+describe("the scheduled check", () => {
+  test("finds what went missing without changing it, shows it, and it goes once it is right", async () => {
+    world.records = world.records.filter((r) => r.type !== "MX");
+    await runChecks(ctx());
+    expect(writes()).toEqual([]);
+    const found = await shown();
+    // Both apps send from the one domain.
+    expect(found.map((n) => n.title)).toEqual(["pages is not set up as it should be", "blog is not set up as it should be"]);
+    expect(found[0]!.problems).toEqual(["The DNS record send.pages.acme.dev (MX), which email from pages.acme.dev needs, is missing."]);
+    await repair("blog");
+    await settle();
+    await runChecks(ctx());
+    expect((await shown()).filter((n) => n.button)).toEqual([]);
+  });
+
+  test("with all in place shows nothing and changes nothing", async () => {
+    await runChecks(ctx());
+    expect(await shown()).toEqual([]);
+    expect(writes()).toEqual([]);
+    expect(record.trouble ?? {}).toEqual({});
+  });
+
+  test("brings every app to a version of the instance that no update brought, once", async () => {
+    version = "b".repeat(40);
+    world.buckets.delete("blog--uploads");
+    await runChecks(ctx());
+    await settle();
+    expect(world.buckets.has("blog--uploads")).toBe(true);
+    expect((await apps.updates(NAME)).map((u) => [u.converging, u.state, u.by])).toEqual([[true, "done", "the instance"]]);
+    expect(record.convergedOn).toBe(version);
+    await runChecks(ctx());
+    expect(await apps.updates(NAME)).toHaveLength(1);
+  });
+
+  test("leaves an app alone while a run works on it", async () => {
+    world.buckets.delete("blog--uploads");
+    await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+    await runChecks(ctx());
+    expect(await shown()).toEqual([]);
+  });
+
+  test("a provider failing for a moment shows nothing; one that keeps failing does, until it answers", async () => {
+    world.refuse.set("GET /r2/buckets/pages--uploads", { status: 503, message: "busy" });
+    for (let i = 1; i < CHECKS_MISSED; i++) await runChecks(ctx());
+    expect(await shown()).toEqual([]);
+    await runChecks(ctx());
+    expect(await shown()).toEqual([expect.objectContaining({ title: "pages is not set up as it should be", problems: [expect.stringContaining("The instance could not check it: ")] })]);
+    world.refuse.clear();
+    await runChecks(ctx());
+    expect(await shown()).toEqual([]);
+  });
+
+  test("a check of the instance itself that keeps failing is shown to its admins, not to app admins", async () => {
+    record.aud = "gone";
+    for (let i = 0; i < CHECKS_MISSED; i++) await runChecks(ctx());
+    expect(await shown()).toEqual([expect.objectContaining({ title: "The instance cannot check its sign-in", problems: [expect.stringContaining("Access application is missing")], button: { label: "Check again", route: "check", body: {} } })]);
+    expect(await shown(BOB)).toEqual([]);
+  });
+});
+
+describe("a failed run", () => {
+  test("is shown until a deploy goes through, and Try again deploys the newest of its branch", async () => {
+    const make = world.files["platform.jsonc"]!;
+    world.files["platform.jsonc"] = "{";
+    await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "push by ann", "e".repeat(40)));
+    await settle();
+    expect(await shown()).toEqual([expect.objectContaining({ title: "blog did not deploy", button: { label: "Try again", route: "apps/blog/repair", body: {} } })]);
+    // The app still runs its last version as it should, which does not make the failed deploy good.
+    await runChecks(ctx());
+    expect(await shown()).toHaveLength(1);
+    world.files["platform.jsonc"] = make;
+    expect((await repair("blog")).done).toEqual(["Queued a deploy of blog again."]);
+    await settle();
+    expect(await last("blog")).toMatchObject({ kind: "deploy", state: "done", commit: "a".repeat(40) });
+    expect((await shown()).filter((n) => n.button)).toEqual([]);
+  });
+
+  test("a preview's names it and goes once its pull request is cleaned up", async () => {
+    const target = { kind: "preview", pr: 4 } as const;
+    world.refuse.set("PUT /workers/domains", { status: 400, message: "no more domains" });
+    await apps.enqueue(newRun("blog", "deploy", target, "feature", "pull request 4", "b".repeat(40)));
+    await settle();
+    expect(await shown()).toEqual([expect.objectContaining({ title: "blog's preview 4 did not deploy", button: expect.objectContaining({ body: { pr: 4 } }) })]);
+    await apps.enqueue(newRun("blog", "cleanup", target, "feature", "pull request 4 closed"));
+    await settle();
+    expect(await shown()).toEqual([]);
+  });
+});
+
+test("a preview the app does not have is not repaired", async () => {
+  expect((await repair("blog", { pr: 9 })).error).toBe("blog has no preview 9.");
+  expect((await repair("blog", {}, BOB)).error).toBe("No such app.");
+});

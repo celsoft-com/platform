@@ -113,10 +113,14 @@ adopts them.
 2. **Update:** when a newer platform version is out, Sources shows it waiting; **Update** merges it
    into that repo, and Cloudflare builds and deploys it, usually in a few minutes. Each step shows on
    the row, through the restart, until this instance runs the new version and its build machine does
-   too; then your apps can be updated straight away.
+   too. The update then brings every app and preview along by itself, one at a time: it puts back
+   anything missing and deploys the ones that need it. When it says done, nothing is left to do.
 3. **If its build fails:** the row says so with what Cloudflare said and a link to the build; **Try
    again** builds the same version once more.
-4. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
+4. **If something needs you:** whatever fails, or goes missing later, stays at the top of every admin
+   page with its reason and a button that puts it right. The instance checks every app every 15
+   minutes, and never deletes or replaces anything holding data to put one right.
+5. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
    where you give it. The update works without it.
 
 ## Before adopting Sources with an older GitHub App

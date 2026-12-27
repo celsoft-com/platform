@@ -248,6 +248,17 @@ describe("the end of a deploy", () => {
     expect(statuses()).toEqual(["pending", "success"]);
   });
 
+  test("a deploy the instance was updated under, prepared by the version before, starts over and keeps the app's email", async () => {
+    for (const step of [2, 5]) {
+      const run = newRun({ id: "r3", commit: COMMIT });
+      const progress: Progress = { step, tries: 1, carry: { features: { email: {} } } as never, patch: {} };
+      for (let more: unknown = true; more; ) if ((more = await runStep(env(), app, run, async () => {}, progress)) === true) progress.step++;
+      expect(run.done[0]).toBe("The instance was updated while this ran, and prepares apps differently now; starting over.");
+      expect(progress.patch.setups!.prod!.mail).toMatchObject({ from: "pages.acme.dev" });
+      expect(world.mailDomains).toHaveLength(1);
+    }
+  });
+
   test("a bucket the build says the app needs that cannot be made fails it, naming it and why", async () => {
     world.buckets.delete("pages--uploads");
     world.refuse.set("POST /r2/buckets", { status: 400, message: "bucket limit reached" });

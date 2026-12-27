@@ -2,16 +2,18 @@
 <script lang="ts">
   import { Button, Dialog, Field, Icon, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
+  import Notices from './Notices.svelte';
   import Report from './Report.svelte';
   import Apps from './Apps.svelte';
   import AddApp from './AddApp.svelte';
   import AppPage from './AppPage.svelte';
   import Sources from './Sources.svelte';
   import { InstanceSettings } from './settings';
-  import { get, post, type Build, type SourceRow, type StepResult } from './api';
+  import { get, post, type Build, type Notice, type SourceRow, type StepResult } from './api';
 
   interface State {
     build: Build;
+    notices: Notice[];
     viewer: { email: string; role: 'super' | 'platform' | 'app' };
     setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
     settings?: InstanceSettings;
@@ -308,6 +310,7 @@
         <span class="body-sm who">{state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}</span>
       </header>
       <div class="body-area">
+        <Notices notices={state.notices} at={current} />
         <Report error={state.machine} />
         <Report done={report.done} error={report.error} />
         {#if active === 'settings' && settings}

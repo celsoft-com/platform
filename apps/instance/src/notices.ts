@@ -1,0 +1,100 @@
+// What is wrong now and what puts it right, shown at the top of every admin page and to agents until it
+// is dealt with: each failed run nothing has made good since, each app the scheduled check found not set
+// up as it should be, and each scheduled check that does not go through. Never kept: worked out from the
+// runs and checks themselves, so one goes by itself once what it is about is right.
+
+import { factsOf, nameOf, targetKey, targetsOf } from "./app-setup.ts";
+import { manages, sees, type AppContext } from "./app-routes.ts";
+import type { App, Target } from "./apps.ts";
+import { CHECKS_MISSED } from "./checks.ts";
+import type { Run } from "./deploy.ts";
+import { active } from "./runs.ts";
+import type { InstanceRecord, Viewer } from "./setup.ts";
+import { updateView, type Update, type UpdateView } from "./updates.ts";
+
+export interface Notice {
+  id: string;
+  title: string;
+  // What is wrong, in sentences; a run says its own.
+  problems: string[];
+  // The run that failed, or the one now putting it right, or, for a moment, the one that did.
+  run?: Run | UpdateView;
+  app?: string;
+  // What its button asks the admin API, for a viewer who may.
+  button?: { label: string; route: string; body: Record<string, unknown> };
+}
+
+// How long what was put right from here still shows that it was.
+const SHOWN_MS = 2 * 60_000;
+const just = (run: { finishedAt?: string }) => Date.now() - Date.parse(run.finishedAt ?? "") < SHOWN_MS;
+
+export async function notices(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
+  const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
+  const found = await Promise.all([...(manages(who) ? [troubles(record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, a))]);
+  return found.flat();
+}
+
+async function ofApp(ctx: AppContext, app: App): Promise<Notice[]> {
+  const runs = await ctx.apps.runs(app.name);
+  const targets = new Map<string, Target>([...targetsOf(app), ...runs.map((r) => r.target)].map((t) => [targetKey(t), t]));
+  return [...targets].flatMap(([key, target]) => ofTarget(app, key, target, runs.filter((r) => targetKey(r.target) === key)) ?? []);
+}
+
+function ofTarget(app: App, key: string, target: Target, runs: Run[]): Notice | undefined {
+  const name = nameOf(app.name, target);
+  const last = runs.findLast((r) => !active(r));
+  // A preview cleaned up holds nothing more to be right or wrong.
+  if (target.kind === "preview" && last?.kind === "cleanup" && last.state === "done") return undefined;
+  const check = app.checks?.[key];
+  const since = (check?.at ?? "") > (last?.finishedAt ?? "");
+  // A look after it that found all in place makes good a failed check, and a deploy that got as far as its own.
+  const settled = since && !check!.problems.length && (last?.kind === "check" || (last?.kind === "deploy" && factsOf(app, target)?.run === last.id));
+  const failed = last?.state === "failed" && !settled ? last : undefined;
+  const problems = since || !failed ? (check?.problems ?? []) : [];
+  const going = runs.find(active);
+  const base = { id: `${app.name}/${key}`, app: app.name, problems };
+  if (failed || problems.length) {
+    const title = failed?.kind === "deploy" ? `${name} did not deploy` : failed?.kind === "cleanup" ? `${name} was not cleaned up` : `${name} is not set up as it should be`;
+    if (going) return { ...base, title, run: going };
+    return { ...base, title, ...(failed ? { run: failed } : {}), button: { label: failed && failed.kind !== "check" ? "Try again" : "Put it right", route: `apps/${app.name}/repair`, body: target.kind === "preview" ? { pr: target.pr } : {} } };
+  }
+  if (going?.asked) return { ...base, title: `${name} is being put right`, run: going };
+  return last?.asked && last.state === "done" && just(last) ? { ...base, title: `${name} is right again`, run: last } : undefined;
+}
+
+async function ofSources(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
+  const own = record.repo ? [{ name: record.repo.name, instance: true, cloning: false }] : [];
+  const sources = [...own, ...(await ctx.apps.sources()).map((s) => ({ name: s.name, instance: false, cloning: Boolean(s.cloning) }))];
+  const found = await Promise.all(sources.map((s) => ofSource(ctx, who, s)));
+  return found.filter((n) => n !== undefined);
+}
+
+const wrong = (update: Update | undefined) => update?.state === "failed" && !update.blamed;
+
+async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning }: { name: string; instance: boolean; cloning: boolean }): Promise<Notice | undefined> {
+  const id = `source/${name}`;
+  const button = (label: string, action: string) => ({ button: { label, route: `sources/${name}/${action}`, body: {} } });
+  if (cloning) return { id, title: `${name} is not cloned, so no app can deploy it`, problems: ["Cloning its upstream into it did not finish."], ...(who.role === "super" ? button("Clone again", "clone") : {}) };
+  const updates = await ctx.apps.updates(name);
+  const last = updates.at(-1);
+  const title = `${instance ? "This instance" : name} was not updated`;
+  if (last && active(last)) return wrong(updates.at(-2)) ? { id, title, problems: [], run: await updateView(ctx, last) } : undefined;
+  if (!last || !wrong(last)) return undefined;
+  // The instance stopped waiting for a version that then came: it runs it after all.
+  if (instance && last.commit && (await ctx.release?.())?.commit === last.commit) return undefined;
+  const may = !instance || (who.role === "super" && !who.agent);
+  return { id, title, problems: [], run: await updateView(ctx, last), ...(may ? button("Try again", "update") : {}) };
+}
+
+const DOING: Record<string, string> = {
+  updates: "The instance cannot check for new versions",
+  access: "The instance cannot check its sign-in",
+  buckets: "The instance cannot finish deleting the files of what was removed",
+  apps: "The instance cannot check its apps' setup",
+};
+
+async function troubles(record: InstanceRecord): Promise<Notice[]> {
+  return Object.entries(record.trouble ?? {})
+    .filter(([, t]) => t.missed >= CHECKS_MISSED)
+    .map(([what, t]) => ({ id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], button: { label: "Check again", route: "check", body: {} } }));
+}

@@ -26,8 +26,20 @@ export interface InstanceRecord {
   agents?: Agent[];
   agentRequests?: AgentRequest[];
   sender?: Sender;
+  // The version of the instance every app was last brought to, by its commit, or its build machine's version.
+  convergedOn?: string;
+  // What the scheduled checks could not do, by what they were doing.
+  trouble?: Record<string, Trouble>;
   // The domains apps may have addresses under, as the super admin lists them; none means any of the account's.
   appDomains?: string[];
+}
+
+export interface Trouble {
+  // The sentence that says it.
+  error: string;
+  since: string;
+  // How many times in a row.
+  missed: number;
 }
 
 // Where the platform's releases come from.

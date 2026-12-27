@@ -3,12 +3,14 @@
 // it and its new build machine. It shows on the Source's row, on every admin's page and to agents.
 // docs/design.md section 16, Sources and Updating, is the design.
 
-import { deployEnv, github, newRun, random, type AppContext } from "./app-routes.ts";
-import type { Source, Upstream } from "./apps.ts";
+import { nameOf, targetsOf } from "./app-setup.ts";
+import { deployEnv, github, newCheck, newRun, random, runsOf, type AppContext } from "./app-routes.ts";
+import type { Source, Target, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type DeployEnv, type Run } from "./deploy.ts";
 import { checkApp, GitHubRepo, type CloudflareBuild } from "./github.ts";
 import type { Release } from "./release.ts";
+import { list } from "./resources.ts";
 import { active, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
 
@@ -19,8 +21,13 @@ export interface Update extends RunRecord {
   instance?: true;
   // The commit an update before this one merged and did not get live everywhere, to finish.
   again?: string;
-  // The deploys the merge's push started, each app's run once it has one.
-  deploys?: { app: string; run?: string }[];
+  // Only brings every app to the version the instance already runs, as after one that came by a push.
+  converging?: true;
+  // The deploys the merge's push started, each app's run once it has one, and then the checks that bring
+  // each app, and each preview of it, to how it should be set up.
+  deploys?: { app: string; pr?: number; check?: true; run?: string }[];
+  // It failed only because runs of apps did, each of which says why itself.
+  blamed?: true;
   // Where a person goes about it: the build, or what lets the instance see it.
   link?: { label: string; url: string };
 }
@@ -37,6 +44,10 @@ export interface Carry {
   // What was said once already, so each is said once.
   said: string[];
   waitingSince?: number;
+  // Of a Source that had the newest already: the apps that run it, to be checked.
+  current?: string[];
+  // Whether what is checked at the end is listed in the run's deploys.
+  listed?: true;
 }
 
 export interface UpdateProgress extends Place<Carry> {
@@ -94,24 +105,25 @@ export async function gitInput(ctx: AppContext, { from, into, found, base, by }:
 }
 
 // Queues an update of a Source, or answers with the one already under way, so asking twice updates once.
-export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean): Promise<{ update: Update; already: boolean }> {
+export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging = false): Promise<{ update: Update; already: boolean }> {
   const last = (await ctx.apps.updates(source)).at(-1);
-  if (last && active(last)) return { update: last, already: true };
+  // One that only brings the apps along never stands in for an update asked for, which goes after it.
+  if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
   const again = last?.state === "failed" ? (last.commit ?? last.again) : undefined;
-  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(converging ? { converging: true } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
 }
 
 export interface UpdateView extends Omit<Update, "deploys"> {
-  deploys?: { app: string; run?: Run }[];
+  deploys?: { app: string; pr?: number; run?: Run }[];
 }
 
 // An update with each deploy's own run beside it, as the app's page has it.
 export async function updateView(ctx: AppContext, update: Update): Promise<UpdateView> {
   const { deploys, ...rest } = update;
   if (!deploys) return rest;
-  return { ...rest, deploys: await Promise.all(deploys.map(async (d) => ({ app: d.app, run: (await ctx.apps.runs(d.app)).find((r) => r.id === d.run) }))) };
+  return { ...rest, deploys: await Promise.all(deploys.map(async (d) => ({ app: d.app, ...(d.pr !== undefined ? { pr: d.pr } : {}), run: (await ctx.apps.runs(d.app)).find((r) => r.id === d.run) }))) };
 }
 
 interface Step extends UpdateEnv {
@@ -126,7 +138,8 @@ interface Step extends UpdateEnv {
 
 const MACHINE_STEP = 1;
 const MERGE_STEP = 2;
-const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [find, startMachine, merge, follow, machineOfItsOwn];
+const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [find, startMachine, merge, follow, machineOfItsOwn, converge];
+const FOLLOW_STEP = 3;
 
 const mergeMachine = (run: Update) => `git-${run.id}`;
 
@@ -173,6 +186,12 @@ async function keep({ ctx }: UpdateEnv, run: Update, change: { taken: { ref: str
 
 async function find(s: Step): Promise<boolean> {
   const { ctx, run, say, carry, from, base } = s;
+  if (run.converging) {
+    await say.done("This instance runs a new version, so every app is brought to it.");
+    // The caller goes on to the step after this one: its build machine.
+    s.progress.step = FOLLOW_STEP;
+    return true;
+  }
   await say.doing(`Finding the newest ${full(from)}`);
   const found = await newest(new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher));
   carry.found = found;
@@ -225,7 +244,8 @@ async function merge(s: Step): Promise<boolean> {
     }
   }
   if (!apps.length) await say.done("No app deploys it yet.");
-  return behind.length > 0;
+  carry.current = apps.filter((a) => !behind.includes(a)).map((a) => a.name);
+  return apps.length > 0;
 }
 
 const prodRuns = async (ctx: AppContext, app: string) => (await ctx.apps.runs(app)).filter((r) => r.kind === "deploy" && r.target.kind === "prod");
@@ -299,8 +319,9 @@ async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise
   if (running.length) await say.doing(`Deploying ${[...running, ...waiting].join(", ")}`);
   else if (waiting.length) await say.doing("Waiting for GitHub to tell the instance of the push");
   if (running.length || waiting.length) return DEPLOY_LOOK;
+  if (failed.length) run.blamed = true;
   if (failed.length) throw new SetupError(`${failed.join(", ")} did not deploy; ${failed.length === 1 ? "its run says" : "their runs say"} why. Once that is fixed, Try again deploys ${failed.length === 1 ? "it" : "them"} again.`);
-  return false;
+  return true;
 }
 
 const CONCLUSIONS: Record<string, string> = { failure: "failed", cancelled: "was cancelled", timed_out: "ran out of time", skipped: "was skipped" };
@@ -382,12 +403,71 @@ async function letItSee(ctx: AppContext): Promise<{ label: string; url: string }
 
 // The instance is updated once its build machine is too: Cloudflare brings that some time after the Worker.
 async function machineOfItsOwn({ env, run, say, carry }: Step): Promise<boolean | Wait> {
-  if (!run.instance) return false;
+  if (!run.instance) return true;
   if (!carry.waitingSince) await say.doing("Checking its build machine is the new version too");
   const machine = env.builder(`check-${run.id}`);
   const wait = await readyMachine(env, machine, say, carry, "look at it again with Update");
   if (wait) return wait;
   await machine.destroy().catch(() => undefined);
   await say.done("Its build machine is this version's too, so apps can deploy.");
+  return true;
+}
+
+// What came of an app's check, in a line: what it put back, or that nothing had to change.
+function outcome(name: string, run: Run): string {
+  if (run.kind === "deploy") return `${name} was deployed again, and has everything it needs.`;
+  return `${name}: ${run.done.slice(0, -1).join(" ") || run.done.at(-1)}`;
+}
+
+export const releaseId = (release: Release) => release.commit ?? release.machine;
+
+// Brings every app, and each preview of it, to how this version of the instance sets apps up, one at a
+// time: a check of each, which puts right what is missing and deploys the app when only that does. One
+// that fails does not hold up the rest, and fails the update at the end. The default sender goes first,
+// since the others send from its domain.
+async function converge(s: Step): Promise<boolean | Wait> {
+  const { ctx, record, run, say, carry } = s;
+  const apps = new Map((await ctx.apps.list()).map((a) => [a.name, a]));
+  if (!carry.listed) {
+    const first = record.sender?.app;
+    const due = [...apps.values()].filter((a) => run.instance || carry.current?.includes(a.name)).sort((a, b) => Number(b.name === first) - Number(a.name === first) || a.name.localeCompare(b.name));
+    const checks = due.flatMap((a) => targetsOf(a).map((t) => ({ app: a.name, ...(t.kind === "preview" ? { pr: t.pr } : {}), check: true as const })));
+    run.deploys = [...(run.deploys ?? []), ...checks];
+    carry.listed = true;
+    if (run.instance) await ctx.store.change({ kind: "set", fields: { convergedOn: releaseId(await s.release()) } });
+  }
+  const checks = run.deploys!.filter((d) => d.check);
+  const failed: string[] = [];
+  for (const [i, entry] of checks.entries()) {
+    const target: Target = entry.pr === undefined ? { kind: "prod" } : { kind: "preview", pr: entry.pr };
+    const name = nameOf(entry.app, target);
+    const app = apps.get(entry.app);
+    const mine = app ? await runsOf(ctx, app, target) : [];
+    // A check someone else queues replaces one still queued, and stands in for it.
+    const found = mine.find((r) => r.id === entry.run) ?? (entry.run ? mine.findLast((r) => r.kind === "check") : undefined);
+    if (found) entry.run = found.id;
+    if (found && !active(found)) {
+      if (found.state === "failed") failed.push(name);
+      else await once(carry, `check ${name}`, () => say.done(outcome(name, found)));
+      continue;
+    }
+    if (!app || (target.kind === "preview" && !app.previews.includes(target.pr))) {
+      await once(carry, `check ${name}`, () => say.done(`${name} was removed, so it is not checked.`));
+      continue;
+    }
+    if (!found) {
+      const check = await newCheck(ctx, app, target, run.by);
+      await ctx.apps.enqueue(check, ctx.self.host);
+      entry.run = check.id;
+    }
+    await say.doing(`${found?.kind === "deploy" ? "Deploying" : "Checking the setup of"} ${name}${checks.length > 1 ? `, ${i + 1} of ${checks.length}` : ""}`);
+    return DEPLOY_LOOK;
+  }
+  if (failed.length) {
+    run.blamed = true;
+    const one = failed.length === 1;
+    throw new SetupError(`${run.instance ? "This instance runs its new version, but " : ""}${list(failed)} ${one ? "is" : "are"} not set up as ${one ? "it" : "they"} should be; ${one ? "its run says" : "their runs say"} why. Once that is fixed, Try again puts ${one ? "it" : "them"} right.`);
+  }
+  if (checks.length) await say.done(run.instance ? "Every app has everything this version gives it." : "Every app on it has everything it needs.");
   return false;
 }

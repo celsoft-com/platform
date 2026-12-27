@@ -187,13 +187,14 @@
               {/snippet}
             </RunSteps>
             {#if missed && active(last)}<p class="body-sm dim">The instance did not answer just now; asking again.</p>{/if}
-            {#each last.deploys ?? [] as d (d.app)}
+            {#each last.deploys ?? [] as d (`${d.app}/${d.pr ?? ''}`)}
+              {@const name = d.pr === undefined ? d.app : `${d.app}, preview ${d.pr}`}
               {#snippet open()}<Button size="sm" variant="quiet" icon="box" onclick={() => go(`/admin/apps/${d.app}`)}>App page</Button>{/snippet}
               <div class="deploy">
                 {#if d.run}
-                  <RunSteps run={d.run} name={d.app} actions={open} />
+                  <RunSteps run={d.run} {name} actions={open} />
                 {:else}
-                  <div class="row left"><span class="mono-sm">{d.app}</span><span class="body-sm dim">{active(last) ? 'Its deploy has not started yet.' : 'Its deploy is on its page.'}</span>{@render open()}</div>
+                  <div class="row left"><span class="mono-sm">{name}</span><span class="body-sm dim">{active(last) ? 'Not started yet.' : 'Its run is on its page.'}</span>{@render open()}</div>
                 {/if}
               </div>
             {/each}

@@ -52,7 +52,8 @@ export interface RunRecord {
 }
 
 export interface RunView extends RunRecord {
-  kind: "deploy" | "cleanup";
+  // A check puts right what an app is missing, and reads as a deploy once it goes on as one.
+  kind: "deploy" | "cleanup" | "check";
   target: { kind: "prod" } | { kind: "preview"; pr: number };
   url?: string;
 }
@@ -60,10 +61,23 @@ export interface RunView extends RunRecord {
 // An update of a Source: the merge, then each app's deploy, or Cloudflare's build of the instance.
 export interface UpdateView extends RunRecord {
   kind: "update";
-  deploys?: { app: string; run?: RunView }[];
+  // Each app's deploy, or the check that brings it, or a preview of it, along.
+  deploys?: { app: string; pr?: number; run?: RunView }[];
+  // Only brings every app to the version the instance runs already.
+  converging?: boolean;
   link?: { label: string; url: string };
   // Set when it takes up what a failed update before it merged.
   again?: string;
+}
+
+// Something wrong now, shown on every page until it is dealt with; src/notices.ts says which are.
+export interface Notice {
+  id: string;
+  title: string;
+  problems: string[];
+  // The run that failed, or that is putting it right, or that just did.
+  run?: RunView | UpdateView;
+  button?: { label: string; route: string; body: Record<string, unknown> };
 }
 
 // A Source: a repo the instance's GitHub App manages, which apps, or the instance itself, deploy.

@@ -1,7 +1,8 @@
 // The admin API for apps: adding one from a Source, its page, deploying it, its secrets and its
 // removal, each scoped to who is asking; and the GitHub events that deploy apps by themselves.
 
-import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source } from "./apps.ts";
+import { factsOf, nameOf, targetKey } from "./app-setup.ts";
+import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
@@ -9,6 +10,7 @@ import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
 import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
+import { active } from "./runs.ts";
 import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
@@ -66,6 +68,42 @@ export const random = (bytes: number) => [...crypto.getRandomValues(new Uint8Arr
 export function newRun(app: string, kind: Run["kind"], target: Run["target"], ref: string, by: string, commit?: string): Run {
   const id = `${Date.now().toString(36)}-${random(4)}`;
   return { id, app, kind, target, ref, ...(commit ? { commit } : {}), by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+}
+
+// A run that compares the app, or one of its previews, with how it should be set up and puts right what is
+// missing; should only a deploy do that, it deploys the commit that runs now.
+export async function newCheck(ctx: AppContext, app: App, target: Target, by: string): Promise<Run> {
+  const deploys = target.kind === "preview" ? (await runsOf(ctx, app, target)).filter((r) => r.kind !== "cleanup") : [];
+  const now = factsOf(app, target) ?? (target.kind === "prod" ? app.deployed : (deploys.at(-1) ?? { ref: `refs/pull/${target.pr}/head`, commit: undefined }));
+  return newRun(app.name, "check", target, now?.ref ?? (await ctx.apps.source(app.source))?.repo.defaultBranch ?? "main", by, now?.commit);
+}
+
+export const runsOf = async (ctx: AppContext, app: App, target: Target) => (await ctx.apps.runs(app.name)).filter((r) => targetKey(r.target) === targetKey(target));
+
+// What puts an app or a preview right: the run that failed again, or, when none did, a check.
+async function repair(ctx: AppContext, app: App, source: Source, target: Target, by: string, done: string[]): Promise<{ run: string }> {
+  const name = nameOf(app.name, target);
+  const runs = await runsOf(ctx, app, target);
+  const going = runs.find(active);
+  if (going) {
+    done.push(`${name} is being worked on already.`);
+    return { run: going.id };
+  }
+  const last = runs.at(-1);
+  if (target.kind === "preview" && !app.previews.includes(target.pr) && last?.state !== "failed") throw new SetupError(`${app.name} has no preview ${target.pr}.`);
+  const again = last?.state === "failed" && last.kind !== "check" ? last : undefined;
+  let run: Run;
+  if (again) {
+    // The newest of its branch, unless it was the commit that runs already being deployed again.
+    const same = again.commit === (factsOf(app, target)?.commit ?? app.deployed?.commit);
+    run = newRun(app.name, again.kind, target, target.kind === "prod" ? source.repo.defaultBranch : again.ref, by, same ? again.commit : undefined);
+    done.push(`Queued ${again.kind === "cleanup" ? "the cleanup" : "a deploy"} of ${name} again.`);
+  } else {
+    run = await newCheck(ctx, app, target, by);
+    done.push(`Queued a check of ${name}, which puts right what is missing.`);
+  }
+  await ctx.apps.enqueue({ ...run, asked: true }, ctx.self.host);
+  return { run: run.id };
 }
 
 export const sees = (who: Viewer, app: App) => who.role !== "app" || app.admins.includes(who.email);
@@ -181,6 +219,12 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);
         await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, who.email), ctx.self.host);
         done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
+      });
+    case "repair":
+      return attempt(async (done) => {
+        if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);
+        if (body.pr !== undefined && !Number.isInteger(body.pr)) throw new SetupError("A preview is named by its pull request's number.");
+        return repair(ctx, app, source, body.pr === undefined ? { kind: "prod" } : { kind: "preview", pr: body.pr as number }, who.email, done);
       });
     case "settings": {
       if (body.takeOver !== undefined && who.role !== "super") return json({ done: [], error: "Only the super admin takes an address over from a Worker outside the instance." }, 403);

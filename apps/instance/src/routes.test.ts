@@ -595,7 +595,7 @@ describe("setup and settings", () => {
     expect((await state()).settings?.admins).toEqual({ emails: ["bob@example.com"] });
 
     const bob = await jwt(cf.keys!, { email: "bob@example.com" });
-    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" }, agents: [] });
+    expect(await answer(request("/admin/api/state", { jwt: bob }))).toEqual({ build: { version: VERSION, deployedAt: SELF.deployedAt }, viewer: { email: "bob@example.com", role: "platform" }, notices: [], agents: [] });
     for (const route of ["token", "github/start", "settings"]) expect((await request(`/admin/api/${route}`, { jwt: bob, json: {} })).status).toBe(403);
 
     await submit("ann@new.example", TOKEN, "/api/reset");
@@ -882,7 +882,7 @@ describe("connector", () => {
 
     await apps.put({ name: "notes", admins: ["carol@example.com"] } as App);
     const carol = await connected(await jwt(cf.keys!, { email: "carol@example.com" }));
-    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_log", "app_settings", "apps", "state"]);
+    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_log", "app_repair", "app_settings", "apps", "state"]);
     expect(await rpc(carol, "tools/call", { name: "sources", arguments: {} })).toMatchObject({ result: { isError: true } });
   });
 

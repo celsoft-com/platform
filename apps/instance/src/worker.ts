@@ -5,14 +5,13 @@ import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
 import { deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
-import { Cloudflare } from "./cloudflare.ts";
-import { secureAccessApp, type Secrets } from "./complete.ts";
+import { runChecks } from "./checks.ts";
+import type { Secrets } from "./complete.ts";
 import { runStep, sameTarget, type Progress, type Run } from "./deploy.ts";
-import { finishAll, type Emptying } from "./emptying.ts";
+import type { Emptying } from "./emptying.ts";
 import { readRelease } from "./release.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
-import { checkUpdates } from "./source-routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
 import { startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
@@ -288,10 +287,6 @@ export default {
   async scheduled(_event, env, ctx) {
     const record = await store(env).get();
     if (record?.state !== "claimed" || !record.host) return;
-    ctx.waitUntil(checkUpdates(context(env, record.host)));
-    if (!env.CLOUDFLARE_API_TOKEN) return;
-    const cf = new Cloudflare(env.CLOUDFLARE_API_TOKEN, fetch, true);
-    ctx.waitUntil(secureAccessApp(cf, record).catch((error) => console.error("securing the Access app's cookie", error)));
-    ctx.waitUntil(finishAll(cf, record.account, apps(env)).catch((error) => console.error("deleting emptied file buckets", error)));
+    ctx.waitUntil(runChecks(context(env, record.host)));
   },
 } satisfies ExportedHandler<Env>;
