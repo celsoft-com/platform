@@ -6,7 +6,7 @@
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
   import { active } from './runs';
-  import { get, post, type SourceRow, type StepResult, type UpdateView } from './api';
+  import { get, LOOKS_MISSED, post, type SourceRow, type StepResult, type UpdateView } from './api';
 
   let { go, returned }: { go: (path: string) => void; returned?: StepResult } = $props();
 
@@ -29,8 +29,14 @@
 
   async function load() {
     const answer = await get<{ sources: SourceRow[]; canAdopt: boolean; owner: string; now: string }>('/admin/api/sources');
-    if ('error' in answer) return (failed = answer.error);
+    if ('error' in answer) {
+      if (!sources || !unanswered(answer)) return (failed = answer.error);
+      clearTimeout(timer);
+      timer = setTimeout(load, 3000);
+      return;
+    }
     failed = '';
+    missed = 0;
     heard(answer.now);
     ({ sources, canAdopt, owner } = answer);
     follow();
@@ -40,19 +46,22 @@
   // While an update is queued or running, its steps appear as they happen, whoever started it.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
-  // Set while a look goes unanswered, as for a moment while the instance restarts.
-  let silent = $state(false);
+  // Looks gone unanswered in a row, as for a moment while the instance restarts.
+  let missed = $state(0);
+  // Whether to look again after this answer, which a lasting one, or too many, is not.
+  const unanswered = (answer: { passing?: boolean }) => !gone && Boolean(answer.passing) && ++missed < LOOKS_MISSED;
   function follow() {
     clearTimeout(timer);
     if (!gone && sources?.some((s) => active(s.last))) timer = setTimeout(look, 3000);
   }
   async function look() {
     let ended = false;
-    let missed = false;
+    let answered = true;
     for (const s of sources!.filter((s) => active(s.last))) {
       const answer = await get<{ runs: UpdateView[]; now: string }>(`/admin/api/sources/${s.name}`);
       if ('error' in answer) {
-        missed = true;
+        if (!unanswered(answer)) return (failed = answer.error);
+        answered = false;
         continue;
       }
       heard(answer.now);
@@ -62,8 +71,8 @@
         if (s.instance && s.last?.state === 'done') restarted = true;
       }
     }
-    silent = missed;
-    if (ended) await load();
+    if (answered) missed = 0;
+    if (ended) return load();
     follow();
   }
   onDestroy(() => ((gone = true), clearTimeout(timer)));
@@ -90,7 +99,7 @@
   // An update that ended well shows for a day; one that did not, until the next.
   const shown = (s: SourceRow) => s.last && (s.last.state !== 'done' || Date.now() - Date.parse(s.last.finishedAt ?? '') < 86_400_000);
   // Merged, but not everything runs it: updating again takes it from there.
-  const unfinished = (s: SourceRow) => !s.available && s.last?.state === 'failed' && s.last.commit;
+  const unfinished = (s: SourceRow) => !s.available && s.last?.state === 'failed' && (s.last.commit || s.last.again);
 
   // Adopting: name the upstream, read what adopting makes, then GitHub asks once to make the repo.
   let adopting = $state(false);
@@ -177,7 +186,7 @@
                 {#if s.instance && restarted}<Button size="sm" icon="refresh-cw" onclick={() => location.reload()}>Reload for its new pages</Button>{/if}
               {/snippet}
             </RunSteps>
-            {#if silent && active(last)}<p class="body-sm dim">The instance did not answer just now; asking again.</p>{/if}
+            {#if missed && active(last)}<p class="body-sm dim">The instance did not answer just now; asking again.</p>{/if}
             {#each last.deploys ?? [] as d (d.app)}
               {#snippet open()}<Button size="sm" variant="quiet" icon="box" onclick={() => go(`/admin/apps/${d.app}`)}>App page</Button>{/snippet}
               <div class="deploy">

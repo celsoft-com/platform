@@ -9,7 +9,7 @@ import { SetupError } from "./cloudflare.ts";
 import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type DeployEnv, type Run } from "./deploy.ts";
 import { checkApp, GitHubRepo, type CloudflareBuild } from "./github.ts";
 import type { Release } from "./release.ts";
-import { active, Reporter, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { active, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
 
 export interface Update extends RunRecord {
@@ -17,7 +17,7 @@ export interface Update extends RunRecord {
   source: string;
   // The instance's own Source, which Cloudflare builds.
   instance?: true;
-  // The commit an update before this one merged and Cloudflare did not get live, to build again.
+  // The commit an update before this one merged and did not get live everywhere, to finish.
   again?: string;
   // The deploys the merge's push started, each app's run once it has one.
   deploys?: { app: string; run?: string }[];
@@ -27,6 +27,8 @@ export interface Update extends RunRecord {
 
 export interface Carry {
   found?: { ref: string; commit: string };
+  // The Source's newest commit before the merge.
+  head?: string;
   // The commit the instance ran when the update started.
   before?: string;
   mergedAt?: number;
@@ -95,7 +97,7 @@ export async function gitInput(ctx: AppContext, { from, into, found, base, by }:
 export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean): Promise<{ update: Update; already: boolean }> {
   const last = (await ctx.apps.updates(source)).at(-1);
   if (last && active(last)) return { update: last, already: true };
-  const again = instance && last?.state === "failed" ? last.commit : undefined;
+  const again = last?.state === "failed" ? (last.commit ?? last.again) : undefined;
   const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
@@ -138,6 +140,7 @@ export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update)
     if (progress.tries > STEP_TRIES) throw new SetupError(`${run.doing?.what ?? "Merging"} was cut off ${STEP_TRIES} times; update again.`);
     return await STEPS[progress.step]!(step);
   } catch (error) {
+    if (retries(error, progress)) throw error;
     await machine.destroy().catch(() => undefined);
     if (!(error instanceof MachineStopped)) throw error;
     progress.restarts = (progress.restarts ?? 0) + 1;
@@ -189,20 +192,24 @@ async function startMachine({ env, run, say, carry }: Step): Promise<true | Wait
 }
 
 async function merge(s: Step): Promise<boolean> {
-  const { ctx, env, run, say, progress, carry, from, into, base } = s;
+  const { ctx, env, run, say, carry, from, into, base } = s;
   const found = carry.found!;
   const target = full(into);
   const version = `${full(from)} ${found.ref}`;
   await say.doing(`Merging ${version} into ${target}`);
   const machine = env.builder(mergeMachine(run));
+  if (!carry.head) {
+    carry.head = await new GitHubRepo(into.owner, into.name, github(ctx), ctx.fetcher).commit(into.defaultBranch);
+    // Kept before the push, so a merge asked for again knows its own work from what was there.
+    await say.doing(`Merging ${version} into ${target}`);
+  }
   const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, run, "Merging", "/git/merge", await gitInput(ctx, { from, into, found, base, by: run.by }));
   if (result.conflicts) throw new SetupError(`${version} changes what ${target} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then update again. Nothing was changed.`);
   await machine.destroy().catch(() => undefined);
   await keep(s, run, { taken: found });
   run.commit = result.commit;
   carry.mergedAt = env.now().getTime();
-  // Cut off after its push, a merge asked for again finds its own work there.
-  const already = result.upToDate === true && progress.tries === 1 && !progress.restarts;
+  const already = result.upToDate === true && result.commit === carry.head;
   if (!already) await say.done(`Merged ${version} into ${target} and pushed it (${short(result.commit)}).`);
   if (run.instance) return !already || alreadyMerged(s);
   const apps = (await ctx.apps.list()).filter((a) => a.source === run.source);
@@ -271,7 +278,10 @@ async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise
       continue;
     }
     const prod = await prodRuns(ctx, app);
-    const found = prod.findLast((r) => r.commit === run.commit) ?? prod.findLast((r) => Date.parse(r.queuedAt) >= carry.mergedAt!);
+    const own = prod.findLastIndex((r) => r.commit === run.commit);
+    // A later deploy has the merge too, so it stands in for one that failed.
+    const later = prod.slice(own + 1).findLast((r) => own >= 0 || Date.parse(r.queuedAt) >= carry.mergedAt!);
+    const found = own >= 0 && (prod[own]!.state !== "failed" || !later) ? prod[own] : later;
     deploys.push({ app, ...(found ? { run: found.id } : {}) });
     if (!found) waiting.push(app);
     else if (active(found)) running.push(app);

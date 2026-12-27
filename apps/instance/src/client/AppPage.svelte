@@ -5,7 +5,7 @@
   import Report from './Report.svelte';
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
-  import { get, post, type AppRow, type RunView, type StepResult } from './api';
+  import { get, LOOKS_MISSED, post, type AppRow, type RunView, type StepResult } from './api';
   import { active, when } from './runs';
 
   let { name, go }: { name: string; go: (path: string) => void } = $props();
@@ -40,13 +40,15 @@
   // What a link from Claude asks the person to confirm here: ?remove, ?address=<new address>, ?retire=<old Worker>.
   const asked = new URLSearchParams(location.search);
 
+  // Looks gone unanswered in a row, as while the instance restarts onto a new version; the runs go on.
+  let missed = 0;
   async function load(first = false) {
     const answer = await get<Page>(`/admin/api/apps/${name}`);
     if ('error' in answer) {
-      // An instance restarting onto a new version may miss one look; the runs go on.
-      if (page && page.runs.some(active)) return void (timer = setTimeout(() => load(), 3000));
+      if (page?.runs.some(active) && answer.passing && ++missed < LOOKS_MISSED) return void (timer = setTimeout(() => load(), 3000));
       return (failed = answer.error);
     }
+    missed = 0;
     heard(answer.now);
     page = answer;
     if (first) {

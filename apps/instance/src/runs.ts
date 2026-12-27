@@ -92,6 +92,9 @@ export interface RunStorage {
   deleteAlarm(): Promise<void>;
 }
 
+// Whether the step that threw this is tried again, so nothing it needs is to be cleaned up.
+export const retries = (error: unknown, { waiting, missed = 0 }: Place) => !(error instanceof SetupError) && Boolean(waiting || passes(error)) && missed + 1 < MISSES;
+
 export interface Runner<R extends RunRecord, P extends Place> {
   // Where a run starts.
   start(): P;
@@ -149,7 +152,10 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
     delete progress.missed;
   } catch (error) {
     if (!(error instanceof SetupError)) console.error(error);
-    if (!(error instanceof SetupError) && (progress.waiting || passes(error)) && (progress.missed = (progress.missed ?? 0) + 1) < MISSES) {
+    if (retries(error, progress)) {
+      progress.missed = (progress.missed ?? 0) + 1;
+      // Tries count what was cut off, which this was not.
+      progress.tries--;
       await write(current);
       return storage.setAlarm(runner.now() + 5_000);
     }

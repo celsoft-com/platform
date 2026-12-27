@@ -195,6 +195,7 @@ export interface AppStore extends EmptyingStore {
   // A Source's updates, the instance's own included, oldest first.
   updates(source: string): Promise<Update[]>;
   enqueueUpdate(update: Update, host: string): Promise<void>;
+  forgetUpdates(source: string): Promise<void>;
   // Keeps an Adopt between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;

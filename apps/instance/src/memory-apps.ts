@@ -74,6 +74,9 @@ export class MemoryApps implements AppStore {
   async updates(source: string) {
     return structuredClone(this.updated.get(source) ?? []);
   }
+  async forgetUpdates(source: string) {
+    this.updated.delete(source);
+  }
   async enqueueUpdate(update: Update) {
     this.updated.set(update.source, [...(this.updated.get(update.source) ?? []).filter((u) => u.state !== "queued"), structuredClone(update)]);
   }

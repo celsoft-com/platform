@@ -11,6 +11,7 @@ import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register,
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
+import { RELEASE_ASSET } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { retire, type RetireEnv } from "./retire.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
@@ -120,6 +121,8 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
   if (pathname.startsWith("/api/")) return json({ error: "Not found." }, 404);
   const skill = ctx.assets && request.method === "GET" ? await skillRoute(pathname, self.host, ctx.assets) : undefined;
   if (skill) return skill;
+  // The Worker's own: which commit an instance runs is not for anyone to read.
+  if (pathname === `/${RELEASE_ASSET}`) return new Response("Not found", { status: 404 });
   const page = ctx.assets ? await ctx.assets.fetch(request) : new Response("Not found", { status: 404 });
   return pathname === ADMIN_PATH || pathname.startsWith(`${ADMIN_PATH}/`) ? unframed(page) : page;
 }

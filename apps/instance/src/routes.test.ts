@@ -210,6 +210,11 @@ describe("unclaimed", () => {
     expect(settings.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
     expect((await request("/api/nothing")).status).toBe(404);
   });
+
+  test("which commit the instance runs is not served to anyone", async () => {
+    const pages = { fetch: async () => Response.json({ commit: "c" }) };
+    expect((await handle(new Request(`https://${HOST}/release.json`), context({ assets: pages }))).status).toBe(404);
+  });
 });
 
 describe("refused tokens", () => {

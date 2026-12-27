@@ -9,7 +9,7 @@ import { SetupError } from "./cloudflare.ts";
 import { claimed } from "./complete.ts";
 import { machineStep, readyMachine } from "./deploy.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
-import { Reporter, type RunRecord } from "./runs.ts";
+import { active, Reporter, type RunRecord } from "./runs.ts";
 import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
 import { full, gitInput, newest, queueUpdate, updateView, type UpdateView } from "./updates.ts";
 
@@ -239,6 +239,8 @@ function queued({ update, already }: Awaited<ReturnType<typeof queueUpdate>>, do
 async function removeSource(ctx: AppContext, source: Source, done: string[]) {
   const apps = (await ctx.apps.list()).filter((a) => a.source === source.name).map((a) => a.name);
   if (apps.length) throw new SetupError(`${apps.join(", ")} ${apps.length === 1 ? "deploys" : "deploy"} ${source.name}; remove ${apps.length === 1 ? "that app" : "those apps"} first.`);
+  if (active((await ctx.apps.updates(source.name)).at(-1))) throw new SetupError(`${source.name} is being updated; remove it once that ends.`);
+  await ctx.apps.forgetUpdates(source.name);
   await ctx.apps.deleteSource(source.name);
   done.push(`The instance no longer manages ${source.repo.owner}/${source.repo.name}; the repo stays on GitHub.`);
 }

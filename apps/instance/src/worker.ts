@@ -180,6 +180,11 @@ export class SourceUpdates extends DurableObject<Env> {
     return runs(this.ctx.storage);
   }
 
+  async forget(): Promise<void> {
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
   async enqueue(update: Update, host: string): Promise<void> {
     await this.ctx.storage.put("host", host);
     await enqueue(this.ctx.storage, update, () => true, await this.ctx.storage.getAlarm(), Date.now());
@@ -250,6 +255,7 @@ function apps(env: Env): AppStore {
     enqueue: (run, host) => runs(run.app).enqueue(run, host),
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
+    forgetUpdates: (source) => updates(source).forget(),
     hold: (key, value) => stub.hold(key, value),
     take: (key) => stub.take(key),
     owns: (resource) => stub.owns(resource),

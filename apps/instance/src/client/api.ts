@@ -11,14 +11,23 @@ export interface StepResult {
   error?: string;
 }
 
-export async function get<T>(path: string): Promise<T | { error: string }> {
+const NO_ANSWER = "The instance did not answer; reload, which may ask you to sign in again.";
+
+// `passing`: the instance did not answer, or not properly, as for a moment while it restarts.
+export async function get<T>(path: string): Promise<T | { error: string; passing?: boolean }> {
   const response = await fetch(path, { headers: { accept: "application/json" } }).catch(() => undefined);
-  if (!response) return { error: "The instance did not answer; check your connection and reload." };
-  return response.json().catch(() => ({ error: `The instance answered ${response.status}; reload to try again.` }));
+  if (!response) return { error: NO_ANSWER, passing: true };
+  const passing = response.status >= 500;
+  const answer = await response.json().catch(() => ({ error: `The instance answered ${response.status}; reload to try again.` }));
+  return passing ? { error: answer.error ?? NO_ANSWER, passing } : answer;
 }
 
+// Looks at a run in a row, 3 seconds apart, that may go unanswered before a page says so and stops.
+export const LOOKS_MISSED = 20;
+
 export async function post<T = StepResult>(path: string, body: unknown): Promise<T & { error?: string }> {
-  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => undefined);
+  if (!response) return { done: [], error: NO_ANSWER } as unknown as T & { error?: string };
   return response.json().catch(() => ({ done: [], error: `The instance answered ${response.status}; try again.` }));
 }
 
@@ -53,6 +62,8 @@ export interface UpdateView extends RunRecord {
   kind: "update";
   deploys?: { app: string; run?: RunView }[];
   link?: { label: string; url: string };
+  // Set when it takes up what a failed update before it merged.
+  again?: string;
 }
 
 // A Source: a repo the instance's GitHub App manages, which apps, or the instance itself, deploy.

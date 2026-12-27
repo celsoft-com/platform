@@ -33,12 +33,15 @@ class FakeGit implements Builder {
   // Which version of the instance it is from.
   version = "machine-2";
   merges = 0;
+  // How many merges find the machine shutting down.
+  stopped = 0;
   answer: Record<string, unknown> = { commit: MERGED };
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/start") return new Response("started");
     if (pathname === "/") return Response.json({ ok: true, version: this.version });
     this.received[pathname] = JSON.parse(await request.text());
+    if (this.stopped-- > 0) return Response.json({ error: "the machine is shutting down", stopped: true }, { status: 503 });
     this.merges++;
     return Response.json(this.answer);
   }
@@ -61,6 +64,8 @@ let checks: Record<string, Record<string, unknown>>;
 // Which commits hold which, each a "holder>held"; and the commits pushed to build again.
 let holds: Set<string>;
 let recommits: string[];
+// The newest commit of a Source's repo, where it matters.
+let heads: Record<string, string>;
 let release: Release;
 let clock: number;
 // Each upstream's latest release and its commit.
@@ -114,6 +119,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(url.pathname))) return appOn.has(m[1]!) ? Response.json({ id: 5, permissions: granted }) : Response.json({ message: "Not Found" }, { status: 404 });
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/releases\/latest$/.exec(url.pathname))) return releases[m[1]!] ? Response.json({ tag_name: releases[m[1]!]!.tag }) : new Response(null, { status: 404 });
+    if ((m = /^\/repos\/([^/]+\/[^/]+)\/commits\/main$/.exec(url.pathname)) && heads[m[1]!]) return new Response(heads[m[1]!]);
     if ((m = /^\/repos\/([^/]+\/[^/]+)\/commits\/([^/]+)$/.exec(url.pathname))) return new Response(Object.values(releases).find((r) => r.tag === m![2])?.commit ?? V1);
     if ((m = /^\/repos\/([^/]+)\/([^/]+)$/.exec(url.pathname))) {
       const found = repos.get(`${m[1]}/${m[2]}`);
@@ -189,6 +195,7 @@ beforeEach(() => {
   checks = {};
   holds = new Set();
   recommits = [];
+  heads = {};
   release = { commit: OLD, machine: "machine-2" };
   clock = Date.now();
   storage = new MemoryStorage();
@@ -384,6 +391,7 @@ describe("updating a Source", () => {
     expect(await drive("pages-deployed")).toMatchObject({ state: "failed", error: expect.stringContaining("blog did not deploy") });
 
     git.answer = { commit: MERGED, upToDate: true };
+    heads["acme/pages-deployed"] = MERGED;
     await call(SUPER, "pages-deployed/update", {});
     const again = await drive("pages-deployed", 3);
     expect(again.done.slice(-2)).toEqual(["acme/pages-deployed already has celsoft-com/pages v2.", "Queued a deploy of blog, which does not run it yet."]);
@@ -392,6 +400,7 @@ describe("updating a Source", () => {
 
   test("with every app on the newest already, an update ends there", async () => {
     git.answer = { commit: MERGED, upToDate: true };
+    heads["acme/pages-deployed"] = MERGED;
     await apps.patch("blog", { deployed: { ref: "main", commit: MERGED, at: "" } });
     await call(SUPER, "pages-deployed/update", {});
     expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: expect.arrayContaining(["acme/pages-deployed already has celsoft-com/pages v2, and every app on it runs it."]) });
@@ -406,6 +415,36 @@ describe("updating a Source", () => {
     const update = await drive("pages-deployed", 1);
     expect(apps.queued).toEqual([expect.objectContaining({ app: "blog", commit: MERGED })]);
     expect(update.done.at(-1)).toContain("blog's deploy was queued here");
+  });
+
+  test("an app whose deploy failed but was deployed again since, as from a pushed fix, counts as deployed", async () => {
+    await call(SUPER, "pages-deployed/update", {});
+    await drive("pages-deployed", 3);
+    const fix = pushed({ id: "fix", commit: "9".repeat(40), state: "running" });
+    deployed(pushed({ state: "failed", error: "nope" }), fix);
+    expect(await drive("pages-deployed", 1)).toMatchObject({ state: "running", deploys: [{ app: "blog", run: "fix" }] });
+    deployed(pushed({ state: "failed", error: "nope" }), { ...fix, state: "done" });
+    expect((await drive("pages-deployed")).state).toBe("done");
+  });
+
+  test("a merge asked for again after its machine was shut down knows its own push from what was there before", async () => {
+    await call(SUPER, "pages-deployed/update", {});
+    git.stopped = 1;
+    await drive("pages-deployed", 4);
+    git.answer = { commit: MERGED, upToDate: true };
+    const update = await drive("pages-deployed", 1);
+    expect(update.done.at(-1)).toBe("Merged celsoft-com/pages v2 into acme/pages-deployed and pushed it (ccccccc).");
+    expect(update.deploys).toEqual([{ app: "blog" }]);
+  });
+
+  test("a Source removed takes its updates with it, and is not removed while one runs", async () => {
+    await apps.delete("blog");
+    await call(SUPER, "pages-deployed/update", {});
+    expect((await call(SUPER, "pages-deployed/remove", {})).body.error).toContain("is being updated");
+    git.answer = { conflicts: ["a"] };
+    await drive("pages-deployed");
+    expect((await call(SUPER, "pages-deployed/remove", {})).body.error).toBeUndefined();
+    expect(await apps.updates("pages-deployed")).toEqual([]);
   });
 
   test("asked for twice, it updates once", async () => {
@@ -439,6 +478,12 @@ describe("updating the instance", () => {
     record.available = { ref: "v2", commit: V2 };
     releases["celsoft-com/platform"] = { tag: "v2", commit: V2 };
   });
+
+  // The repo has the newest merged already.
+  const already = () => {
+    git.answer = { commit: MERGED, upToDate: true };
+    heads["acme/platform-deployed"] = MERGED;
+  };
 
   // To the first look at Cloudflare's build.
   async function merged() {
@@ -493,7 +538,7 @@ describe("updating the instance", () => {
     expect(failed).toMatchObject({ state: "failed", stopped: "Cloudflare is building and deploying it", log: ["Error: no space left on device"], link: { label: "Open the build", url: "https://dash.cloudflare.com/build/1" } });
     expect(failed.error).toContain("Cloudflare's build of ccccccc failed, so this instance still runs the version before. What Cloudflare said of it is below");
 
-    git.answer = { commit: MERGED, upToDate: true };
+    already();
     const [one, two] = await Promise.all([call(SUPER, `${NAME}/update`, {}), call(SUPER, `${NAME}/update`, {})]);
     expect([one.body.error, two.body.error]).toEqual([undefined, undefined]);
     expect(await drive(NAME, 4)).toMatchObject({ commit: AGAIN, done: expect.arrayContaining(["Pushed fffffff, the same files again, so Cloudflare builds them again."]) });
@@ -502,6 +547,24 @@ describe("updating the instance", () => {
     checks[AGAIN] = { status: "completed", conclusion: "success" };
     release = { commit: AGAIN, machine: "machine-2" };
     expect((await drive(NAME)).state).toBe("done");
+    expect(recommits).toEqual([MERGED]);
+  });
+
+  test("Try again still finishes the merge after a try that failed before it, and after its machine was shut down", async () => {
+    await merged();
+    checks[MERGED] = { status: "completed", conclusion: "failure" };
+    await drive(NAME);
+    already();
+    const upstream = releases["celsoft-com/platform"]!;
+    repos.delete("celsoft-com/platform");
+    delete releases["celsoft-com/platform"];
+    await call(SUPER, `${NAME}/update`, {});
+    expect(await drive(NAME)).toMatchObject({ state: "failed", again: MERGED });
+
+    releases["celsoft-com/platform"] = upstream;
+    git.stopped = 1;
+    await call(SUPER, `${NAME}/update`, {});
+    expect(await drive(NAME, 5)).toMatchObject({ state: "running", commit: AGAIN });
     expect(recommits).toEqual([MERGED]);
   });
 
@@ -514,7 +577,7 @@ describe("updating the instance", () => {
   });
 
   test("on the newest already, from a commit that holds it, it only checks the build machine", async () => {
-    git.answer = { commit: MERGED, upToDate: true };
+    already();
     holds.add(`${OLD}>${MERGED}`);
     await call(SUPER, `${NAME}/update`, {});
     const update = await drive(NAME, 4);
@@ -543,7 +606,7 @@ describe("updating the instance", () => {
     clock += BUILD_WAIT_MS;
     expect(await drive(NAME)).toMatchObject({ state: "failed", error: expect.stringContaining("The new version has not shown up 45 minutes after the merge") });
 
-    git.answer = { commit: MERGED, upToDate: true };
+    already();
     await merged();
     checks[AGAIN] = { status: "completed", conclusion: "success" };
     await drive(NAME, 1);

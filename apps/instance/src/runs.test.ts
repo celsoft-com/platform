@@ -135,6 +135,8 @@ describe("runs, one step to an alarm", () => {
     };
     for (let i = 0; i < 6; i++) await advance(storage, runner());
     expect((await runs(storage))[0]).toMatchObject({ state: "done", done: ["step 0", "step 1", "step 2"] });
+    // None of them counted as a step cut off at its 15 minutes.
+    expect(asked.every(({ tries }) => tries === 1)).toBe(true);
 
     await enqueue(storage, run("r2"), null, NOW);
     step = async () => {

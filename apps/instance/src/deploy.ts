@@ -9,7 +9,7 @@ import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
-import { Reporter, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
@@ -157,6 +157,7 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     }
     return progress.step < LAST_STEP;
   } catch (error) {
+    if (retries(error, progress)) throw error;
     if (run.commit) await source.status(run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
     if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
     throw error;
@@ -346,7 +347,11 @@ async function takeAddress(env: DeployEnv, hostname: string, held: { id: string;
 // Cloudflare is still placing its image: wait for it to answer before the first step.
 async function started(env: DeployEnv, machine: Builder, again: string): Promise<void> {
   if (env.script) {
-    const found = await machineProblem(env.cf, env.account, env.script);
+    // Cloudflare's API failing for a moment says nothing of the machine, which starting it does.
+    const found = await machineProblem(env.cf, env.account, env.script).catch((error: unknown) => {
+      if (error instanceof CloudflareFailure && (error.status === 429 || error.status >= 500)) return undefined;
+      throw error;
+    });
     if (found?.missing) throw new SetupError(found.problem);
   }
   const deadline = env.now().getTime() + 6 * 60_000;

@@ -646,6 +646,18 @@ describe("steps across alarms", () => {
     await expect(deploy(later, APP, run({ id: "r2" }), async () => {})).rejects.toThrow("Cloudflare has not brought this version of the instance its build machine in 30 minutes");
   });
 
+  test("Cloudflare's API failing for a moment, or the instance restarting, while a run waits for its machine does not fail it", async () => {
+    const failing = world.fetch;
+    world.fetch = async (input, init) => (String(input).includes("/durable_objects/namespaces") ? Response.json({ success: false, errors: [{ message: "busy" }] }, { status: 503 }) : failing(input, init));
+    const r = run();
+    await deploy(env({ script: "platform" }), APP, r, async () => {});
+    expect(r.url).toBe("https://pages.acme.dev");
+
+    const reset = Object.assign(new Error("reset"), { durableObjectReset: true });
+    await expect(runStep(env({ machine: async () => Promise.reject(reset) }), APP, run({ commit: COMMIT }), async () => {}, { step: 1, tries: 1, carry: {}, patch: {} })).rejects.toBe(reset);
+    expect(world.calls.filter((c) => c.url.pathname.includes("/statuses/") && JSON.stringify(c).includes("failure"))).toEqual([]);
+  });
+
   test("a run whose instance is updated midway starts over on the new version's machine", async () => {
     builder.versions = ["new", "old", "new"];
     const r = run();
