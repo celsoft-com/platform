@@ -58,6 +58,12 @@ export async function mcpGrant(db: Db, clientId: string, userId: string): Promis
   return { cap: LEVELS.includes(row.cap as Level) ? (row.cap as Level) : undefined };
 }
 
+// Ends one client's access for a person, or every client's: the consent, its level, and every token.
+export async function endConnections(db: Pick<Db, "execute">, userId: string, clientId?: string): Promise<void> {
+  const which = clientId === undefined ? sql`user_id = ${userId}::uuid` : sql`user_id = ${userId}::uuid and client_id = ${clientId}`;
+  for (const table of ["oauth_consent", "mcp_cap", "oauth_access_token", "oauth_refresh_token"]) await db.execute(sql`delete from ${sql.identifier(table)} where ${which}`);
+}
+
 export interface ConnectedApp extends ConsentClient {
   id: string;
   cap: Level;
@@ -85,11 +91,7 @@ export function createConnections(db: Db, userId: string): Connections {
       await db.transaction(async (tx) => {
         const [consent] = await rows<{ client_id: string }>(tx, sql`delete from oauth_consent where id = ${id}::uuid and user_id = ${userId}::uuid returning client_id`);
         if (!consent) throw notFound();
-        const client = consent.client_id;
-        await tx.execute(sql`delete from oauth_consent where client_id = ${client} and user_id = ${userId}::uuid`);
-        await tx.execute(sql`delete from mcp_cap where client_id = ${client} and user_id = ${userId}::uuid`);
-        await tx.execute(sql`delete from oauth_access_token where client_id = ${client} and user_id = ${userId}::uuid`);
-        await tx.execute(sql`delete from oauth_refresh_token where client_id = ${client} and user_id = ${userId}::uuid`);
+        await endConnections(tx, userId, consent.client_id);
       });
     },
   };

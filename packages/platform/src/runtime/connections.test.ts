@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { freshDatabase } from "../../test/database.js";
 import { describeClient } from "./connections.js";
+import type { EmailMessage } from "./email.js";
 import { endpoint } from "./endpoints.js";
 import { defineApp } from "./index.js";
 
@@ -12,6 +13,7 @@ import { defineApp } from "./index.js";
 
 const { url } = await freshDatabase();
 const ran: string[] = [];
+const outbox: EmailMessage[] = [];
 
 const app = defineApp(undefined, {
   pool: (connectionString) => new Pool({ connectionString, max: 2 }),
@@ -29,6 +31,7 @@ const env = {
   APP_NAME: "test",
   MCP: "on",
   EMAIL_MODE: "capture",
+  EMAIL_OUTBOX: outbox,
 };
 const ctx = { waitUntil: () => {} };
 const RESOURCE = "https://app.test/mcp";
@@ -157,9 +160,25 @@ describe("MCP connections", () => {
     expect((await tool(client.access, "readNote")).status).toBe(401);
   });
 
+  it("a password reset ends every client the person connected at once, and nobody else's", async () => {
+    const email = `${randomUUID()}@example.com`;
+    const { cookie } = await send("/api/auth/sign-up/email", { body: { name: "Pat", email, password: "a-long-password-1" } });
+    const [mine, theirs] = [await connect(cookie, "manage"), await connect(await person(), "manage")];
+    outbox.length = 0;
+    await send("/api/auth/request-password-reset", { body: { email, redirectTo: "/reset" } });
+    const token = /reset-password\/([^?\s]+)/.exec(outbox.find((m) => m.to === email)!.text)![1]!;
+    expect((await tool(mine.access, "readNote")).status).toBe(200);
+    expect((await send("/api/auth/reset-password", { body: { token, newPassword: "a-long-password-2" } })).status).toBe(200);
+    expect((await tool(mine.access, "readNote")).status).toBe(401);
+    expect((await refresh(mine.clientId, mine.refresh)).status).toBe(400);
+    expect((await tool(theirs.access, "readNote")).status).toBe(200);
+    expect((await refresh(theirs.clientId, theirs.refresh)).status).toBe(200);
+  });
+
   it("the connected apps screen is served while MCP is on", async () => {
     const page = await raw("/connected-apps");
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("Connected apps");
+    expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
   });
 });

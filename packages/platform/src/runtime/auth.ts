@@ -17,6 +17,7 @@ import { readJsonBody } from "./shared.js";
 import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
 import { AUTH_COOKIES, cookiePrefix } from "./cookies.js";
+import { endConnections } from "./connections.js";
 
 export const AUTH_PATH = "/api/auth";
 export const TOKEN_DAYS = 90;
@@ -68,8 +69,13 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
       // session therefore keeps working until this copy expires.
       cookieCache: { enabled: true, maxAge: 60 },
     },
+    // Reset tokens and the like are kept only as hashes, so reading the database resets no password.
+    verification: { storeIdentifier: "hashed" },
     emailAndPassword: {
       enabled: true,
+      revokeSessionsOnPasswordReset: true,
+      // An MCP client's tokens outlive the session they were issued in, so they end here.
+      onPasswordReset: async ({ user }) => endConnections(db, user.id),
       requireEmailVerification: requireVerification,
       // A refused sign-up answers like a sign-up that worked, as Better Auth already does for an
       // address with an account, so the answer never tells who is invited; the admin plugin's
