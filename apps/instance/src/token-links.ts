@@ -9,6 +9,7 @@ const KEYS = [
   { key: "1e13c5124ca64b72b1969a67e8829049", type: "edit" }, // Access: Apps and Policies Write
   { key: "721b2f51fba74871bd361de65aeb7e03", type: "edit" }, // Hyperdrive Write
   { key: "bf7481a1826f439697cb59a20b22293e", type: "edit" }, // Workers R2 Storage Write
+  { key: "cfd39eebc07c4e3ea849e4b3d2644637", type: "read" }, // Workers Containers Read
   { key: "c8fed203ed3043cba015a93ad1616f1f", type: "read" }, // Zone Read
   { key: "4755a26eedb94da69e1066d98aa820be", type: "edit" }, // DNS Write
   { key: "28f4b596e7d643029c524985477ae49a", type: "edit" }, // Workers Routes Write

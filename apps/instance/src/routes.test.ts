@@ -200,6 +200,7 @@ describe("unclaimed", () => {
     expect(state.tokenUrl).toContain("permissionGroupKeys");
     expect(state.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS), ...Object.values(SETUP_PERMISSIONS)]);
     expect(state.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
+    expect(state.tokenUrl).toContain("cfd39eebc07c4e3ea849e4b3d2644637");
     expect(state.tokenUrl).toContain(ORGANIZATIONS_KEY);
   });
 
@@ -443,6 +444,7 @@ describe("setup and settings", () => {
     const s = await state();
     expect(s.setup).toEqual({ tokenWorks: true, setupToken: true, github: undefined });
     expect(s.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
+    expect(s.tokenUrl).toContain("cfd39eebc07c4e3ea849e4b3d2644637");
     expect(s.tokenUrl).not.toContain(ORGANIZATIONS_KEY);
     expect(s.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)]);
     expect((await answer(admin("token", { token: TOKEN }))).error).toContain("This is the setup token");
