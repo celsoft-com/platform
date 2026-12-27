@@ -5,7 +5,7 @@ import { experimental_ZodSmartCoercionPlugin, ZodToJsonSchemaConverter } from "@
 import { z } from "zod";
 import { LEVELS, rank, requireCap, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
-import { apiInput, bodyLimit, largestFile, openFiles, takesFiles } from "./upload.js";
+import { apiInput, filesLimit, largestFile, MAX_UPLOAD, openFiles, takesFiles } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
 import { limitBody, MAX_BODY } from "./guard.js";
 import { CREATE_UPLOAD, CreatedUpload, MAX_HELD_FILES, NewUpload, UPLOADS_PATH, type HeldUploads } from "./held-uploads.js";
@@ -36,6 +36,9 @@ export interface EndpointDefinition<Input extends z.ZodType, Output extends z.Zo
   // goes out: "all" clears every page, a list or a function of the input and output names paths,
   // and [] empties none. Without it, the app's `invalidates` applies to every endpoint but a GET.
   invalidates?: Invalidates<z.output<Input>, z.input<Output>>;
+  // The most a call may send beside its files, in bytes, over the API and MCP alike; 1 MB by
+  // default, at most 100 MB. A larger one is refused before the function runs.
+  maxBody?: number;
 }
 
 export type Invalidates<In = any, Out = any> = "all" | readonly string[] | ((input: In, output: Out) => readonly string[] | Promise<readonly string[]>);
@@ -60,8 +63,13 @@ export function endpoint<Input extends z.ZodType, Output extends z.ZodType, App 
   const what = definition.path ? `the endpoint at ${definition.path}` : "an endpoint";
   checkAccessDeclaration(definition.access, shape && Object.keys(shape), what);
   checkInvalidates(definition.invalidates, what);
+  const { maxBody } = definition;
+  if (maxBody !== undefined && (!Number.isInteger(maxBody) || maxBody < 1 || maxBody > MAX_UPLOAD)) throw new Error(`${what}'s maxBody is a whole number of bytes from 1 to ${MAX_UPLOAD} (100 MB); got ${maxBody}`);
   return { ...definition, handler };
 }
+
+// The most one call to an endpoint may send through a door, its files included.
+export const callLimit = (e: { input: z.ZodType; maxBody?: number }, door: Door): number => filesLimit(e.input, door === "mcp") + (e.maxBody ?? MAX_BODY);
 
 // The endpoints that say nothing about access, which an app with access on refuses to serve.
 export function undeclaredAccess(endpoints: Record<string, { access?: unknown }>): string[] {
@@ -309,8 +317,7 @@ export function apiHandler<App>(endpoints: Record<string, Endpoint<z.ZodType, z.
   const routes = apiRoutes(endpoints);
   const names = Object.keys(routes);
   if (names.length === 0) return undefined;
-  // Each endpoint refuses a body over its limit: its files' limits for one taking files, else MAX_BODY.
-  const limits = names.map((name) => ({ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: bodyLimit(endpoints[name]!.input) ?? MAX_BODY }));
+  const limits = names.map((name) => ({ method: routes[name]!.method, pattern: pathPattern(routes[name]!.path), bytes: callLimit(endpoints[name]!, "api") }));
 
   const router = apiRouter(endpoints, routes);
   let document: Promise<Record<string, unknown>> | undefined;

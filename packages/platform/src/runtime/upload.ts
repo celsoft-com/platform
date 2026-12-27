@@ -93,16 +93,16 @@ export const takesFiles = (input: z.ZodType): boolean => uploadFieldsOf(input).l
 // The largest file any of the input's upload fields takes; 0 without one.
 export const largestFile = (input: z.ZodType): number => Math.max(0, ...uploadFieldsOf(input).map(([, f]) => f.limits.maxBytes));
 
-// The most a request body to an endpoint may be, or undefined when it takes no files: its files,
-// which together are at most what a Worker's request may hold, plus room for its other fields. A
-// larger body is refused before it is read.
-export function bodyLimit(input: z.ZodType): number | undefined {
-  const fields = uploadFieldsOf(input);
-  if (fields.length === 0) return undefined;
-  return fields.reduce((sum, [, { limits, list }]) => sum + (list ? Math.max(limits.maxBytes, Math.min(limits.maxBytes * list.max, MAX_UPLOAD)) : limits.maxBytes), 0) + 1024 * 1024;
-}
-
 const base64Length = (bytes: number) => Math.ceil(bytes / 3) * 4;
+
+// The most an endpoint's files may add to a call's body, 0 when it takes none: each list together at
+// most what a Worker's request may hold, and over MCP each file as base64.
+export function filesLimit(input: z.ZodType, overMcp = false): number {
+  return uploadFieldsOf(input).reduce((sum, [, { limits, list }]) => {
+    const each = overMcp ? base64Length(Math.min(limits.maxBytes, MAX_MCP_UPLOAD)) : limits.maxBytes;
+    return sum + (list ? Math.max(each, Math.min(each * list.max, MAX_UPLOAD)) : each);
+  }, 0);
+}
 
 // A file sent ahead with create_upload, by its id.
 const HeldId = z.object({ upload: z.uuid() });

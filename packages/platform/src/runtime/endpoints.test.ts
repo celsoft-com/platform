@@ -74,6 +74,29 @@ describe("endpoints over the API", () => {
     expect(await handled.text()).toBe("handler");
   });
 
+  it("takes a body up to the endpoint's own maxBody, and refuses one over it", async () => {
+    const own = defineApp(undefined, {
+      endpoints: {
+        publish: endpoint({ method: "POST", path: "/api/public/publish", input: z.object({ html: z.string() }), output: z.object({ length: z.number() }), access: "anon", maxBody: 2 * 1024 * 1024 }, ({ html }) => ({ length: html.length })),
+        rename: endpoint({ method: "POST", path: "/api/public/rename", input: z.object({ html: z.string() }), output: z.object({}), access: "anon", maxBody: 100 }, () => ({})),
+      },
+    });
+    const post = async (path: string, length: number) => {
+      const response = await own.fetch(new Request(`https://x/api/public/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ html: "x".repeat(length) }) }), {}, ctx);
+      return { status: response.status, body: await response.json() };
+    };
+    expect(await post("publish", 1.5 * 1024 * 1024)).toEqual({ status: 200, body: { length: 1.5 * 1024 * 1024 } });
+    expect(await post("publish", 2 * 1024 * 1024)).toEqual({ status: 413, body: { error: "the request is over 2 MB; this endpoint takes up to 2 MB" } });
+    expect((await post("rename", 80)).status).toBe(200);
+    expect((await post("rename", 100)).status).toBe(413);
+  });
+
+  it("refuses a maxBody that is no size a request can have", () => {
+    for (const maxBody of [0, 1.5, 100 * 1024 * 1024 + 1]) {
+      expect(() => endpoint({ method: "POST", path: "/api/x", input: z.object({}), output: z.object({}), maxBody }, () => ({}))).toThrow(/the endpoint at \/api\/x's maxBody is a whole number of bytes from 1 to 104857600/);
+    }
+  });
+
   it("turns EndpointError into its status and message", async () => {
     expect(await call("/api/public/notes/404")).toMatchObject({ status: 404, body: { error: "note not found" } });
   });

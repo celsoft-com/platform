@@ -82,7 +82,7 @@ export async function rateLimited(request: Request, pathname: string, limiter: R
   return !(await limiter.limit({ key: `${pathname}:${subject}` })).success;
 }
 
-// The largest body an endpoint without uploads takes, and one of the platform's own routes.
+// The largest body an endpoint takes beside its files unless it names its own, and one of the platform's own routes.
 export const MAX_BODY = 1024 * 1024;
 export const MAX_PLATFORM_BODY = 64 * 1024;
 

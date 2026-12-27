@@ -128,6 +128,7 @@ flowchart LR
    - **Larger files:** the platform adds `create_upload`, which gives an AI client or a script a one-use URL to send each file to with `curl -T`; the endpoint is then called with `{ upload: "<id>" }` in the file's place, and its handler sees no difference.
    - **Who may send ahead:** only someone who could call one of the app's upload endpoints: with `{ level }`, anyone signed in; when all of them check a point, whoever has that level on some point. One person may have 1 GB waiting, and the whole app 10 GB.
    - **Private until used:** only the user who created an upload can use it, nothing ever reads it back, and it is deleted once used or after an hour.
+   - **Other input:** a call sends up to 1 MB beside its files, over the API and MCP alike, unless the endpoint names more with `maxBody`, up to 100 MB.
 9. **Private by default:** every `/api/*` path needs a signed-in user, except `/api/auth/`, `/api/public/` and `/api/live/`.
 10. **`app`:** `db`, `auth`, `session()`, `requireUser()`, `files`, `email`, `live`, `cache`, `routes`, `cap`, `env` and `waitUntil`, each created on first use.
 11. **Link checks:** `app.routes.serves("/about")` says what answers a GET of a path: `"platform"`, `"page"`, `"endpoint"`, `"file"`, `"fallback"` (index.html, with `spa`) or `null` for a 404; it sends no request.
