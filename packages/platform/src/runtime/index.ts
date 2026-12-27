@@ -12,7 +12,7 @@ import { apiHandler, createUploadEndpoint, getMatcher, heldUploads, holdUploads,
 import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings, type FilesBucket } from "./files.js";
-import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, type HeldUploadsPlace } from "./held-uploads.js";
+import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, uploadsBucket, type HeldUploadsPlace } from "./held-uploads.js";
 import { isCrossSiteForm, needsSession, rateLimited, type RateLimiter } from "./guard.js";
 import { callerAddress, guardTokenRoutes, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
@@ -346,7 +346,8 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
   trace?: Trace,
 ): RequestResources<Env, Schema> {
   // The bucket uploads are held in never reaches app code, which gets `env` as app.env.
-  const { UPLOADS: held, ...rest } = bindings as Env & UploadsBinding;
+  const held = uploadsBucket(bindings as UploadsBinding);
+  const { UPLOADS: _held, ...rest } = bindings as Env & UploadsBinding;
   const env = rest as unknown as Env;
   const openPool = options.pool ?? defaultPool;
   const origin = env.APP_URL ?? new URL(request.url).origin;

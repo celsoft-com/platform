@@ -208,7 +208,7 @@ describe("live routes", () => {
 });
 
 describe("entryModule", () => {
-  it("exports the app's handler and its room class, and hands it the frontend's files", () => {
-    expect(entryModule("src/worker.ts", ["index.html"])).toContain('import app from "../src/worker.ts";\napp.staticFiles = ["index.html"];\nexport default app;\nexport const LiveRoom = app.LiveRoom;');
+  it("exports the app's handler and its room class, hands it the frontend's files, and takes the uploads bucket before the app's code runs", () => {
+    expect(entryModule("src/worker.ts", ["index.html"])).toContain('import "@celsoft/platform/worker-entry";\nimport app from "../src/worker.ts";\napp.staticFiles = ["index.html"];\nexport default app;\nexport const LiveRoom = app.LiveRoom;');
   });
 });

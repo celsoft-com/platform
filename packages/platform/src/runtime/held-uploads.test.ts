@@ -252,6 +252,10 @@ describe("Held uploads", () => {
     expect(only("write")).toEqual({ level: "write" });
     expect(only("read")).toEqual({ level: "read" });
     expect(createUploadEndpoint({ read: endpoints.read })).toBeUndefined();
+    const taking = (serve: ("api" | "mcp")[], level: "create" | "manage") => endpoint({ serve, description: "d", method: "POST", path: `/api/${level}`, input: z.object({ file: upload() }), output: z.string(), access: { level } }, () => "");
+    // No API token reaches an endpoint only on MCP, so it opens nothing to a weak one.
+    expect(createUploadEndpoint({ a: taking(["mcp"], "create"), b: taking(["api"], "manage") })).toMatchObject({ serve: ["api", "mcp"], access: { level: "manage" } });
+    expect(createUploadEndpoint({ a: taking(["mcp"], "create") })).toMatchObject({ serve: ["mcp"], access: { level: "create" } });
     expect(() => createUploadEndpoint({ create_upload: endpoints.picture })).toThrow(/another name/);
   });
 
@@ -261,7 +265,7 @@ describe("Held uploads", () => {
     expect((await put(body.uploads[0].url, "1", { headers: { "content-type": "text/plain", authorization: "Bearer nonsense" } })).status).toBe(200);
     await post("/api/publish", { folder: "x", files: [{ upload: body.uploads[0].upload }] }, p);
     expect((await files.get("x/icons/a.js"))!.httpMetadata).toEqual({ contentType: "text/javascript" });
-    for (const bad of [{ type: "" }, { type: "text/html\r\nx: y" }, { name: "" }, { name: "a\nb" }, { bytes: -1 }, { bytes: 1.5 }, { sha256: "abc" }]) {
+    for (const bad of [{ type: "" }, { type: "text/html\r\nx: y" }, { type: "text/html\n;\na=b" }, { name: "" }, { name: "a\nb" }, { bytes: -1 }, { bytes: 1.5 }, { sha256: "abc" }]) {
       expect((await create(p, [{ ...about("a.txt", "text/plain", "x"), ...bad }])).status, JSON.stringify(bad)).toBe(400);
     }
     const { sha256: _, ...unhashed } = about("a.txt", "text/plain", "x");
@@ -376,6 +380,21 @@ describe("Held uploads", () => {
     expect((await post("/api/publish", { folder: "x", files: [{ upload: id }] }, p)).status).toBe(200);
     held.delete = remove;
     expect((await post("/api/publish", { folder: "y", files: [{ upload: id }] }, p)).status).toBe(404);
+  });
+
+  it("H26: a PUT whose storing failed after the bucket had the file leaves nothing held", async () => {
+    const p = await person();
+    const { body } = await create(p, [about("a.txt", "text/plain", "hello")]);
+    const store = held.put;
+    held.put = async (...args) => {
+      await store.apply(held, args);
+      throw new Error("the answer was lost");
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(put(body.uploads[0].url, "hello")).rejects.toThrow("the answer was lost");
+    held.put = store;
+    expect(await heldKeys()).toEqual([]);
+    expect((await put(body.uploads[0].url, "hello")).status).toBe(200);
   });
 
   it("H21: an empty file goes the same way", async () => {

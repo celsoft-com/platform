@@ -94,17 +94,20 @@ export const holdUploads = (app: object, held: HeldUploads) => void heldBy.set(a
 export const heldUploads = (app: object) => heldBy.get(app);
 
 // The endpoint an app that takes files gets with them, which creates uploads for its callers, or
-// undefined for an app that takes none. It needs someone signed in, and an API token capped high
-// enough for one of the app's own upload endpoints: one too weak to upload cannot start one either.
+// undefined for an app that takes none. It is served where the app itself takes files, and needs
+// someone signed in, and an API token capped high enough for one of the upload endpoints a token can
+// call: one too weak to upload cannot start one either.
 export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any, any>>): Endpoint<any, any, any> | undefined {
   const taking = Object.values(endpoints).filter((e) => takesFiles(e.input));
   if (taking.length === 0) return undefined;
   if (endpoints[CREATE_UPLOAD]) throw new Error(`the platform provides ${CREATE_UPLOAD} to an app that takes files; give the app's own endpoint another name`);
-  const level = LEVELS[Math.min(...taking.map((e) => (typeof e.access === "object" ? rank(e.access.level) : 1))) - 1]!;
+  const overApi = taking.filter(servesApi);
+  const overMcp = taking.some((e) => e.serve?.includes("mcp"));
+  const level = LEVELS[Math.min(...(overApi.length > 0 ? overApi : taking).map((e) => (typeof e.access === "object" ? rank(e.access.level) : 1))) - 1]!;
   const maxBytes = Math.max(...taking.map((e) => largestFile(e.input)));
   return endpoint(
     {
-      serve: taking.some((e) => e.serve?.includes("mcp")) ? ["api", "mcp"] : ["api"],
+      serve: [...(overApi.length > 0 ? ["api" as const] : []), ...(overMcp ? ["mcp" as const] : [])],
       method: "POST",
       path: UPLOADS_PATH,
       description: `Get a one-use URL for each file to send it straight from disk, for a file too large to put in a tool call as base64. Up to ${maxBytes} bytes a file and ${MAX_HELD_FILES} files. Then, within 15 minutes, send each with \`curl -T <file> "<url>"\`, which needs no header and answers with its bytes and sha256. Nothing is published by that: within an hour, call the tool that takes the file and pass { "upload": "<id>" } in its place.`,

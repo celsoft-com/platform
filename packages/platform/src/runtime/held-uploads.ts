@@ -35,10 +35,15 @@ export const UPLOAD_STATEMENTS = [
   sql`create index if not exists platform_upload_created_idx on platform_upload (created_at)`,
 ];
 
+// The bucket as the deployed Worker's entry took it out of the bindings; tests pass it as one.
+let kept: FilesBucket | undefined;
+export const keepUploadsBucket = (bucket: FilesBucket | undefined) => void (kept = bucket);
+export const uploadsBucket = (bindings: { UPLOADS?: FilesBucket }) => kept ?? bindings.UPLOADS;
+
 // Too late to be sent or used. One being used keeps its file until its call is long over.
 const EXPIRED = sql`(coalesce(taken_at, created_at) <= now() - ${USE_WITHIN} or (receiving_at is null and created_at <= now() - ${SEND_WITHIN}))`;
 
-const MEDIA_TYPE = /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+(\s*;\s*[\w!#$&^.+-]+=("[\w !#$&^.+-]*"|[\w!#$&^.+-]+))*$/;
+const MEDIA_TYPE = /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+([ \t]*;[ \t]*[\w!#$&^.+-]+=("[\w !#$&^.+-]*"|[\w!#$&^.+-]+))*$/;
 
 export const NewUpload = z.object({
   name: z.string().min(1).max(255).regex(/^\P{Cc}+$/u, "has control characters").describe("The file's name, or its path below the place it goes, such as icons/a.png"),
@@ -179,24 +184,25 @@ export async function receiveUpload(request: Request, url: URL, { db, bucket, or
   );
   if (!upload) throw noUrl();
   const bytes = Number(upload.bytes);
-  let stored = false;
+  let sent = false;
   try {
     const length = request.headers.get("content-length");
     if (length === null && request.body) throw new EndpointError(411, "send the file with its Content-Length, as `curl -T <file>` does");
     if (Number(length ?? 0) !== bytes) throw new EndpointError(Number(length) > bytes ? 413 : 400, `this file is ${Number(length ?? 0)} bytes; the upload was created for ${bytes}`);
+    sent = true;
     try {
       await bucket.put(upload.id, request.body ?? "", { sha256: upload.sha256 });
     } catch (error) {
       if (!/sha-?256|checksum/i.test(String(error))) throw error;
       throw new EndpointError(422, "this file's SHA-256 is not the one the upload was created with");
     }
-    stored = true;
     const held = await rows(db(), sql`update platform_upload set held_at = now() where id = ${upload.id} and not ${EXPIRED} returning id`);
     if (held.length === 0) throw noUrl();
   } catch (error) {
-    // The file goes before the URL works again, so a failure here never deletes a later try's file.
+    // The file goes before the URL works again, so a failure here never deletes a later try's file,
+    // and even when storing it failed, since the bucket may have stored it and lost the answer.
     await settle("undoing a refused upload", async () => {
-      if (stored) await bucket.delete(upload.id);
+      if (sent) await bucket.delete(upload.id);
       await db().execute(sql`update platform_upload set receiving_at = null, held_at = null where id = ${upload.id}`);
     });
     throw error;

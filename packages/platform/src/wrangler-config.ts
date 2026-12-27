@@ -44,7 +44,7 @@ export const NO_KYSELY_MODULE = `// Written by @celsoft/platform at deploy; neve
 
 // `staticFiles` lists the frontend folder's files, relative to it, for app.routes.
 export function entryModule(worker: string, staticFiles: readonly string[] = []): string {
-  return `// Written by @celsoft/platform at deploy; never edit or commit it.\nimport app from ${JSON.stringify(fromGenerated(worker))};\napp.staticFiles = ${JSON.stringify(staticFiles)};\nexport default app;\nexport const LiveRoom = app.LiveRoom;\n`;
+  return `// Written by @celsoft/platform at deploy; never edit or commit it.\nimport "@celsoft/platform/worker-entry";\nimport app from ${JSON.stringify(fromGenerated(worker))};\napp.staticFiles = ${JSON.stringify(staticFiles)};\nexport default app;\nexport const LiveRoom = app.LiveRoom;\n`;
 }
 
 // The Worker's settings that follow from platform.jsonc alone, the same for every deploy, `dev` and tests.
