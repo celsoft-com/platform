@@ -87,8 +87,13 @@ a new app with it, follow [SETUP.md](SETUP.md) instead, in the app's own repo.
 - **Commits:** auto-commit and push every change, so any step can be rolled back
 - **Pull requests:** after opening one, give the user the PR link, and merge only when the
   user says to.
-- **CI:** `test.yml` runs the tests on every pull request; `release.yml` runs them on every push
-  to main and then publishes `@celsoft/platform` when its version is new. CI never deploys the demo.
+- **CI:** `test.yml` runs the tests on every pull request. `release.yml` runs `test` and
+  `test:template` side by side on every push to main, and a newer push cancels the ones still
+  running; when both pass it publishes `@celsoft/platform` if its version is new and the commit is
+  still main's head, and a publish under way is never cut off. CI never deploys the demo.
+- **Tests before landing:** never run the whole suite (`mise run test` with no file, or
+  `mise run test:template`) before landing; run at most the one test file you are changing,
+  `mise run test -- <file>`. The release run is where it all runs.
 - **Tools:** pin every tool version in this project's `mise.toml` and run tools through
   mise, following the `seanodell-mise-usage` skill. Install nothing globally (`brew`,
   `npm -g`, `pip --user`, `uv tool`, `go install`) unless mise cannot provide the tool, and

@@ -1,4 +1,5 @@
 # Publishes @celsoft/platform from main once the platform's own tests pass; nothing deploys here.
+# A newer push cancels the tests of the one before it, and never a publish under way.
 name: release
 
 on:
@@ -7,14 +8,16 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-
-concurrency:
-  group: release
-  cancel-in-progress: false
 
 jobs:
-  release:
+  test:
+    strategy:
+      matrix:
+        task: [test, "test:template"]
+    name: ${{ matrix.task }}
+    concurrency:
+      group: release-${{ matrix.task }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -22,6 +25,30 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@v3
       - run: mise run install
-      - run: mise run test
-      - run: mise run test:template
-      - run: mise run release
+      - run: mise run ${{ matrix.task }}
+
+  publish:
+    needs: test
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - run: mise run install
+      - name: mise run release, if this is still main's head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "::notice::Not publishing: main has moved on to $head, whose own run publishes."
+            exit 0
+          fi
+          mise run release
