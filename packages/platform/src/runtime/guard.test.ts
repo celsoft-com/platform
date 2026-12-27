@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isForged, limitBody } from "./guard.js";
+import { isForged, limitBody, sentByHtml } from "./guard.js";
 
 const forged = (path: string, headers: Record<string, string>, method = "POST") => {
   const request = new Request(`https://app.test${path}`, { method, headers, ...(method !== "GET" && { body: "{}" }) });
@@ -37,6 +37,23 @@ describe("forged requests", () => {
   it("lets AI clients post to the OAuth client endpoints, which never use cookies", () => {
     for (const path of ["token", "revoke", "introspect", "register"]) expect(forged(`/api/auth/oauth2/${path}`, { origin: "https://evil.example" }), path).toBe(false);
     expect(forged("/api/auth/oauth2/consent", { cookie: "s=1", origin: "https://evil.example" })).toBe(true);
+  });
+});
+
+describe("posts HTML sends with no script", () => {
+  const byHtml = (headers: Record<string, string>, method = "POST") => sentByHtml(new Request("https://app.test/api/notes", { method, headers }));
+
+  it("are a form's navigation or a link's ping, with cookies", () => {
+    expect(byHtml({ cookie: "s=1", "sec-fetch-mode": "navigate" })).toBe(true);
+    expect(byHtml({ cookie: "s=1", "upgrade-insecure-requests": "1" })).toBe(true);
+    expect(byHtml({ cookie: "s=1", "sec-fetch-mode": "no-cors", "content-type": "text/ping" })).toBe(true);
+  });
+
+  it("are not a script's request, a read, or anything without cookies", () => {
+    for (const mode of ["cors", "same-origin", "no-cors"]) expect(byHtml({ cookie: "s=1", "sec-fetch-mode": mode, "content-type": "application/x-www-form-urlencoded" }), mode).toBe(false);
+    expect(byHtml({ cookie: "s=1" })).toBe(false);
+    expect(byHtml({ cookie: "s=1", "sec-fetch-mode": "navigate" }, "GET")).toBe(false);
+    expect(byHtml({ "sec-fetch-mode": "navigate" })).toBe(false);
   });
 });
 

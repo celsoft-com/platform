@@ -134,6 +134,7 @@ flowchart LR
 11. **Link checks:** `app.routes.serves("/about")` says what answers a GET of a path: `"platform"`, `"page"`, `"endpoint"`, `"file"`, `"fallback"` (index.html, with `spa`) or `null` for a 404; it sends no request.
 12. **Errors:** a thrown `Response`, such as `requireUser()`'s 401, is sent as the answer.
 13. **Forged requests:** a change (POST, PUT, PATCH, DELETE) from any page but the app's own, of any content type, is refused before the handler runs, and so is a live room join; a request with an API token is not checked.
+14. **Plain HTML forms:** a form the browser submits itself, with no script, is refused under `/api/` when it carries cookies, since content the app shows could hold one that acts as whoever clicks it. An endpoint meant to take one says `forms: true`, a hand-written route is listed in `defineApp(handler, { forms: ["/api/contact"] })`, and the refusal names whichever is missing. `call`, `fetch`, uploads, API tokens, `/mcp` and sign-in forms are unaffected.
 
 ### Tables and migrations
 

@@ -8,12 +8,12 @@ import { AUTH_PATH, createAuth, passwordRefusal, pinResetRedirect, type Auth } f
 import { cappedEmail, createEmail, deployed, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
-import { apiHandler, createUploadEndpoint, getMatcher, heldUploads, holdUploads, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
+import { apiHandler, createUploadEndpoint, formRefusals, getMatcher, heldUploads, holdUploads, OPENAPI_PATH, requireDeclaredAccess, withInvalidates, type Endpoint } from "./endpoints.js";
 import type { AppContext, Session, User } from "./types.js";
 import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings, type FilesBucket } from "./files.js";
 import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, uploadsBucket, type HeldUploadsPlace } from "./held-uploads.js";
-import { isForged, limitBody, MAX_PLATFORM_BODY, needsSession, rateLimited, type RateLimiter } from "./guard.js";
+import { isForged, limitBody, MAX_PLATFORM_BODY, needsSession, rateLimited, sentByHtml, type RateLimiter } from "./guard.js";
 import { cookiePrefix, LINK_COOKIE, LINK_COOKIE_DAYS, migrateCookies, withMigratedCookies } from "./cookies.js";
 import { callerAddress, guardTokenRoutes, methodLevel, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
@@ -127,6 +127,9 @@ export interface AppOptions<Env, Schema extends Record<string, unknown>> {
   endpoints?: Record<string, Endpoint<any, any, AppContext<Env, Schema>>>;
   // The cached pages every endpoint but a GET empties after it succeeds, unless it sets its own.
   invalidates?: "all" | readonly string[];
+  // The hand-written paths under /api/ a plain HTML form may post to with the visitor's cookies, each
+  // `:name` one segment, such as "/api/contact"; an endpoint says `forms: true` itself.
+  forms?: readonly string[];
   // Paths the Worker renders on each request; see `page`.
   pages?: Page[];
   screens?: { stylesheet?: string };
@@ -200,6 +203,7 @@ export function defineApp<
   const apiWithUploads = createUpload ? apiHandler(provided) : api;
   const pages = pageServer(options.pages ?? []);
   const once: Once = { page: (pathname) => Boolean(pages?.routes(pathname)), endpoint: getMatcher(endpoints), files: new Set() };
+  const formRefusal = formRefusals(endpoints, options.forms);
   requireDeclaredAccess(endpoints);
   const undeclared = pages?.undeclared ?? [];
 
@@ -221,6 +225,12 @@ export function defineApp<
         return await receiveUpload(request, url, resources.uploads);
       }
       if (isForged(request, url)) return json({ error: "changes from another site's pages are refused" }, 403);
+      const noForm = url.pathname.startsWith("/api/") && sentByHtml(request) ? formRefusal(url.pathname) : undefined;
+      if (noForm) {
+        // Logged too, since the visitor who sees the refusal is not who can fix it.
+        console.warn(noForm);
+        return json({ error: noForm }, 403);
+      }
       // One caller cannot spend everyone's capacity: a token, a person, or else an address.
       const limited = env.API_LIMIT && (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH || pages?.owns(url.pathname)) ? env.API_LIMIT : undefined;
       // A request with an API token runs as the token's owner, capped at the token's level.

@@ -130,3 +130,22 @@ describe("password reset", () => {
     expect(links).toEqual([`/reset?email=${encodeURIComponent(someone.email)}`, `/reset?email=${encodeURIComponent(someone.email)}`]);
   });
 });
+
+describe("plain HTML forms", () => {
+  const form = async (path: string, fields: Record<string, string>, cookie: string) => {
+    const headers = { origin: "https://app.test", cookie, "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin" };
+    return app.fetch(new Request(`https://app.test${path}`, { method: "POST", headers, body: new URLSearchParams(fields) }), env() as never, { waitUntil: () => {} });
+  };
+
+  it("sign someone in and up, even over a session", async () => {
+    expect((await form("/api/auth/sign-in/email", { email: owner.email, password: PASSWORD }, someone.cookie)).status).toBe(200);
+    expect((await form("/api/auth/sign-up/email", { name: "Sam", email: address(), password: PASSWORD }, someone.cookie)).status).toBe(200);
+  });
+
+  it("reach no other auth or platform route", async () => {
+    const { cookie } = await signUp();
+    for (const path of ["/api/auth/sign-out", "/api/auth/revoke-sessions", "/api/platform/invites"]) expect((await form(path, {}, cookie)).status, path).toBe(403);
+    const session = await app.fetch(new Request("https://app.test/api/auth/get-session", { headers: { cookie } }), env() as never, { waitUntil: () => {} });
+    expect(await session.json()).toMatchObject({ user: { name: "Pat" } });
+  });
+});

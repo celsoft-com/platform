@@ -32,6 +32,20 @@ export function isForged(request: Request, url: URL): boolean {
   return !fromOwnPage(request, url);
 }
 
+// The auth routes a plain sign-in or sign-up form may post to, the ones Better Auth reads a form on.
+export const SIGN_IN_FORMS = [`${AUTH_PATH}/sign-in/email`, `${AUTH_PATH}/sign-up/email`];
+
+// A POST that HTML alone makes a browser send with the visitor's cookies: a form's, which is a
+// navigation, or a link's ping. Content an app shows can hold either where it can hold no script,
+// and both come from the app's own origin, so isForged lets them by. No fetch is a navigation.
+export function sentByHtml(request: Request): boolean {
+  if (request.method !== "POST" || !request.headers.has("cookie")) return false;
+  if (request.headers.get("content-type")?.startsWith("text/ping")) return true;
+  const mode = request.headers.get("sec-fetch-mode");
+  // Safari before 16.4 sends no Sec-Fetch-Mode; like every browser, it marks a navigation with this.
+  return mode === null ? request.headers.get("upgrade-insecure-requests") === "1" : mode === "navigate";
+}
+
 // Every /api route needs a signed-in user unless its path says otherwise.
 export function needsSession(pathname: string): boolean {
   if (!pathname.startsWith("/api/")) return false;

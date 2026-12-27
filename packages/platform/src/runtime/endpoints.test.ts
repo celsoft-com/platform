@@ -97,6 +97,62 @@ describe("endpoints over the API", () => {
     }
   });
 
+  describe("a plain HTML form", () => {
+    const done: string[] = [];
+    const taken = endpoint({ method: "POST", path: "/api/public/pages/:id/like", input: z.object({ id: z.string() }), output: z.object({}), access: "anon", forms: true }, ({ id }) => (done.push(`like ${id}`), {}));
+    const forms = defineApp((request) => (done.push(new URL(request.url).pathname), new Response("handler")), {
+      forms: ["/api/public/contact/:topic"],
+      endpoints: {
+        delete_page: endpoint({ method: "POST", path: "/api/public/delete_page", input: z.object({ path: z.string(), file: upload().optional() }), output: z.object({}), access: "anon" }, ({ path }) => (done.push(`delete ${path}`), {})),
+        like: taken,
+      },
+    });
+    const post = async (path: string, headers: Record<string, string>, body: BodyInit = new URLSearchParams({ path: "/a" })) => {
+      done.length = 0;
+      const response = await forms.fetch(new Request(`https://app.test${path}`, { method: "POST", headers: { origin: "https://app.test", ...headers }, body }), {}, ctx);
+      return { status: response.status, text: await response.text(), done: [...done] };
+    };
+    const multipart = () => {
+      const body = new FormData();
+      body.set("path", "/a");
+      body.set("file", new File(["x"], "a.txt", { type: "text/plain" }));
+      return body;
+    };
+    const form = { cookie: "s=1", "sec-fetch-mode": "navigate" };
+
+    it("is refused with cookies, changing nothing, in words that name the option", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      for (const body of [new URLSearchParams({ path: "/a" }), multipart()]) {
+        const refused = await post("/api/public/delete_page", form, body);
+        expect(refused).toMatchObject({ status: 403, done: [] });
+        expect(refused.text).toContain("add forms: true to endpoint delete_page");
+      }
+      const route = await post("/api/public/other", form);
+      expect(route).toMatchObject({ status: 403, done: [] });
+      expect(route.text).toContain("list the path in defineApp's forms");
+      expect((await post("/api/public/delete_page", { cookie: "s=1", "content-type": "text/ping" }, "PING")).status).toBe(403);
+      expect(warn).toHaveBeenCalledTimes(4);
+      warn.mockRestore();
+    });
+
+    it("passes where the endpoint or the app says it takes forms, or with no cookies", async () => {
+      expect(await post("/api/public/pages/7/like", form)).toMatchObject({ status: 200, done: ["like 7"] });
+      expect(await post("/api/public/contact/sales", form)).toMatchObject({ status: 200, done: ["/api/public/contact/sales"] });
+      expect(await post("/api/public/delete_page", { "sec-fetch-mode": "navigate" })).toMatchObject({ status: 200, done: ["delete /a"] });
+    });
+
+    it("is told from a script's post of the same body, an upload included", async () => {
+      for (const body of [new URLSearchParams({ path: "/a" }), multipart()]) expect(await post("/api/public/delete_page", { cookie: "s=1", "sec-fetch-mode": "cors" }, body)).toMatchObject({ status: 200, done: ["delete /a"] });
+    });
+
+    it("option is refused where no form could post", () => {
+      const io = { input: z.object({}), output: z.object({}), forms: true };
+      expect(() => endpoint({ ...io, method: "GET", path: "/api/x" }, () => ({}))).toThrow(/the endpoint at \/api\/x says forms: true, which is for a POST served over the API/);
+      expect(() => endpoint({ ...io, method: "POST", path: "/api/x", serve: ["mcp"] }, () => ({}))).toThrow(/forms: true/);
+      for (const path of ["/contact", "/api/*"]) expect(() => defineApp(undefined, { forms: [path] }), path).toThrow(/the app's forms lists paths under \/api\//);
+    });
+  });
+
   it("turns EndpointError into its status and message", async () => {
     expect(await call("/api/public/notes/404")).toMatchObject({ status: 404, body: { error: "note not found" } });
   });

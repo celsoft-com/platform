@@ -7,7 +7,7 @@ import { LEVELS, rank, requireCap, type Access, type Level } from "./access.js";
 import type { Cache } from "./cache.js";
 import { apiInput, filesLimit, largestFile, MAX_UPLOAD, openFiles, takesFiles } from "./upload.js";
 import { EndpointError, refusal } from "./endpoint-error.js";
-import { limitBody, MAX_BODY } from "./guard.js";
+import { limitBody, MAX_BODY, SIGN_IN_FORMS } from "./guard.js";
 import { CREATE_UPLOAD, CreatedUpload, MAX_HELD_FILES, NewUpload, UPLOADS_PATH, type HeldUploads } from "./held-uploads.js";
 import type { AnyApp } from "./types.js";
 import { size } from "./size.js";
@@ -39,6 +39,10 @@ export interface EndpointDefinition<Input extends z.ZodType, Output extends z.Zo
   // The most a call may send beside its files, in bytes, over the API and MCP alike; 1 MB by
   // default, at most 100 MB. A larger one is refused before the function runs.
   maxBody?: number;
+  // Lets a plain HTML form post here with the visitor's cookies. Without it such a post is refused,
+  // since a form in content the app shows could send it as whoever clicks; `call` and fetch never
+  // need it. Only for a POST that does no harm when anyone who can write content makes a reader send it.
+  forms?: boolean;
 }
 
 export type Invalidates<In = any, Out = any> = "all" | readonly string[] | ((input: In, output: Out) => readonly string[] | Promise<readonly string[]>);
@@ -65,6 +69,7 @@ export function endpoint<Input extends z.ZodType, Output extends z.ZodType, App 
   checkInvalidates(definition.invalidates, what);
   const { maxBody } = definition;
   if (maxBody !== undefined && (!Number.isInteger(maxBody) || maxBody < 1 || maxBody > MAX_UPLOAD)) throw new Error(`${what}'s maxBody is a whole number of bytes from 1 to ${MAX_UPLOAD} (100 MB); got ${maxBody}`);
+  if (definition.forms && (definition.method !== "POST" || !servesApi(definition))) throw new Error(`${what} says forms: true, which is for a POST served over the API`);
   return { ...definition, handler };
 }
 
@@ -223,6 +228,8 @@ export interface Route {
 
 export const servesApi = (e: { serve?: readonly Door[] }) => (e.serve ?? ["api"]).includes("api");
 
+const bracedParams = (path: string) => path.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}");
+
 // The method and path of every endpoint served over the API, checked once: each must say both,
 // stay under /api/, and use only input fields as path parameters.
 export function apiRoutes(endpoints: Record<string, Omit<Endpoint, "handler">>): Record<string, Route> {
@@ -238,7 +245,7 @@ export function apiRoutes(endpoints: Record<string, Omit<Endpoint, "handler">>):
     for (const [, param] of e.path.matchAll(/:([A-Za-z_][A-Za-z0-9_]*)/g)) {
       if (!shape || !(param! in shape)) throw new Error(`endpoint ${name}'s path has :${param}, which its input schema does not have`);
     }
-    routes[name] = { method: e.method, path: e.path.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}") };
+    routes[name] = { method: e.method, path: bracedParams(e.path) };
   }
   return routes;
 }
@@ -252,6 +259,24 @@ export function getMatcher(endpoints: Record<string, Omit<Endpoint, "handler">>)
     .filter((route) => route.method === "GET")
     .map((route) => pathPattern(route.path));
   return (pathname) => patterns.some((pattern) => pattern.test(pathname));
+}
+
+// Why a plain HTML form may not post to a path, naming the option that lets it, or undefined where
+// it may: an endpoint with `forms`, a path in the app's `forms`, or signing in or up.
+export function formRefusals(endpoints: Record<string, Omit<Endpoint, "handler">>, forms: readonly string[] = []): (pathname: string) => string | undefined {
+  for (const path of forms) if (!path.startsWith("/api/") || path.includes("*")) throw new Error(`the app's forms lists paths under /api/, each :name one segment, such as "/api/contact"; got ${path}`);
+  const allowed = [...SIGN_IN_FORMS, ...forms].map((path) => pathPattern(bracedParams(path)));
+  const posts = Object.entries(apiRoutes(endpoints))
+    .filter(([, route]) => route.method === "POST")
+    .map(([name, route]) => ({ name, pattern: pathPattern(route.path), forms: endpoints[name]!.forms }));
+  return (pathname) => {
+    if (allowed.some((pattern) => pattern.test(pathname))) return undefined;
+    const matching = posts.filter((post) => post.pattern.test(pathname));
+    const closed = matching.find((post) => !post.forms);
+    if (matching.length > 0 && !closed) return undefined;
+    const option = closed ? `add forms: true to endpoint ${closed.name}` : `list the path in defineApp's forms, as in forms: ["/api/contact"]`;
+    return `a plain HTML form or link cannot post to ${pathname} with the visitor's cookies, since any content the app shows could hold one; send it with fetch, or, if this is meant to take forms, ${option}`;
+  };
 }
 
 // Where any client learns the API: every endpoint served over it, with its method, path, input and
