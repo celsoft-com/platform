@@ -7,7 +7,7 @@ import type { AppContext } from "./app-routes.ts";
 import { instanceStep, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import { KEY_RUNS, type Held, type KeyCarry } from "./keys.ts";
 import { MemoryStorage } from "./memory-runs.ts";
-import { active, advance, join, Pulse, runs, type Place } from "./runs.ts";
+import { active, advance, join, Pulse, runs, type Place, type StopAnswer } from "./runs.ts";
 import type { Update } from "./updates.ts";
 
 export class MemoryApps implements AppStore {
@@ -79,6 +79,13 @@ export class MemoryApps implements AppStore {
   }
   async enqueue(run: Run) {
     this.queued = [...this.queued.filter((r) => !(r.app === run.app && sameTarget(run)(r))), run];
+  }
+  async stopRun(app: string, id: string, by: string): Promise<StopAnswer> {
+    const run = this.queued.find((r) => r.app === app && r.id === id);
+    if (!run) return "none";
+    this.queued = this.queued.filter((r) => r !== run);
+    this.history.set(app, [...(this.history.get(app) ?? []), { ...run, state: "stopped", stoppedBy: by }]);
+    return "stopped";
   }
   async updates(source: string) {
     return structuredClone(this.updated.get(source) ?? []);

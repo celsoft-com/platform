@@ -353,11 +353,12 @@ async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise
     const own = prod.findLastIndex((r) => r.commit === run.commit);
     // A later deploy has the merge too, so it stands in for one that failed.
     const later = prod.slice(own + 1).findLast((r) => own >= 0 || Date.parse(r.queuedAt) >= carry.mergedAt!);
-    const found = own >= 0 && (prod[own]!.state !== "failed" || !later) ? prod[own] : later;
+    const found = own >= 0 && (!["failed", "stopped"].includes(prod[own]!.state) || !later) ? prod[own] : later;
     deploys.push({ app, ...(found ? { run: found.id } : {}) });
     if (!found) waiting.push(app);
     else if (active(found)) running.push(app);
     else if (found.state === "failed") failed.push(app);
+    else if (found.state === "stopped") await once(carry, app, () => say.done(leftAlone(app, found)));
     else await once(carry, app, () => say.done(`${app} is live${found.url ? ` at ${found.url}` : ""}.`));
   }
   run.deploys = deploys;
@@ -375,6 +376,9 @@ async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise
   if (failed.length) throw new SetupError(`${failed.join(", ")} did not deploy; ${failed.length === 1 ? "its run says" : "their runs say"} why. Once that is fixed, Try again deploys ${failed.length === 1 ? "it" : "them"} again.`);
   return true;
 }
+
+// Someone stopping one app's deploy is a choice, never the update failing.
+const leftAlone = (name: string, run: Run) => `${name} stays as it was, since ${run.stoppedBy} stopped its deploy.`;
 
 const CONCLUSIONS: Record<string, string> = { failure: "failed", cancelled: "was cancelled", timed_out: "ran out of time", skipped: "was skipped" };
 
@@ -467,6 +471,7 @@ async function machineOfItsOwn({ env, run, say, carry }: Step): Promise<boolean 
 
 // What came of an app's check, in a line: what it put back, or that nothing had to change.
 function outcome(name: string, run: Run): string {
+  if (run.state === "stopped") return leftAlone(name, run);
   if (run.kind === "deploy") return `${name} was deployed again, and has everything it needs.`;
   return `${name}: ${run.done.slice(0, -1).join(" ") || run.done.at(-1)}`;
 }

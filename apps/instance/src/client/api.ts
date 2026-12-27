@@ -37,14 +37,19 @@ export interface RunRecord {
   ref: string;
   commit?: string;
   by: string;
-  state: "queued" | "running" | "done" | "failed";
+  state: "queued" | "running" | "done" | "failed" | "stopped";
   // The step under way, and since when, by the instance's clock.
   doing?: { what: string; since: string };
   done: string[];
   warnings: string[];
   error?: string;
-  // The step that error stopped.
+  // The step that error stopped, or that was under way when someone stopped the run.
   stopped?: string;
+  // Who asked it to stop, while its step ends, and who stopped it, once it has.
+  stopping?: { by: string; at: string };
+  stoppedBy?: string;
+  // It changes what is live, so it goes on to its end.
+  changing?: true;
   log?: string[];
   queuedAt: string;
   startedAt?: string;
@@ -52,6 +57,7 @@ export interface RunRecord {
 }
 
 export interface RunView extends RunRecord {
+  app: string;
   // A check puts right what an app is missing, and reads as a deploy once it goes on as one.
   kind: "deploy" | "cleanup" | "check" | "remove" | "retire";
   target: { kind: "prod" } | { kind: "preview"; pr: number };

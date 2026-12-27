@@ -289,12 +289,15 @@ AI clients that sign in to the app with OAuth; a preview's is `https://pr-<n>.<a
 ### Reading a deploy
 
 `api GET apps/<name>` answers the app, its email, admins, secrets (only whether each is set) and
-`runs`, newest first: `state` (`queued`, `running`, `done`, `failed`), `done` (each step it
+`runs`, newest first: `state` (`queued`, `running`, `done`, `failed`, `stopped`), `done` (each step it
 finished), `doing` (the step under way, and since when), `warnings`, `error` (the sentence that
-stopped it) and `stopped` (the step it stopped), `log` (the build's last lines, when
+stopped it) and `stopped` (the step it stopped), `stoppedBy` (who stopped it, when someone did), `log` (the build's last lines, when
 the build failed) and `url`. The person sees the same at `https://<instance>/admin/apps/<name>`.
 
 1. **Deploy again:** `api POST apps/<name>/deploy` deploys the Source's default branch.
+   **Stop one:** `api POST apps/<name>/stop '{"run":"<id>"}'`, or Stop on the run, ends a deploy that is
+   queued or building at once, and what is live stays as it is. From the database migration on it is
+   refused, and the deploy goes on to its end. Nothing starts a stopped one again by itself.
 2. **Build failed:** read `log`; the fix is in the app's code, its build commands, or its lockfile.
 3. **No build machine:** `api GET state` answers `machine` with the cause and fix.
 4. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
@@ -421,6 +424,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
 | `GET apps/<name>` | One app and its runs, or `removed`, the run that removed it |
 | `POST apps/<name>/deploy` | Deploy it again |
+| `POST apps/<name>/stop` `{run}` | Stop a deploy that is queued or building, by its run's `id` |
 | `POST apps/<name>/repair` `{pr}` | Put it, or a preview, right: run what failed again, or put back what is missing |
 | `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
@@ -458,6 +462,7 @@ GitHub's errors are written by others.
 | `app_add` `{source, dir, name, address, sendFrom, build}` | `POST apps/add` | platform admins |
 | `app_settings` `{name, address, sendFrom, build}` | `POST apps/<name>/settings` | everyone |
 | `app_deploy` `{name}` | `POST apps/<name>/deploy` | everyone |
+| `app_stop` `{name, run}` | `POST apps/<name>/stop` | everyone |
 | `app_repair` `{name, pr}` | `POST apps/<name>/repair` | everyone |
 | `app_remove` `{name}` | `POST apps/<name>/remove` | platform admins |
 | `sources` | `GET sources` | platform admins |

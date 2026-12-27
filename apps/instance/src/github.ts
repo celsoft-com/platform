@@ -357,7 +357,7 @@ export class GitHubRepo {
 
   // Shows the app's deploy on the commit in GitHub; only possible where the GitHub App is installed.
   // Each app has its own context: apps of one Source deploy the same commit, and GitHub shows only a context's last status.
-  async status(app: string, commit: string, state: "pending" | "success" | "failure", description: string, url: string): Promise<void> {
+  async status(app: string, commit: string, state: "pending" | "success" | "failure" | "error", description: string, url: string): Promise<void> {
     const token = await this.token();
     if (!token) return;
     await (0, this.fetcher)(`${API}${this.path}/statuses/${commit}`, {

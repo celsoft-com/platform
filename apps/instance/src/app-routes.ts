@@ -5,7 +5,7 @@ import { factsOf, nameOf, targetKey } from "./app-setup.ts";
 import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
-import { isSender, remove, runStep, STEP_TRIES, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
+import { isSender, remove, runStep, STEP_TRIES, stopped, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { emptyBy } from "./emptying.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
@@ -74,7 +74,7 @@ export function newRun(app: string, kind: Run["kind"], target: Run["target"], re
 
 // The next step of an app's run, on the app as it is now. What a step made is kept on the app as it ends,
 // so a later one that waits long never undoes what an admin changed meanwhile.
-export async function appStep(ctx: AppContext, record: InstanceRecord, host: string, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
+export async function appStep(ctx: AppContext, record: InstanceRecord, host: string, run: Run, save: (run: Run) => Promise<void>, progress: Progress, stopping?: () => Promise<boolean>): Promise<boolean | Wait> {
   const app = await ctx.apps.get(run.app);
   if (run.kind === "remove" || run.kind === "retire") {
     const say = new Reporter(run, save);
@@ -93,12 +93,20 @@ export async function appStep(ctx: AppContext, record: InstanceRecord, host: str
   if (!app) throw new Error(`${run.app} is no longer an app here.`);
   const source = await ctx.apps.source(app.source);
   if (!source) throw new Error(`${app.source}, the Source ${app.name} deploys, is gone.`);
-  const more = await runStep(deployEnv(ctx, record, host, await ctx.apps.secrets(app.name)), { ...app, repo: source.repo }, run, save, progress);
+  const env = { ...deployEnv(ctx, record, host, await ctx.apps.secrets(app.name)), ...(stopping ? { stopping } : {}) };
+  const more = await runStep(env, { ...app, repo: source.repo }, run, save, progress);
   if (more === true && Object.keys(progress.patch).length) {
     await ctx.apps.patch(app.name, progress.patch);
     progress.patch = {};
   }
   return more;
+}
+
+// Clears up after an app's run someone stopped under way.
+export async function appStopped(ctx: AppContext, record: InstanceRecord, host: string, run: Run): Promise<void> {
+  const app = await ctx.apps.get(run.app);
+  const source = app && (await ctx.apps.source(app.source));
+  if (source) await stopped(deployEnv(ctx, record, host, {}), { ...app, repo: source.repo }, run);
 }
 
 async function removeApp(ctx: AppContext, record: InstanceRecord, host: string, app: App, data: boolean, say: Say): Promise<void> {
@@ -165,7 +173,8 @@ async function repair(ctx: AppContext, app: App, source: Source, target: Target,
     done.push(`${name} is being worked on already.`);
     return { run: going.id };
   }
-  const last = runs.at(-1);
+  // One stopped changed nothing, so what failed before it is what is left to put right.
+  const last = runs.findLast((r) => r.state !== "stopped");
   if (target.kind === "preview" && !app.previews.includes(target.pr) && last?.state !== "failed") throw new SetupError(`${app.name} has no preview ${target.pr}.`);
   const again = last?.state === "failed" && last.kind !== "check" ? last : undefined;
   let run: Run;
@@ -180,6 +189,21 @@ async function repair(ctx: AppContext, app: App, source: Source, target: Target,
   }
   await ctx.apps.enqueue({ ...run, asked: true }, ctx.self.host);
   return { run: run.id };
+}
+
+// Stops a deploy, the app's or a preview's, for whoever may start one.
+async function stopRun(ctx: AppContext, app: App, id: string, by: string, done: string[]): Promise<{ run: string }> {
+  const run = (await ctx.apps.runs(app.name)).find((r) => r.id === id);
+  if (run && run.kind !== "deploy") throw new SetupError("Only a deploy or a preview's can be stopped.");
+  const answer = run ? await ctx.apps.stopRun(app.name, id, by) : "none";
+  if (answer === "none") throw new SetupError(`${app.name} has no such run.`);
+  if (answer === "ended") throw new SetupError("This run has ended already.");
+  if (answer === "changing") {
+    const name = nameOf(app.name, run!.target);
+    throw new SetupError(`This deploy is changing ${name} now, so it goes on to its end: stopped part way, it could leave ${name} broken.`);
+  }
+  done.push(answer === "stopped" ? "Stopped: it was still queued, so it never ran." : "Stopping it: its build machine is destroyed, and what is live stays as it is.");
+  return { run: id };
 }
 
 export const sees = (who: Viewer, app: App) => who.role !== "app" || app.admins.includes(who.email);
@@ -296,7 +320,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
   if (!post) return json({ error: "Not found." }, 404);
 
   const removal = (await ctx.apps.runs(app.name)).findLast((r) => r.kind === "remove");
-  if (app.removing && action !== "remove" && !(action === "deploy" && !active(removal))) {
+  if (app.removing && action !== "remove" && action !== "stop" && !(action === "deploy" && !active(removal))) {
     return json({ done: [], error: active(removal) ? `${app.name} is being removed.` : `Removing ${app.name} stopped part way; remove it again, or deploy it to keep it.` }, 400);
   }
 
@@ -314,6 +338,8 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         done.push(`Queued a deploy of ${source.repo.defaultBranch}.`);
         return queued;
       });
+    case "stop":
+      return attempt((done) => stopRun(ctx, app, text(body.run), who.email, done));
     case "repair":
       return attempt(async (done) => {
         if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; the super admin clones it again on Sources.`);

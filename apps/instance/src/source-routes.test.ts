@@ -519,6 +519,17 @@ describe("updating a Source", () => {
     expect(apps.queued.map((r) => [r.app, r.commit])).toEqual([["blog", MERGED]]);
   });
 
+  test("an app whose deploy someone stopped is left as it was, and the update ends well without it", async () => {
+    await call(SUPER, "pages-deployed/update", {});
+    await drive("pages-deployed", 3);
+    deployed(pushed({ state: "stopped", stoppedBy: "pat@example.com" }));
+    clock += PUSH_WAIT_MS;
+    const update = await drive("pages-deployed");
+    expect(update).toMatchObject({ state: "done" });
+    expect(update.done.at(-1)).toBe("blog stays as it was, since pat@example.com stopped its deploy.");
+    expect(apps.queued).toEqual([]);
+  });
+
   test("with every app on the newest already, an update deploys none and checks each", async () => {
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/pages-deployed"] = MERGED;

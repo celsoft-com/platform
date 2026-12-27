@@ -126,6 +126,13 @@ export const TOOLS: Record<string, Tool> = {
     route: (a) => ["POST", `apps/${seg(a.name)}/deploy`],
     page: (a) => appPage(a.name),
   },
+  app_stop: {
+    description: "Stop an app's deploy, or a preview's, by its run's id from the app tool, when the person asks. A queued one never runs; one up to the end of its build ends at once, its build machine destroyed, and what is live stays as it is. From the database migration on it is refused, and the deploy goes on to its end, so the app is never left broken. Nothing starts a stopped deploy again by itself; app_deploy does.",
+    input: z.object({ name, run: z.string().describe("The run's id, from the app tool") }),
+    roles: ALL,
+    route: (a) => ["POST", `apps/${seg(a.name)}/stop`, without(a, "name")],
+    page: (a) => appPage(a.name),
+  },
   app_repair: {
     description: "Put an app, or one of its previews by its pull request's number, right, as a notice in state asks. It runs what failed again, or else checks everything the app needs against Cloudflare, Neon and Resend and puts back what is missing, deploying the app when only that does. It never deletes or replaces anything holding data; what only the person can do, the run says. Follow the run with the app tool.",
     input: z.object({ name, pr: z.number().int().optional().describe("A preview's pull request number; leave it out for the app itself") }),

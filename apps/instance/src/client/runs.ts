@@ -1,13 +1,13 @@
 // How a run reads on the pages.
 
-import type { AnyRun, RunRecord } from "./api";
+import type { AnyRun, RunRecord, RunView } from "./api";
 
 export const active = (run?: RunRecord) => run?.state === "queued" || run?.state === "running";
 
-export const runTone = (state: RunRecord["state"]) => (({ queued: "info", running: "accent", done: "success", failed: "danger" }) as const)[state];
+export const runTone = (state: RunRecord["state"]) => (({ queued: "info", running: "accent", done: "success", failed: "danger", stopped: "neutral" }) as const)[state];
 
-// A run that ended well shows for a day; one that did not, until the next.
-export const recent = (run?: RunRecord) => run && (run.state !== "done" || Date.now() - Date.parse(run.finishedAt ?? "") < 86_400_000);
+// A run that ended well, or was stopped, shows for a day; one that failed, until the next.
+export const recent = (run?: RunRecord) => run && (!["done", "stopped"].includes(run.state) || Date.now() - Date.parse(run.finishedAt ?? "") < 86_400_000);
 
 const SAVES = {
   look: "Look for newer versions",
@@ -29,6 +29,9 @@ function what(run: AnyRun): string {
   if (run.kind === "check") return `${preview || "Setup"} check`;
   return run.kind === "cleanup" ? "Cleanup" : preview || "Deploy";
 }
+
+// Whether Stop is offered: on a deploy, or a preview's, until it begins to change the app.
+export const stoppable = (run: AnyRun): run is RunView => run.kind === "deploy" && active(run) && !run.changing && !run.stopping;
 
 export function runWord(run: AnyRun): string {
   return `${what(run)} ${run.state}`;

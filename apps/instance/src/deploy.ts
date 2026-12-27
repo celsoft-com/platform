@@ -11,7 +11,7 @@ import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
 import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
-import { passes, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { passes, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
@@ -67,6 +67,8 @@ export interface DeployEnv {
   fetcher: typeof fetch;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
+  // Whether someone asked for the run under way to stop.
+  stopping?: () => Promise<boolean>;
 }
 
 export const BACKUP_PREFIX = "backup-";
@@ -133,6 +135,24 @@ const MACHINE_STEP = 1;
 // The build machine is given up once the Worker is uploaded.
 const MACHINE_DONE = 5;
 const LAST_STEP = STEPS.length - 1;
+// From here on a deploy changes the app: its database first, which the version live now then runs on, so
+// it goes on to its end, where the app is whole again.
+const MIGRATE_STEP = 3;
+
+// Stops a deploy where nothing of the app has changed: while it is queued, or up to the end of its build,
+// whose machine is destroyed whatever it is doing. That ends the step on it, and so the run.
+export async function stopDeploy(storage: RunStorage, ask: StopAsk, builder: (run: string) => Builder): Promise<StopAnswer> {
+  const answer = await stop<Run, Progress>(storage, ask, (run, { step, tries }) => run.kind === "deploy" && !run.changing && (step < MIGRATE_STEP || (step === MIGRATE_STEP && tries === 0)));
+  if (answer === "stopping") await builder(ask.id).destroy().catch(() => undefined);
+  return answer;
+}
+
+// Clears up after a deploy stopped under way.
+export async function stopped(env: DeployEnv, app: Placed, run: Run): Promise<void> {
+  await env.builder(run.id).destroy().catch(() => undefined);
+  // Who stopped it stays here: anyone may read a public repo's commits.
+  if (run.commit) await new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher).status(app.name, run.commit, "error", "Stopped", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
+}
 
 // Runs a run's step, by its progress; true when steps remain.
 export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
@@ -166,10 +186,12 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     }
     try {
       if (progress.step > MACHINE_STEP && progress.step < MACHINE_DONE && !(await current(env, env.builder(run.id)))) throw new OldMachine();
+      if (progress.step > MIGRATE_STEP || (progress.step === MIGRATE_STEP && progress.carry.database)) run.changing = true;
       const answer = await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
       if (answer) return answer;
     } catch (error) {
-      if (!(error instanceof MachineStopped)) throw error;
+      // A machine destroyed because the run is stopped is no crash.
+      if (!(error instanceof MachineStopped) || (await env.stopping?.())) throw error;
       const restarts = (progress.restarts ?? 0) + 1;
       if (restarts > STEP_TRIES) throw new SetupError(`The build had to start over on a new machine ${STEP_TRIES} times, the last because ${error.message}; deploy again.`);
       await env.builder(run.id).destroy().catch(() => undefined);
@@ -181,7 +203,7 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     }
     return progress.step < LAST_STEP;
   } catch (error) {
-    if (retries(error, progress)) throw error;
+    if (retries(error, progress) || (await env.stopping?.())) throw error;
     if (run.commit) await source.status(app.name, run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
     if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
     throw error;
@@ -453,13 +475,18 @@ async function started(env: DeployEnv, machine: Builder, again: string): Promise
     if (found?.missing) throw new SetupError(found.problem);
   }
   const deadline = env.now().getTime() + 6 * 60_000;
+  const unlessStopped = async () => {
+    if (await env.stopping?.()) throw new SetupError("The run was stopped before its machine started.");
+  };
   for (;;) {
+    await unlessStopped();
     // A machine still starting can leave a request unanswered, so each ask gets its own limit.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const silent = new Promise<Response>((done) => (timer = setTimeout(() => done(new Response("no answer in 45 seconds", { status: 504 })), 45_000)));
     const asked = machine.fetch(new Request("http://builder/start")).catch((error: unknown) => new Response(String(error), { status: 503 }));
     const response = await Promise.race([asked, silent]).finally(() => clearTimeout(timer));
     if (response.ok) return;
+    await unlessStopped();
     const text = await response.text().catch(() => "");
     if (text.includes(NO_APPLICATION)) throw new SetupError(`This instance has no build machine: Cloudflare said "${text.slice(0, 200)}". ${MACHINE_FIX}`);
     if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 400)}` : ""}); ${again}.`);

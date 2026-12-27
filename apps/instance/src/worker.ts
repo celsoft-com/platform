@@ -3,15 +3,15 @@
 
 import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
-import { appStep, deployEnv, type AppContext } from "./app-routes.ts";
+import { appStep, appStopped, deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
-import { sameTarget, type Progress, type Run } from "./deploy.ts";
+import { sameTarget, stopDeploy, type Progress, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
 import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import type { Held, KeyCarry } from "./keys.ts";
 import { readRelease } from "./release.ts";
-import { advance, enqueue, join, Pulse, runs, type Place } from "./runs.ts";
+import { advance, enqueue, join, Pulse, runs, type Place, type StopAnswer } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -155,6 +155,10 @@ export class AppRuns extends DurableObject<Env> {
     await enqueue(this.ctx.storage, run, sameTarget(run), await this.ctx.storage.getAlarm(), Date.now());
   }
 
+  async stop(id: string, by: string): Promise<StopAnswer> {
+    return stopDeploy(this.ctx.storage, { id, by, stepping: this.pulse.alive(Date.now()), now: Date.now() }, (run) => machine(this.env, run));
+  }
+
   async alarm(): Promise<void> {
     const state = stateStub(this.env);
     await advance<Run, Progress>(this.ctx.storage, {
@@ -163,13 +167,21 @@ export class AppRuns extends DurableObject<Env> {
       start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
       // What the run made is kept even when it failed part way, such as the app's Neon project.
       ended: async (run, { patch }) => void (Object.keys(patch).length && (await state.patchApp(run.app, patch))),
-      step: async (run, progress, save) => {
-        const record = await state.read();
-        if (!record) throw new Error("the instance's record could not be read");
-        const host = (await this.ctx.storage.get<string>("host")) ?? "";
-        return appStep(context(this.env, host), record, host, run, save, progress);
+      stopped: async (run) => {
+        const { record, host } = await this.instance();
+        await appStopped(context(this.env, host), record, host, run);
+      },
+      step: async (run, progress, save, stopping) => {
+        const { record, host } = await this.instance();
+        return appStep(context(this.env, host), record, host, run, save, progress, stopping);
       },
     });
+  }
+
+  private async instance() {
+    const record = await stateStub(this.env).read();
+    if (!record) throw new Error("the instance's record could not be read");
+    return { record, host: (await this.ctx.storage.get<string>("host")) ?? "" };
   }
 }
 
@@ -287,6 +299,7 @@ function apps(env: Env): AppStore {
     setSecret: (name, key, value) => stub.setAppSecret(name, key, value),
     runs: (name) => runs(name).list(),
     enqueue: (run, host) => runs(run.app).enqueue(run, host),
+    stopRun: (app, run, by) => runs(app).stop(run, by),
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
     forgetUpdates: (source) => updates(source).forget(),
@@ -301,6 +314,11 @@ function apps(env: Env): AppStore {
   };
 }
 
+function machine(env: Env, run: string) {
+  const container = getContainer(env.BUILDER, run);
+  return { fetch: (request: Request) => container.fetch(request), destroy: () => container.destroy() };
+}
+
 function context(env: Env, host: string): AppContext {
   const { CLOUDFLARE_API_TOKEN, GITHUB_APP, NEON_API_KEY, RESEND_API_KEY } = env;
   return {
@@ -310,10 +328,7 @@ function context(env: Env, host: string): AppContext {
     secrets: { CLOUDFLARE_API_TOKEN, GITHUB_APP, NEON_API_KEY, RESEND_API_KEY },
     fetcher: fetch,
     release: () => readRelease(env.ASSETS),
-    builder: (run) => {
-      const machine = getContainer(env.BUILDER, run);
-      return { fetch: (request) => machine.fetch(request), destroy: () => machine.destroy() };
-    },
+    builder: (run) => machine(env, run),
   };
 }
 

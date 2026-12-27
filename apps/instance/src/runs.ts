@@ -3,7 +3,8 @@
 // step runs it keeps pushing the next alarm a few seconds ahead, so one cut off, by a new version of the
 // instance or at the 15 minutes an alarm may run, is tried again within seconds from where its run had got to.
 // A run says only what is true: what it is doing now and since when, what it finished, what it could
-// not see, and what stopped it.
+// not see, and what stopped it. Someone may stop one: before its next step, which cuts no step off, though
+// what a step works on may be taken from it to end it sooner, as a deploy's build machine is.
 
 import { SetupError } from "./cloudflare.ts";
 
@@ -25,7 +26,7 @@ export interface RunRecord {
   ref: string;
   commit?: string;
   by: string;
-  state: "queued" | "running" | "done" | "failed";
+  state: "queued" | "running" | "done" | "failed" | "stopped";
   // The step under way, and since when.
   doing?: { what: string; since: string };
   done: string[];
@@ -33,6 +34,11 @@ export interface RunRecord {
   // What stopped it, and the step that was under way.
   error?: string;
   stopped?: string;
+  // Who asked for it to stop, while the step under way ends, and, once it has, who stopped it.
+  stopping?: { by: string; at: string };
+  stoppedBy?: string;
+  // It has begun to change what is live, so it goes on to its end.
+  changing?: true;
   // The last lines of what stopped it, when it has a log.
   log?: string[];
   queuedAt: string;
@@ -129,8 +135,11 @@ export interface Runner<R extends RunRecord, P extends Place> {
   pulse: Pulse;
   // Where a run starts.
   start(): P;
-  // Runs a run's step, by its progress; true when steps remain, false after the last.
-  step(run: R, progress: P, save: (run: R) => Promise<void>): Promise<boolean | Wait>;
+  // Runs a run's step, by its progress; true when steps remain, false after the last. `stopping` says
+  // whether someone asked for the run to stop, for a step that would go on for long.
+  step(run: R, progress: P, save: (run: R) => Promise<void>, stopping: () => Promise<boolean>): Promise<boolean | Wait>;
+  // Called once a run under way was stopped, to clear up what it held.
+  stopped?(run: R, progress: P): Promise<void>;
   // Called once a run ends, however it ended, to keep what it made.
   ended?(run: R, progress: P): Promise<void>;
   now(): number;
@@ -156,15 +165,47 @@ export async function join<R extends RunRecord>(storage: RunStorage, run: R, wit
   return run;
 }
 
+// What came of asking a run to stop: it never ran; it ends once its step does; or it goes on, since it
+// changes what is live, or had ended, or is not here.
+export type StopAnswer = "stopped" | "stopping" | "changing" | "ended" | "none";
+
+export interface StopAsk {
+  id: string;
+  by: string;
+  // Whether a step runs right now, which ends the run itself; otherwise an alarm does, at once.
+  stepping: boolean;
+  now: number;
+}
+
+// Stops a run: a queued one at once, one under way before its next step, unless `may` says it is past that.
+export async function stop<R extends RunRecord, P extends Place>(storage: RunStorage, { id, by, stepping, now }: StopAsk, may: (run: R, progress: P) => boolean): Promise<StopAnswer> {
+  const list = await runs<R>(storage);
+  const run = list.find((r) => r.id === id);
+  if (!run) return "none";
+  if (!active(run)) return "ended";
+  const at = new Date(now).toISOString();
+  if (run.state === "queued") {
+    Object.assign(run, { state: "stopped", stoppedBy: by, finishedAt: at });
+    await saveRuns(storage, list);
+    return "stopped";
+  }
+  const progress = await storage.get<P & { run: string }>("progress");
+  if (progress?.run !== id || !may(run, progress)) return "changing";
+  run.stopping ??= { by, at };
+  await saveRuns(storage, list);
+  if (!stepping) await storage.setAlarm(now);
+  return "stopping";
+}
+
 // One alarm's work: the next step of the run under way, else the first step of the next queued run.
 export async function advance<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<void> {
   if (runner.pulse.alive(runner.now())) return storage.setAlarm(runner.now() + WATCH_MS);
-  const stop = await runner.pulse.start(storage, () => runner.now());
+  const rest = await runner.pulse.start(storage, () => runner.now());
   let next: number | undefined;
   try {
     next = await turn(storage, runner);
   } finally {
-    stop();
+    rest();
   }
   if (next === undefined) await storage.deleteAlarm();
   else await storage.setAlarm(next);
@@ -189,21 +230,41 @@ async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, r
     kept = { ...runner.start(), run: run.id };
   }
   const progress = kept!;
+  const current = run;
+  const write = async (changed: R) => {
+    // Being asked to stop is written while a step runs, which knows nothing of it.
+    list = (await runs<R>(storage)).map((r) => (r.id !== changed.id ? r : active(changed) && r.stopping ? { ...changed, stopping: r.stopping } : changed));
+    await saveRuns(storage, list);
+    await storage.put("progress", progress);
+  };
+  const asked = async () => (await runs<R>(storage)).find((r) => r.id === current.id)?.stopping;
+  const finish = async () => {
+    delete current.doing;
+    await runner.ended?.(current, progress);
+    current.finishedAt = stamp();
+    await write(current);
+    await storage.delete("progress");
+    return list.some((r) => r.state === "queued") ? runner.now() : undefined;
+  };
+  const halt = async (by: string) => {
+    Object.assign(current, { state: "stopped", stoppedBy: by, ...(current.doing ? { stopped: current.doing.what } : {}) });
+    for (const key of ["stopping", "error", "log"] as const) delete current[key];
+    await runner.stopped?.(current, progress).catch((error: unknown) => console.error("clearing up a stopped run", error));
+    return finish();
+  };
+  if (current.stopping) return halt(current.stopping.by);
   progress.tries++;
   await storage.put("progress", progress);
   await saveRuns(storage, list);
 
-  const current = run;
-  const write = async (changed: R) => {
-    list = (await runs<R>(storage)).map((r) => (r.id === changed.id ? changed : r));
-    await saveRuns(storage, list);
-    await storage.put("progress", progress);
-  };
   let more: boolean | Wait = false;
   try {
-    more = await runner.step(current, progress, write);
+    more = await runner.step(current, progress, write, async () => Boolean(await asked()));
     delete progress.missed;
   } catch (error) {
+    // What it worked on may have been taken from it.
+    const stopping = await asked();
+    if (stopping) return halt(stopping.by);
     if (!(error instanceof SetupError)) console.error(error);
     if (retries(error, progress)) {
       progress.missed = (progress.missed ?? 0) + 1;
@@ -215,6 +276,8 @@ async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, r
     Object.assign(current, { state: "failed", error: error instanceof Error ? error.message : String(error), ...(current.doing ? { stopped: current.doing.what } : {}) });
   }
   if (more) {
+    const stopping = await asked();
+    if (stopping) return halt(stopping.by);
     progress.tries = 0;
     if (more === true) {
       progress.step++;
@@ -224,10 +287,5 @@ async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, r
     return runner.now() + (more === true ? 0 : more.wait);
   }
   if (current.state === "running") current.state = "done";
-  delete current.doing;
-  await runner.ended?.(current, progress);
-  current.finishedAt = stamp();
-  await write(current);
-  await storage.delete("progress");
-  return list.some((r) => r.state === "queued") ? runner.now() : undefined;
+  return finish();
 }

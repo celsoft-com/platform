@@ -8,6 +8,7 @@ import type { Facts } from "./app-setup.ts";
 import type { Run } from "./deploy.ts";
 import type { EmptyingStore } from "./emptying.ts";
 import type { InstanceRun, InstanceRunKind } from "./instance-runs.ts";
+import type { StopAnswer } from "./runs.ts";
 import type { Held } from "./keys.ts";
 import type { Repo } from "./github.ts";
 import type { Update } from "./updates.ts";
@@ -210,6 +211,8 @@ export interface AppStore extends EmptyingStore {
   runs(name: string): Promise<Run[]>;
   // Queues a run; a queued run for the same app and target is replaced, since only the newest matters.
   enqueue(run: Run, host: string): Promise<void>;
+  // Stops an app's deploy, if it has not begun to change the app.
+  stopRun(app: string, run: string, by: string): Promise<StopAnswer>;
   // A Source's updates, the instance's own included, oldest first.
   updates(source: string): Promise<Update[]>;
   enqueueUpdate(update: Update, host: string): Promise<void>;

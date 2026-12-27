@@ -72,7 +72,8 @@ function ofRetiring(who: Viewer, app: App, all: Run[]): Notice[] {
 
 function ofTarget(app: App, key: string, target: Target, runs: Run[]): Notice | undefined {
   const name = nameOf(app.name, target);
-  const last = runs.findLast((r) => !active(r));
+  // One stopped is nothing wrong, and changed nothing: what failed before it still did.
+  const last = runs.findLast((r) => !active(r) && r.state !== "stopped");
   // A preview cleaned up holds nothing more to be right or wrong.
   if (target.kind === "preview" && last?.kind === "cleanup" && last.state === "done") return undefined;
   const check = app.checks?.[key];

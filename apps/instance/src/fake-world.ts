@@ -252,6 +252,8 @@ export class FakeBuilder implements Builder {
   failAt?: string;
   // A step whose answer never comes, as when the alarm asking for it is cut off.
   hangAt?: string;
+  // Ends the answer being waited for, as the machine going does.
+  private cut?: () => void;
   // Steps the machine is shut down during, as by a deploy of the instance, each once.
   shutDownAt: string[] = [];
   // Whether Cloudflare, not the machine, answers when it is shut down.
@@ -269,7 +271,7 @@ export class FakeBuilder implements Builder {
     const body = path === "/source" ? await request.text() : await request.text().then((t) => (t ? JSON.parse(t) : {}));
     this.received[path] = body;
     this.asked.push(path);
-    if (path === this.hangAt) return new Promise<Response>(() => {});
+    if (path === this.hangAt) return new Promise<Response>((_, cut) => (this.cut = () => cut(new Error("Container suddenly disconnected"))));
     const shutDown = this.shutDownAt.indexOf(path);
     if (shutDown >= 0) {
       this.shutDownAt.splice(shutDown, 1);
@@ -286,5 +288,6 @@ export class FakeBuilder implements Builder {
 
   async destroy() {
     this.destroyed = true;
+    this.cut?.();
   }
 }
