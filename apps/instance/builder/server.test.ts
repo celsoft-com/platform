@@ -76,7 +76,8 @@ test("a machine Cloudflare shuts down, as a deploy of the instance does, answers
   // Cloudflare signals every process in the machine; the server stays up to answer.
   machine.kill("SIGTERM");
   process.kill(Number(pid), "SIGTERM");
-  expect(await build).toEqual({ status: 503, body: expect.objectContaining({ stopped: true, error: expect.stringContaining("shutting down") }) });
+  // The instance goes by `stopped`; which signal the machine hears of first, its own or the command's, only words it.
+  expect(await build).toEqual({ status: 503, body: expect.objectContaining({ stopped: true, error: expect.stringMatching(/shutting down|was stopped by SIGTERM/) }) });
   expect(await post("/build", BUILD)).toMatchObject({ status: 503, body: { stopped: true } });
 });
 
