@@ -126,7 +126,7 @@
 
 <Report done={report.done} error={report.error} />
 
-<section class="sd-panel">
+<section class="sd-panel sources">
   <div class="sd-panel-head head">
     <div>
       <h2 class="sd-panel-title">Sources</h2>
@@ -227,9 +227,10 @@
 {/if}
 
 <style>
+  /* A panel clips what it cannot show, which would hide an update's steps: keep its height, and the page scrolls. */
+  .sources { flex-shrink: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
-  /* The kit stacks a row's text over its controls in a narrow container of this name. */
-  .rows { container: sd-settings-main / inline-size; padding: 0 var(--space-4); }
+  .rows { padding: 0 var(--space-4); }
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); }
   .left { justify-content: flex-start; }
   .source { border-bottom: 1px solid var(--line-100); }
