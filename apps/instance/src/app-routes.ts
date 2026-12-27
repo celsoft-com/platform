@@ -270,8 +270,7 @@ async function ownerRoute(ctx: AppContext, record: InstanceRecord, app: App, who
   const { neon, fetcher } = deployEnv(ctx, record, ctx.self.host, {});
   if (!neon) throw new SetupError("This instance has no Neon key; the super admin adds one in Settings, Database.");
   const startedAt = new Date().toISOString();
-  const email = await resetOwner({ neon, fetcher }, app, target, body.email, body.password);
-  done.push(`${email} is the owner of ${nameOf(app.name, target)}, with the new password, and is signed out everywhere.`);
+  done.push(...(await resetOwner({ neon, fetcher }, app, target, body.email, body.password)));
   const run: Run = { ...newRun(app.name, "owner", target, "", who.email), state: "done", done: [...done], startedAt, finishedAt: new Date().toISOString() };
   await ctx.apps.record(run);
   return { run: run.id };

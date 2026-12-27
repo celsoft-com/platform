@@ -4,8 +4,8 @@ import { renderInvitesScreen, renderScreen, renderTokensScreen, SCREEN_PATHS } f
 
 // Each screen rendered as the browser gets it, its own script run in a DOM, with the network
 // recorded instead of reached.
-async function open(path: (typeof SCREEN_PATHS)[number], query = "", answer?: (url: string) => { status?: number; body: unknown } | undefined) {
-  const html = await renderScreen(path, "Notes", undefined).text();
+async function open(path: (typeof SCREEN_PATHS)[number], query = "", answer?: (url: string) => { status?: number; body: unknown } | undefined, on: { mcp?: boolean; apiTokens?: boolean } = {}) {
+  const html = await renderScreen(path, "Notes", undefined, null, on).text();
   const window = new Window({ url: `https://app.test${path}${query}`, settings: { enableJavaScriptEvaluation: true } });
   const posts: { url: string; body: unknown }[] = [];
   const errors: unknown[] = [];
@@ -66,6 +66,21 @@ describe("screens", () => {
     expect(accepted(someoneElses.posts)).toBe(false);
     expect(someoneElses.document.querySelector(".platform-message button")).toBeNull();
     await someoneElses.window.happyDOM.close();
+  });
+
+  it("reset says what a new password ends and leaves, as far as the app has it on", async () => {
+    const said = async (query: string, on = {}) => {
+      const { window, document } = await open("/reset", query, undefined, on);
+      const intro = document.querySelector(".platform-intro") as unknown as { hidden: boolean; textContent: string };
+      const text = intro.hidden ? null : intro.textContent;
+      await window.happyDOM.close();
+      return text;
+    };
+    const all = { mcp: true, apiTokens: true };
+    expect(await said("?token=t")).toBe("A new password signs you out everywhere within a minute.");
+    expect(await said("?token=t", all)).toBe("A new password signs you out everywhere within a minute and disconnects every AI client you connected. Your API tokens keep working; once signed in, revoke any you don't trust at API tokens.");
+    expect(await said("?token=t&confirmed=1", all)).toBeNull();
+    expect(await said("", all)).toBeNull();
   });
 
   it("consent posts Allow with the password, and Deny, to the OAuth server, keeping the signed query", async () => {

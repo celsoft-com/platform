@@ -639,7 +639,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     const client = clientId ? await consentClient(app.db as unknown as Db, clientId) : null;
     return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, client);
   }
-  if (request.method === "GET" && isScreen(path)) return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
+  if (request.method === "GET" && isScreen(path)) return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, null, { mcp: env.MCP === "on", apiTokens: env.AUTH_API_TOKENS === "on" });
   if (request.method === "GET" && path === CONNECTED_APPS_PATH && env.MCP === "on") return renderConnectedAppsScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);

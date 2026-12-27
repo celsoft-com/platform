@@ -439,7 +439,9 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
    `/admin` then asks for a running token again.
 8. **An app's owner lost their password or email:** an app admin or platform admin, signed in, opens
    `https://<instance>/admin/apps/<name>` and under **Reset the owner** makes an account the app already has its
-   owner, with a new password, on prod or a preview. Only a person does it: never ask for the
+   owner, with a new password, on prod or a preview, and ends that account's sessions, API tokens and
+   AI clients: its tokens, any a script uses included, must be made again and its clients connected
+   again. Only a person does it: never ask for the
    password, and an agent's call is refused with the page.
 9. **Agent key refused** (never approved, revoked, or its admin is no longer one): ask again with
    `access`.

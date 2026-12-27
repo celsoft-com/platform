@@ -86,11 +86,18 @@ function consentBody(client: ConsentClient | null): { intro: string; fields: str
   };
 }
 
-// `client` is the client the consent screen asks about, or null when it is unknown.
-export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined, client: ConsentClient | null = null): Response {
+// What a new password ends and what it leaves, naming only what the app has turned on.
+function resetIntro({ mcp, apiTokens }: { mcp?: boolean; apiTokens?: boolean }): string {
+  const ends = `A new password signs you out everywhere within a minute${mcp ? " and disconnects every AI client you connected" : ""}.`;
+  return apiTokens ? `${ends} Your API tokens keep working; once signed in, revoke any you don't trust at <a href="${TOKENS_PATH}">API tokens</a>.` : ends;
+}
+
+// `client` is the client the consent screen asks about, or null when it is unknown; `on` is what the
+// app has turned on, for the reset screen.
+export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined, client: ConsentClient | null = null, on: { mcp?: boolean; apiTokens?: boolean } = {}): Response {
   const screen = SCREENS[path];
   const consent = path === "/consent" ? consentBody(client) : undefined;
-  const intro = consent?.intro ?? screen.intro;
+  const intro = consent?.intro ?? (path === "/reset" ? resetIntro(on) : screen.intro);
   const fields = (consent?.fields ?? "") + screen.fields
     .map(
       (f) => `<label class="platform-field"><span class="platform-label">${f.label}</span>` +
@@ -261,8 +268,12 @@ if (page === "reset") document.getElementById("email").value = params.get("email
 if (page === "reset" && params.has("confirmed")) {
   document.querySelector(".platform-title").textContent = "Choose your password";
   document.querySelector("button").textContent = "Set password";
+  document.querySelector(".platform-intro").hidden = true;
 }
-if (page === "reset" && (params.get("error") || !params.get("token"))) say("That reset link has expired or was already used. Ask for a new one from the sign-in page.");
+if (page === "reset" && (params.get("error") || !params.get("token"))) {
+  document.querySelector(".platform-intro").hidden = true;
+  say("That reset link has expired or was already used. Ask for a new one from the sign-in page.");
+}
 if (page === "login" && !oauthQuery) fetch("/api/auth/get-session", { credentials: "same-origin" }).then(r => r.json()).then(s => s && s.session && finish()).catch(() => {});
 `;
 

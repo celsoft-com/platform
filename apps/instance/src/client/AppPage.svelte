@@ -283,7 +283,7 @@
     <section class="sd-panel">
       <div class="sd-panel-head">
         <h2 class="sd-panel-title">Reset the owner</h2>
-        <p class="sd-panel-sub">For an owner who lost their password or email. Makes an account the app already has its only owner, with a new password, and signs that account out everywhere. Whoever was the owner before becomes an ordinary user.</p>
+        <p class="sd-panel-sub">For an owner who lost their password or email, or whose account someone else got into. Makes an account the app already has its only owner, with a new password, and ends that account's sessions, API tokens and AI clients; its tokens must be made again and its clients connected again. If another account was the owner, it becomes an ordinary user and keeps its own sessions, tokens and clients at that level.</p>
       </div>
       <div class="sd-stack">
         <Field label="Account's email" type="email" bind:value={ownerEmail} autocomplete="off" />

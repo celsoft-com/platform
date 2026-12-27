@@ -55,11 +55,11 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof fetch;
 
 const site = defineApp(undefined, {});
-async function send(branch: BranchId, path: string, init: { body?: unknown } = {}) {
-  const env = { DB: { connectionString: databases[branch].url }, BETTER_AUTH_SECRET: `secret-for-${branch}`, AUTH_SIGNUP: "open", APP_URL: "https://site.test", APP_NAME: "pages", ACCESS: "on", EMAIL_MODE: "capture" };
-  const headers = { "content-type": "application/json", origin: "https://site.test" };
+async function send(branch: BranchId, path: string, init: { body?: unknown; cookie?: string; token?: string } = {}) {
+  const env = { DB: { connectionString: databases[branch].url }, BETTER_AUTH_SECRET: `secret-for-${branch}`, AUTH_SIGNUP: "open", AUTH_API_TOKENS: "on", APP_URL: "https://site.test", APP_NAME: "pages", ACCESS: "on", EMAIL_MODE: "capture" };
+  const headers = { "content-type": "application/json", origin: "https://site.test", ...(init.cookie && { cookie: init.cookie }), ...(init.token && { authorization: `Bearer ${init.token}` }) };
   const response = await site.fetch(new Request(`https://site.test${path}`, { method: init.body ? "POST" : "GET", headers, ...(init.body ? { body: JSON.stringify(init.body) } : {}) }), env as never, { waitUntil: () => {} } as never);
-  return { status: response.status };
+  return { status: response.status, body: (await response.json().catch(() => undefined)) as any, cookie: response.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
 }
 const signIn = (branch: BranchId, email: string, password: string) => send(branch, "/api/auth/sign-in/email", { body: { email, password } });
 async function signUp(branch: BranchId, email: string) {
@@ -68,6 +68,31 @@ async function signUp(branch: BranchId, email: string) {
 const rows = async (branch: BranchId, sql: string, values: unknown[] = []) => (await databases[branch].pool.query(sql, values)).rows;
 const owners = async (branch: BranchId) => (await rows(branch, `select email from "user" where role = 'owner'`)).map((r) => r.email);
 const sessions = async (branch: BranchId, email: string) => (await rows(branch, `select s.id from session s join "user" u on u.id = s.user_id where u.email = $1`, [email])).length;
+
+// An API token capped at manage, and an AI client connected with everything it holds.
+async function access(branch: BranchId, email: string, password: string): Promise<string> {
+  const { cookie } = await signIn(branch, email, password);
+  const made = await send(branch, "/api/auth/api-key/create", { cookie, body: { name: "script", password, metadata: { cap: "manage" } } });
+  expect(made.status, JSON.stringify(made.body)).toBe(200);
+  const client = randomUUID();
+  await rows(branch, `insert into oauth_client (client_id, redirect_uris) values ($1, '{https://claude.ai/cb}')`, [client]);
+  const user = `(select id from "user" where email = $2)`;
+  await rows(branch, `insert into oauth_consent (client_id, user_id, scopes) values ($1, ${user}, '{openid}')`, [client, email]);
+  await rows(branch, `insert into mcp_cap (client_id, user_id, cap) values ($1, ${user}, 'manage')`, [client, email]);
+  await rows(
+    branch,
+    `with refresh as (insert into oauth_refresh_token (token, client_id, user_id, session_id, scopes) values ($1, $1, ${user}, (select id from session where user_id = ${user} limit 1), '{openid}') returning id, user_id)
+     insert into oauth_access_token (token, client_id, user_id, refresh_id, scopes) select $1, $1, user_id, id, '{openid}' from refresh`,
+    [client, email],
+  );
+  return made.body.key;
+}
+const invite = async (branch: BranchId, token: string) => (await send(branch, "/api/platform/invites", { token, body: { email: `${randomUUID()}@example.com` } })).status;
+const CLIENT_TABLES = ["oauth_consent", "mcp_cap", "oauth_access_token", "oauth_refresh_token"];
+const held = (branch: BranchId, email: string, tables = CLIENT_TABLES) =>
+  Promise.all(tables.map(async (table) => (await rows(branch, `select 1 from ${table} where user_id = (select id from "user" where email = $1)`, [email])).length));
+const ENDED = (email: string) => `Every session, API token and AI client of ${email} has ended, though a browser can stay signed in for up to a minute more. They sign in again, make new API tokens and connect their AI clients again.`;
+const FORMER = (email: string) => `${email}, the owner until now, is an ordinary user, and keeps their sessions, API tokens and AI clients with only an ordinary user's access.`;
 
 const facts: Facts = { run: "r1", at: "2026-12-20T00:00:00Z", ref: "main", commit: "c".repeat(40), auth: true, database: true, files: false, uploads: false, vars: {}, objects: [], limits: [], secrets: [], mail: null };
 const PAGES: App = {
@@ -118,7 +143,7 @@ describe("owner recovery", () => {
 
     const { status, body } = await call(APP_ADMIN, { email: ` ${member.toUpperCase()} `, password: NEW_PASSWORD });
     expect(status).toBe(200);
-    expect(body.done).toEqual([`${member} is the owner of pages, with the new password, and is signed out everywhere.`]);
+    expect(body.done).toEqual([`${member} is the owner of pages, with the new password.`, ENDED(member), FORMER(first)]);
 
     expect(await owners(PROD)).toEqual([member]);
     expect(await sessions(PROD, member)).toBe(0);
@@ -134,17 +159,56 @@ describe("owner recovery", () => {
     await rows(PREVIEW, `delete from account where user_id = (select id from "user" where email = $1)`, [member]);
     await rows(PREVIEW, `update "user" set banned = true, ban_reason = 'x' where email = $1`, [member]);
     const { body } = await call(PLATFORM, { email: member, password: NEW_PASSWORD, pr: 4 });
-    expect(body.done).toEqual([`${member} is the owner of pages's preview 4, with the new password, and is signed out everywhere.`]);
+    expect(body.done).toEqual([`${member} is the owner of pages's preview 4, with the new password.`, ENDED(member), FORMER(first)]);
     expect(await owners(PREVIEW)).toEqual([member]);
     expect((await signIn(PREVIEW, member, NEW_PASSWORD)).status).toBe(200);
     expect(await owners(PROD)).toEqual(before);
     // An empty preview's own database; one that copies prod has its own branch instead.
-    expect(asked).toEqual(["/pr_4"]);
+    expect([...new Set(asked)]).toEqual(["/pr_4"]);
     previews = "pr-4";
     expect((await call(PLATFORM, { email: member, password: NEW_PASSWORD, pr: 4 })).body.error).toBe("pages's preview 4 has no database; deploy it again.");
     await apps.patch("pages", { previewsCopyProd: true });
     expect((await call(PLATFORM, { email: member, password: NEW_PASSWORD, pr: 4 })).body.error).toBeUndefined();
-    expect(asked).toEqual(["/pr_4", "/neondb"]);
+    expect([...new Set(asked)]).toEqual(["/pr_4", "/neondb"]);
+  });
+
+  test("the same owner's API tokens and AI clients end with their sessions, and nobody else's do", async () => {
+    await call(APP_ADMIN, { email: first, password: OLD_PASSWORD });
+    await rows(PROD, `update account set password = (select password from account where user_id = (select id from "user" where email = $1)) where user_id = (select id from "user" where email = $2)`, [first, member]);
+    const [owners, others] = [await access(PROD, first, OLD_PASSWORD), await access(PROD, member, OLD_PASSWORD)];
+    expect(await invite(PROD, owners)).toBe(201);
+
+    const { body } = await call(APP_ADMIN, { email: first, password: NEW_PASSWORD });
+    expect(body.done).toEqual([`${first} is the owner of pages, with the new password.`, ENDED(first)]);
+    expect(await invite(PROD, owners)).toBe(401);
+    expect(await held(PROD, first)).toEqual([0, 0, 0, 0]);
+    expect((await send(PROD, "/api/platform/caller", { token: others })).body).toMatchObject({ user: { email: member } });
+    expect(await held(PROD, member)).toEqual([1, 1, 1, 1]);
+    expect(await sessions(PROD, member)).toBeGreaterThan(0);
+  });
+
+  test("an owner replaced by another account keeps their token, with only an ordinary user's access", async () => {
+    await call(APP_ADMIN, { email: first, password: NEW_PASSWORD });
+    const token = await access(PROD, first, NEW_PASSWORD);
+    expect(await invite(PROD, token)).toBe(201);
+    expect((await call(APP_ADMIN, { email: member, password: NEW_PASSWORD })).body.done).toContain(FORMER(first));
+    expect((await send(PROD, "/api/platform/caller", { token })).body).toMatchObject({ user: { email: first, role: "user" } });
+    expect(await invite(PROD, token)).toBe(403);
+  });
+
+  test("an app on a framework without levels still resets, and is told how long a client can go on", async () => {
+    await call(APP_ADMIN, { email: first, password: NEW_PASSWORD });
+    const token = await access(PROD, first, NEW_PASSWORD);
+    await rows(PROD, "alter table mcp_cap rename to mcp_cap_later");
+    try {
+      const { status, body } = await call(APP_ADMIN, { email: first, password: NEW_PASSWORD });
+      expect(status).toBe(200);
+      expect(body.done[1]).toBe(`${ENDED(first)} This app's framework is older than 0.65.0, so an AI client connected before can go on for up to an hour more.`);
+      expect(await invite(PROD, token)).toBe(401);
+      expect(await held(PROD, first, CLIENT_TABLES.filter((t) => t !== "mcp_cap"))).toEqual([0, 0, 0]);
+    } finally {
+      await rows(PROD, "alter table mcp_cap_later rename to mcp_cap");
+    }
   });
 
   test("a missing account is refused, saying to sign up first, and nothing changes", async () => {
@@ -160,7 +224,7 @@ describe("owner recovery", () => {
     await call(APP_ADMIN, { email: first, password: NEW_PASSWORD });
     const page = (await call(APP_ADMIN)).body;
     expect(page.ownerTargets).toEqual([{ kind: "prod" }, { kind: "preview", pr: 4 }]);
-    expect(page.runs).toEqual([expect.objectContaining({ kind: "owner", state: "done", by: APP_ADMIN.email, target: { kind: "prod" }, done: [expect.stringContaining(`${first} is the owner of pages`)] })]);
+    expect(page.runs).toEqual([expect.objectContaining({ kind: "owner", state: "done", by: APP_ADMIN.email, target: { kind: "prod" }, done: expect.arrayContaining([`${first} is the owner of pages, with the new password.`]) })]);
     expect(JSON.stringify(await apps.runs("pages"))).not.toContain(NEW_PASSWORD);
     const list = await appRoute(new Request("https://platform.acme.dev/admin/api/apps"), "", APP_ADMIN, ctx);
     expect(((await list.json()) as { apps: { last?: unknown }[] }).apps[0]!.last).toBeUndefined();
