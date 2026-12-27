@@ -64,7 +64,7 @@ adopts them.
 1. **Open Sources** and click **Adopt a Source**.
 2. **Name the upstream:** `owner/name` or its link, such as `celsoft-com/pages`; click **Read repo**.
 3. **Continue on GitHub:** GitHub asks you once to let the instance make
-   `<owner>/<upstream>-deployed`, a private clone of it, and the instance clones the upstream in.
+   `<owner>/<upstream>-deployed`, a private clone of it. Sources then shows each step of the clone on its row.
    A repo already in your owner is adopted as it is instead, once the GitHub App is on it.
 4. **From then on:** when the upstream has a newer version, Sources shows it waiting. The instance
    looks every 15 minutes and whenever you open Sources, which says when it last did; **Look again**

@@ -3,6 +3,7 @@
   import { Button, Dialog, Field, Icon, PairingCode, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Notices from './Notices.svelte';
+  import { instanceTime } from './clock.svelte';
   import Report from './Report.svelte';
   import Apps from './Apps.svelte';
   import AddApp from './AddApp.svelte';
@@ -76,7 +77,7 @@
     active = section(current);
   });
   // What GitHub's answer to Adopt a Source made, shown on Sources.
-  let adopted = $state<StepResult>();
+  let adopted = $state<StepResult & { doing?: { what: string; since: string } }>();
   // An agent's approval link: who asks, and the code it shows its person.
   const agentRequest = /^\/admin\/agents\/([\w-]+)$/.exec(path)?.[1];
   let asking = $state<{ name: string; code: string; expires: string; error?: string }>();
@@ -126,10 +127,10 @@
     }
     if (path === '/admin/github/installed') report = await post('/admin/api/github/installed', { installation_id: params.get('installation_id') });
     if (path === '/admin/github/authorized') {
-      // GitHub's answer to Adopt a Source: the instance makes the Source's repo and clones its upstream into it.
+      // GitHub's answer to Adopt a Source: the instance makes the Source's repo, and its row shows the clone.
       adopted = params.get('error')
         ? { done: [], error: `GitHub did not let the instance make the repo: ${params.get('error_description') ?? params.get('error')}.` }
-        : { done: ['Making the repo and cloning into it; this takes a minute.'] };
+        : { done: [], doing: { what: 'Making the repo on GitHub', since: instanceTime() } };
       history.replaceState(null, '', '/admin/sources');
       current = '/admin/sources';
       active = 'sources';

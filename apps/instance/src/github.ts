@@ -416,7 +416,7 @@ export async function userToken(app: GitHubApp, code: string, fetcher: typeof fe
 }
 
 // Makes the app's repo in the instance's owner, as the admin, private, and puts the instance's app on it.
-export async function createRepo(app: GitHubApp, token: string, name: string, description: string, fetcher: typeof fetch = fetch, now = Date.now(), wait = 1000): Promise<Repo> {
+export async function createRepo(app: GitHubApp, token: string, name: string, description: string, fetcher: typeof fetch = fetch): Promise<Repo> {
   const user = `token ${token}`;
   const me = await github<{ login: string }>(fetcher, "say who you are", "GET", "/user", user);
   const path = me.login.toLowerCase() === app.owner.toLowerCase() ? "/user/repos" : `/orgs/${encodeURIComponent(app.owner)}/repos`;
@@ -429,14 +429,5 @@ export async function createRepo(app: GitHubApp, token: string, name: string, de
   }
   if (!created.ok) throw new SetupError(`GitHub refused to make the repo ${app.owner}/${name} as ${me.login} (${created.status}${result?.message ? `: ${result.message}` : ""}).`);
   const made = result as unknown as { id: number; name: string; private: boolean; owner: { login: string; id: number } };
-  const jwt = `Bearer ${await appJwt(app, now)}`;
-  const repo: Repo = { id: made.id, owner: made.owner.login, ownerId: made.owner.id, name: made.name, private: made.private, defaultBranch: "main" };
-  // GitHub adds a repo the app makes as the admin to the app's installation itself; its API never
-  // lets an app's user token add one.
-  const reached = `${API}/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/installation`;
-  for (let tries = 0; ; tries++) {
-    if ((await fetcher(reached, { headers: { ...HEADERS, authorization: jwt } })).ok) return repo;
-    if (tries === 4) throw new SetupError(`GitHub made ${repo.owner}/${repo.name} but did not put the instance's app on it. Add the repo to the app at ${installUrl(app, repo)}, then add the app again.`);
-    await new Promise((done) => setTimeout(done, wait));
-  }
+  return { id: made.id, owner: made.owner.login, ownerId: made.owner.id, name: made.name, private: made.private, defaultBranch: "main" };
 }

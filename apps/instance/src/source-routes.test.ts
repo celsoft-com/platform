@@ -8,6 +8,7 @@ import type { GitHubApp } from "./github.ts";
 import { startInstanceRun } from "./instance-runs.ts";
 import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
+import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
 import type { Release } from "./release.ts";
 import { active, advance, runs } from "./runs.ts";
@@ -73,6 +74,8 @@ let clock: number;
 let releases: Record<string, { tag: string; commit: string }>;
 // What GitHub says as it refuses to read celsoft-com/pages, when it does.
 let refuse = "";
+// Whether GitHub has yet to put the app on a repo the instance just made.
+let late = false;
 let tokens: { repositories?: string[]; permissions: Record<string, string> }[];
 
 beforeAll(async () => {
@@ -98,7 +101,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init.body)) as { name: string; private: boolean };
       made.push(body.name);
       repos.set(`acme/${body.name}`, { id: 99, private: body.private });
-      appOn.add(`acme/${body.name}`);
+      if (!late) appOn.add(`acme/${body.name}`);
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
     if (url.pathname === "/app") return Response.json({ owner: { type: "User" }, permissions: granted });
@@ -205,6 +208,7 @@ beforeEach(() => {
   appOn = new Set(["acme/platform-deployed"]);
   made = [];
   refuse = "";
+  late = false;
   releases = { "celsoft-com/pages": { tag: "v1", commit: V1 } };
   tokens = [];
   granted = { contents: "write", checks: "read" };
@@ -229,28 +233,67 @@ describe("adopting a Source", () => {
     expect(authorize.searchParams.get("redirect_uri")).toBe("https://platform.acme.workers.dev/admin/github/authorized");
     expect(apps.sourceRecords.size).toBe(0);
 
+    late = true;
     const { body } = await call(SUPER, "authorized", { code: "good", state: authorize.searchParams.get("state") });
-    expect(body.error).toBeUndefined();
+    expect(body).toMatchObject({ done: ["Made acme/pages-deployed, private.", "Queued the clone of celsoft-com/pages into acme/pages-deployed."], run: expect.any(String) });
     expect(made).toEqual(["pages-deployed"]);
+
+    // Its row, for whoever looks, or reloads, shows each step of the clone, which waits for GitHub itself.
+    const row = async () => (await call(PLATFORM, "")).body.sources.find((s: { name: string }) => s.name === "pages-deployed");
+    expect(await row()).toMatchObject({ cloning: true, last: { clone: true, state: "queued", ref: "v1" } });
+    await drive("pages-deployed", 2);
+    expect(await row()).toMatchObject({ last: { state: "running", doing: { what: "Waiting for GitHub to put the instance's App on acme/pages-deployed" }, done: [] } });
+    appOn.add("acme/pages-deployed");
+    await drive("pages-deployed", 2);
+    expect(await row()).toMatchObject({ last: { state: "running", done: ["The instance's GitHub App is on acme/pages-deployed.", "The machine to clone on is running."] } });
+    // Asked for meanwhile, it is the one under way.
+    expect((await call(SUPER, "pages-deployed/clone", {})).body).toMatchObject({ run: body.run, done: ["pages-deployed is being cloned already, by ann@example.com."] });
+    expect((await call(SUPER, "pages-deployed/remove", {})).body.error).toContain("is being cloned");
+    await drive("pages-deployed");
+    expect((await row()).cloning).toBeUndefined();
+    expect((await row()).last).toMatchObject({ state: "done", done: [expect.anything(), expect.anything(), "Cloned celsoft-com/pages at v1 into acme/pages-deployed; add apps from it."] });
+
     expect(git.received["/git/clone"]).toMatchObject({ source: "celsoft-com/pages", commit: V1, target: "acme/pages-deployed", branch: "main", author: { email: "ann@example.com" } });
     const write = tokens.find((t) => t.permissions.contents === "write")!;
     expect(write.repositories).toEqual(["pages-deployed"]);
     expect(git.destroyed).toBe(true);
     expect(apps.sourceRecords.get("pages-deployed")).toMatchObject({ repo: { owner: "acme", name: "pages-deployed", id: 99 }, upstream: { owner: "celsoft-com", name: "pages", ref: "v1", commit: V1 }, addedBy: "ann@example.com" });
-    expect(apps.sourceRecords.get("pages-deployed")!.cloning).toBeUndefined();
-    expect(body.done).toContain("Cloned celsoft-com/pages at v1 into acme/pages-deployed; add apps from it.");
+    expect(await notices(ctx(), record, SUPER)).toEqual([]);
   });
 
-  test("a clone that fails is marked, and Clone again makes it", async () => {
+  const adopted = async () => {
     const state = new URL((await call(SUPER, "adopt", { repo: "celsoft-com/pages" })).body.authorize).searchParams.get("state");
+    await call(SUPER, "authorized", { code: "good", state });
+    return drive("pages-deployed");
+  };
+
+  test("a clone that fails names its step and stays on every page, and Clone again makes it", async () => {
     git.answer = { error: "the network went away" };
-    expect((await call(SUPER, "authorized", { code: "good", state })).body.error).toContain("the network went away");
+    expect(await adopted()).toMatchObject({ state: "failed", stopped: "Cloning celsoft-com/pages v1 into acme/pages-deployed", error: "Cloning stopped: the network went away." });
+    expect(git.destroyed).toBe(true);
     expect(apps.sourceRecords.get("pages-deployed")!.cloning).toMatchObject({ ref: "v1", commit: V1 });
-    expect((await call(SUPER, "")).body.sources.find((s: { name: string }) => s.name === "pages-deployed")).toMatchObject({ cloning: true });
+    const [notice] = await notices(ctx(), record, SUPER);
+    expect(notice).toMatchObject({ title: "pages-deployed is not cloned, so no app can deploy it", run: { state: "failed" }, button: { label: "Clone again", route: "sources/pages-deployed/clone" } });
+    expect((await notices(ctx(), record, PLATFORM))[0]).not.toHaveProperty("button");
 
     git.answer = { commit: V1 };
     expect((await call(SUPER, "pages-deployed/clone", {})).body.error).toBeUndefined();
+    const [going] = await notices(ctx(), record, SUPER);
+    expect(going).toMatchObject({ run: { state: "queued" } });
+    expect(going).not.toHaveProperty("button");
+    expect((await drive("pages-deployed")).state).toBe("done");
     expect(apps.sourceRecords.get("pages-deployed")!.cloning).toBeUndefined();
+    expect((await call(SUPER, "pages-deployed/clone", {})).body.error).toBe("pages-deployed is cloned already.");
+    expect(await notices(ctx(), record, SUPER)).toEqual([]);
+  });
+
+  test("a repo GitHub never puts the App on says where to add it, and one whose machine is shut down clones on another", async () => {
+    late = true;
+    expect(await adopted()).toMatchObject({ state: "failed", stopped: expect.stringContaining("Waiting for GitHub"), error: expect.stringMatching(/repository_ids\[\]=99, then clone it again\.$/) });
+    appOn.add("acme/pages-deployed");
+    git.stopped = 1;
+    await call(SUPER, "pages-deployed/clone", {});
+    expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: expect.arrayContaining(["The machine that clones was shut down (the machine is shutting down); starting a new one."]) });
   });
 
   test("a repo already in the owner is adopted as it is, once the GitHub App is on it", async () => {

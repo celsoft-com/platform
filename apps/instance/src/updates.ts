@@ -8,7 +8,7 @@ import { deployEnv, github, newCheck, newRun, random, runsOf, type AppContext } 
 import type { Source, Target, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type DeployEnv, type Run } from "./deploy.ts";
-import { checkApp, GitHubRepo, type CloudflareBuild } from "./github.ts";
+import { checkApp, GitHubRepo, installUrl, type CloudflareBuild, type Repo } from "./github.ts";
 import type { Release } from "./release.ts";
 import { list } from "./resources.ts";
 import { active, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
@@ -19,6 +19,8 @@ export interface Update extends RunRecord {
   source: string;
   // The instance's own Source, which Cloudflare builds.
   instance?: true;
+  // Its first: the upstream cloned into the new repo, at the version the Source was adopted at.
+  clone?: true;
   // The commit an update before this one merged and did not get live everywhere, to finish.
   again?: string;
   // Only brings every app to the version the instance already runs, this one, as after it came by a push.
@@ -44,6 +46,8 @@ export interface Carry {
   // What was said once already, so each is said once.
   said: string[];
   waitingSince?: number;
+  // Since when a clone waits for GitHub to put the App on its repo.
+  askedSince?: number;
   // Of a Source that had the newest already: the apps that run it, to be checked.
   current?: string[];
   // Whether what is checked at the end is listed in the run's deploys.
@@ -71,6 +75,9 @@ export const CHECK_WAIT_MS = 5 * 60_000;
 export const BUILD_WAIT_MS = 45 * 60_000;
 // How long the instance is given to run the version Cloudflare says it deployed.
 export const RESTART_WAIT_MS = 10 * 60_000;
+
+// How long GitHub is given to put the App on a repo the instance just made.
+export const REACH_WAIT_MS = 60_000;
 
 const DEPLOY_LOOK: Wait = { wait: 3_000 };
 const BUILD_LOOK: Wait = { wait: 5_000 };
@@ -110,7 +117,20 @@ export async function queueUpdate(ctx: AppContext, source: string, by: string, r
   // One that only brings the apps along never stands in for an update asked for, which goes after it.
   if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
   const again = last?.state === "failed" ? (last.commit ?? last.again) : undefined;
-  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+  const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}) };
+  await ctx.apps.enqueueUpdate(update, ctx.self.host);
+  return { update, already: false };
+}
+
+const fresh = (source: string, by: string, ref: string): Update => ({ id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() });
+
+// Queues the clone of a Source's upstream into its repo, or answers with the one under way.
+export async function queueClone(ctx: AppContext, source: Source, by: string): Promise<{ update: Update; already: boolean }> {
+  if (!source.cloning) throw new SetupError(`${source.name} is cloned already.`);
+  const last = (await ctx.apps.updates(source.name)).at(-1);
+  if (last && active(last)) return { update: last, already: true };
+  const { ref, commit } = source.cloning;
+  const update: Update = { ...fresh(source.name, by, ref), clone: true, commit };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
 }
@@ -140,25 +160,29 @@ const MACHINE_STEP = 1;
 const MERGE_STEP = 2;
 const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [find, startMachine, merge, follow, machineOfItsOwn, converge];
 const FOLLOW_STEP = 3;
+// A clone starts its machine and uses it on the same steps as an update.
+const CLONE_STEPS: typeof STEPS = [reach, startMachine, clone];
 
+const again = (run: Update) => (run.clone ? "clone it again" : "update again");
 const mergeMachine = (run: Update) => `git-${run.id}`;
 
 // Runs an update's step, by its progress; true when steps remain.
 export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update) => Promise<void>, progress: UpdateProgress): Promise<boolean | Wait> {
   const say = new Reporter(run, save, on.env.now);
   const step = { ...on, run, say, progress, carry: progress.carry, ...(await subject(on, run)) };
-  if (progress.step !== MACHINE_STEP && progress.step !== MERGE_STEP) return STEPS[progress.step]!(step);
+  const steps = run.clone ? CLONE_STEPS : STEPS;
+  if (progress.step !== MACHINE_STEP && progress.step !== MERGE_STEP) return steps[progress.step]!(step);
   const machine = on.env.builder(mergeMachine(run));
   try {
-    if (progress.tries > STEP_TRIES) throw new SetupError(`${run.doing?.what ?? "Merging"} was cut off ${STEP_TRIES} times; update again.`);
-    return await STEPS[progress.step]!(step);
+    if (progress.tries > STEP_TRIES) throw new SetupError(`${run.doing?.what ?? "Merging"} was cut off ${STEP_TRIES} times; ${again(run)}.`);
+    return await steps[progress.step]!(step);
   } catch (error) {
     if (retries(error, progress)) throw error;
     await machine.destroy().catch(() => undefined);
     if (!(error instanceof MachineStopped)) throw error;
     progress.restarts = (progress.restarts ?? 0) + 1;
-    if (progress.restarts > STEP_TRIES) throw new SetupError(`The machine that merges was shut down ${STEP_TRIES} times, the last with: ${error.message}; update again.`);
-    await say.done(`The machine that merges was shut down (${error.message}); starting a new one.`);
+    if (progress.restarts > STEP_TRIES) throw new SetupError(`The machine that ${run.clone ? "clones" : "merges"} was shut down ${STEP_TRIES} times, the last with: ${error.message}; ${again(run)}.`);
+    await say.done(`The machine that ${run.clone ? "clones" : "merges"} was shut down (${error.message}); starting a new one.`);
     // The caller goes on to the step after this one: starting the machine.
     progress.step = MACHINE_STEP - 1;
     return true;
@@ -203,11 +227,39 @@ async function find(s: Step): Promise<boolean> {
 }
 
 async function startMachine({ env, run, say, carry }: Step): Promise<true | Wait> {
-  if (!carry.waitingSince) await say.doing("Starting a machine to merge on");
-  const wait = await readyMachine(env, env.builder(mergeMachine(run)), say, carry, "update again");
+  if (!carry.waitingSince) await say.doing(`Starting a machine to ${run.clone ? "clone" : "merge"} on`);
+  const wait = await readyMachine(env, env.builder(mergeMachine(run)), say, carry, again(run));
   if (wait) return wait;
-  await say.done("The machine to merge on is running.");
+  await say.done(`The machine to ${run.clone ? "clone" : "merge"} on is running.`);
   return true;
+}
+
+// GitHub puts the instance's App on a repo it made by itself, some seconds after.
+async function reach({ ctx, env, say, carry, into }: Step): Promise<boolean | Wait> {
+  await say.doing(`Waiting for GitHub to put the instance's App on ${full(into)}`);
+  const repo = new GitHubRepo(into.owner, into.name, github(ctx), ctx.fetcher);
+  if (await repo.installed()) {
+    await say.done(`The instance's GitHub App is on ${full(into)}.`);
+    return true;
+  }
+  const now = env.now().getTime();
+  carry.askedSince ??= now;
+  if (now - carry.askedSince < REACH_WAIT_MS) return { wait: 2_000 };
+  throw new SetupError(`GitHub made ${full(into)} and did not put the instance's App on it. Add the repo to the App at ${installUrl(github(ctx)!, into as Repo)}, then clone it again.`);
+}
+
+async function clone({ ctx, env, run, say, from, into }: Step): Promise<boolean> {
+  const source = (await ctx.apps.source(run.source))!;
+  // Cut off after the clone was kept.
+  if (!source.cloning) return false;
+  const { ref, commit } = source.cloning;
+  await say.doing(`Cloning ${full(from)} ${ref} into ${full(into)}`);
+  const machine = env.builder(mergeMachine(run));
+  await machineStep(machine, run, "Cloning", "/git/clone", await gitInput(ctx, { from, into, found: { ref, commit }, by: run.by }));
+  await machine.destroy().catch(() => undefined);
+  await say.done(`Cloned ${full(from)} at ${ref} into ${full(into)}; add apps from it.`);
+  await ctx.apps.patchSource(run.source, { cloning: undefined, upstream: { ...source.upstream!, ref, commit } });
+  return false;
 }
 
 async function merge(s: Step): Promise<boolean> {

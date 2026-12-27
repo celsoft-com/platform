@@ -166,7 +166,7 @@ export const TOOLS: Record<string, Tool> = {
     route: () => ["GET", "check"],
   },
   source: {
-    description: "One Source's updates, newest first: each with the steps done, the one under way and since when, warnings, the error that stopped it, and each app's deploy it started. Follow source_update with it until state is done or failed. An app's build log is left out; app_log gives it.",
+    description: "One Source's updates, and its first clone, newest first: each with the steps done, the one under way and since when, warnings, the error that stopped it, and each app's deploy it started. Follow source_update with it until state is done or failed. An app's build log is left out; app_log gives it.",
     input: z.object({ name: source }),
     roles: MANAGERS,
     route: (a) => ["GET", `sources/${seg(a.name)}`],
@@ -180,7 +180,7 @@ export const TOOLS: Record<string, Tool> = {
     route: (a) => ["POST", "sources/inspect", a],
   },
   source_adopt: {
-    description: "Adopt a repo as a Source. An upstream outside the GitHub App's owner answers authorize, a GitHub link the person opens and approves; GitHub returns them to the Sources page, which makes the repo and clones into it.",
+    description: "Adopt a repo as a Source. An upstream outside the GitHub App's owner answers authorize, a GitHub link the person opens and approves; GitHub returns them to the Sources page, which makes the repo and starts the clone; follow it with the source tool.",
     input: z.object({ repo: z.string() }),
     roles: SUPER,
     route: (a) => ["POST", "sources/adopt", a],
@@ -194,7 +194,7 @@ export const TOOLS: Record<string, Tool> = {
     page: () => `${ADMIN_PATH}/sources`,
   },
   source_clone: {
-    description: "Clone a Source's Upstream into it again after a failed clone.",
+    description: "Clone a Source's Upstream into it again after a failed clone. Follow it with the source tool.",
     input: z.object({ name: source }),
     roles: SUPER,
     route: (a) => ["POST", `sources/${seg(a.name)}/clone`],

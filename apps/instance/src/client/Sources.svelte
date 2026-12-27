@@ -8,7 +8,7 @@
   import { active, when } from './runs';
   import { get, LOOKS_MISSED, post, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
 
-  let { go, returned }: { go: (path: string) => void; returned?: StepResult } = $props();
+  let { go, returned }: { go: (path: string) => void; returned?: StepResult & { doing?: { what: string; since: string } } } = $props();
 
   interface Inspected {
     repo: { owner: string; name: string; private: boolean; defaultBranch: string };
@@ -27,7 +27,7 @@
   let owner = $state('');
   let failed = $state('');
   // svelte-ignore state_referenced_locally
-  let report = $state<StepResult>(returned ?? { done: [] });
+  let report = $state<NonNullable<typeof returned>>(returned ?? { done: [] });
 
   async function load() {
     const answer = await get<{ sources: SourceRow[]; look?: InstanceRunView; canAdopt: boolean; owner: string; now: string }>('/admin/api/sources');
@@ -113,7 +113,6 @@
     refused = undefined;
     const answer = await post(`/admin/api/sources/${s.name}/clone`, {});
     if (answer.error) refused = { name: s.name, error: answer.error };
-    else report = answer;
     await load();
   }
 
@@ -154,7 +153,7 @@
   const usedBy = (s: SourceRow) => (s.instance ? 'This instance deploys it' : s.apps.length ? `Used by ${s.apps.join(', ')}` : 'No app uses it yet');
 </script>
 
-<Report done={report.done} error={report.error} />
+<Report done={report.done} doing={report.doing} error={report.error} />
 
 <section class="sd-panel sources">
   <div class="sd-panel-head head">
@@ -185,14 +184,16 @@
           <div class="sd-setting-text">
             <span class="sd-setting-label mono">{s.repo}</span>
             <span class="sd-setting-desc">
-              {s.upstream ? `Cloned from ${s.upstream.repo}, at ${version(s)}` : 'Adopted as it is'}. {usedBy(s)}.
+              {s.upstream ? `${s.cloning ? 'To be cloned' : 'Cloned'} from ${s.upstream.repo}, at ${version(s)}` : 'Adopted as it is'}. {usedBy(s)}.
               {#if !s.installed}The GitHub App is not on it, so pushes do not deploy and Update cannot merge.{/if}
             </span>
           </div>
           <div class="sd-setting-control">
             <div class="row">
               {#if s.instance}<Badge tone="accent">This instance</Badge>{/if}
-              {#if s.cloning}
+              {#if s.cloning && active(s.last)}
+                <Badge tone="accent" dot>Cloning</Badge>
+              {:else if s.cloning}
                 <Badge tone="danger" dot>Not cloned</Badge>
                 {#if canAdopt}<Button size="sm" variant="primary" icon="rotate-ccw" onclick={() => clone(s)}>Clone again</Button>{/if}
               {:else if active(s.last)}

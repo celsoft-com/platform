@@ -63,6 +63,8 @@ export interface UpdateView extends RunRecord {
   kind: "update";
   // Each app's deploy, or the check that brings it, or a preview of it, along.
   deploys?: { app: string; pr?: number; run?: RunView }[];
+  // Clones the upstream into the Source's new repo.
+  clone?: true;
   // Only brings every app to the version the instance runs already.
   converging?: string;
   link?: { label: string; url: string };

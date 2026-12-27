@@ -174,11 +174,12 @@ from it. `api GET sources` lists them, the instance's own `platform-deployed` fi
    1. **An upstream outside the App's owner** is cloned into a new private repo
       `<owner>/<upstream>-deployed`. The answer carries `authorize`, a GitHub link: the person opens
       it and approves once, GitHub returns them to the instance's Sources page, which makes the repo
-      and clones the upstream in while it waits.
+      and shows the clone of the upstream into it, step by step, on its row.
    2. **A repo already in the App's owner** is adopted as it is, with no upstream or updates, once
       the App is on it; `inspect` gives `installUrl` for the person to add it.
-3. **Check:** `api GET sources` shows it, not `cloning`. A failed clone is retried with
-   `api POST sources/<name>/clone`.
+3. **Check:** `api GET sources/<name>` answers the clone as its first run, read as an update's is;
+   `api GET sources` shows it `cloning` until that is done. A failed clone is retried with
+   `api POST sources/<name>/clone`, followed the same way.
 
 ### A new app
 
@@ -419,7 +420,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `GET check` | The checks, newest first |
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |
 | `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
-| `GET sources/<name>` | One Source's updates, with their steps and deploys |
+| `GET sources/<name>` | One Source's clone and updates, with their steps and deploys |
 | `POST sources/<name>/update` | Queue an update to its upstream's newest version |
 | `POST sources/<name>/clone` | Clone a Source again after a failed clone |
 | `POST sources/<name>/remove` | Stop managing a Source |

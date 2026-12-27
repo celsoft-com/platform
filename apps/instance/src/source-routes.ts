@@ -3,15 +3,14 @@
 // upstream, and removing it.
 // docs/design.md section 16, Sources, is the design.
 
-import { attempt, deployEnv, github, manages, random, text, type AppContext } from "./app-routes.ts";
+import { attempt, github, manages, random, text, type AppContext } from "./app-routes.ts";
 import type { Source, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { claimed } from "./complete.ts";
-import { machineStep, readyMachine } from "./deploy.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
-import { active, Reporter, type RunRecord } from "./runs.ts";
+import { active } from "./runs.ts";
 import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
-import { full, gitInput, newest, queueUpdate, updateView, type UpdateView } from "./updates.ts";
+import { full, newest, queueClone, queueUpdate, updateView, type UpdateView } from "./updates.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -93,7 +92,7 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
   const superOnly = (what: string) => json({ error: `Only the super admin ${what}.` }, 403);
   if (route === "inspect") return adopts ? attempt(async () => inspect(ctx, record, text(body.repo))) : superOnly("adopts Sources");
   if (route === "adopt") return adopts ? attempt((done) => adopt(ctx, record, who, text(body.repo), done)) : superOnly("adopts Sources");
-  if (route === "authorized") return adopts ? attempt((done) => authorized(ctx, record, who, text(body.code), text(body.state), done)) : superOnly("adopts Sources");
+  if (route === "authorized") return adopts ? attempt((done) => authorized(ctx, who, text(body.code), text(body.state), done)) : superOnly("adopts Sources");
 
   const [name = "", action = ""] = route.split("/");
   if (record.repo && name === record.repo.name) {
@@ -111,7 +110,7 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
     case "update":
       return attempt((done) => update(ctx, who, source, done));
     case "clone":
-      return adopts ? attempt((done) => cloneInto(ctx, record, who, source, done)) : superOnly("clones a Source again");
+      return adopts ? attempt((done) => clone(ctx, who, source, done)) : superOnly("clones a Source again");
     case "remove":
       return adopts ? attempt((done) => removeSource(ctx, source, done)) : superOnly("removes Sources");
   }
@@ -185,8 +184,8 @@ async function adopt(ctx: AppContext, record: InstanceRecord, who: Viewer, input
   return { name, authorize: authorizeUrl(gh, ctx.self.host, state) };
 }
 
-// GitHub's answer: the Source's repo is made as the super admin, the App put on it, and the upstream cloned into it.
-async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, code: string, state: string, done: string[]) {
+// GitHub's answer: the Source's repo is made as the super admin, and the clone of its upstream into it is queued.
+async function authorized(ctx: AppContext, who: Viewer, code: string, state: string, done: string[]) {
   const held = (await ctx.apps.take(state)) as Held | undefined;
   if (!held || held.by !== who.email) throw new SetupError("This answer from GitHub is not for an Adopt you started, or it is over an hour old; adopt the Source again.");
   const gh = gitHubApp(ctx);
@@ -194,28 +193,17 @@ async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, 
   if (await ctx.apps.source(name)) throw new SetupError(`${name} is already a Source.`);
   const token = await userToken(gh, code, ctx.fetcher);
   const repo = await createRepo(gh, token, name, `${name}, cloned from ${held.upstream.owner}/${held.upstream.name}; managed by the Platform Instance at ${ctx.self.host}.`, ctx.fetcher);
-  done.push(`Made ${repo.owner}/${repo.name}, private, with the instance's GitHub App on it.`);
+  done.push(`Made ${repo.owner}/${repo.name}, private.`);
   const source: Source = { name, repo, upstream: held.upstream, cloning: { ref: held.upstream.ref, commit: held.upstream.commit, author: who.email }, addedBy: who.email, addedAt: new Date().toISOString() };
   await ctx.apps.putSource(source);
-  await cloneInto(ctx, record, who, source, done);
-  return { name };
+  return { name, ...(await clone(ctx, who, source, done)) };
 }
 
-// Clones the upstream into the Source's new repo; a clone that fails stays to be made again.
-async function cloneInto(ctx: AppContext, record: InstanceRecord, who: Viewer, source: Source, done: string[]) {
-  if (!source.cloning || !source.upstream) throw new SetupError(`${source.name} is cloned already.`);
-  const { ref, commit } = source.cloning;
-  const env = deployEnv(ctx, record, ctx.self.host, {});
-  const machine = env.builder(`git-${source.repo.name}-${Date.now().toString(36)}`);
-  try {
-    const say = new Reporter({ done: [], warnings: [] } as unknown as RunRecord, async () => {});
-    if (await readyMachine(env, machine, say, {}, "clone it again")) throw new SetupError("The instance was just updated, and Cloudflare is still bringing its new build machine; clone it again in a few minutes.");
-    await machineStep(machine, {}, "Cloning", "/git/clone", await gitInput(ctx, { from: source.upstream, into: source.repo, found: { ref, commit }, by: who.email }));
-  } finally {
-    await machine.destroy().catch(() => undefined);
-  }
-  await ctx.apps.patchSource(source.name, { cloning: undefined, upstream: { ...source.upstream, ref, commit } });
-  done.push(`Cloned ${source.upstream.owner}/${source.upstream.name} at ${ref} into ${source.repo.owner}/${source.repo.name}; add apps from it.`);
+// Queues the clone of the upstream into the Source's new repo; one that fails stays to be made again.
+async function clone(ctx: AppContext, who: Viewer, source: Source, done: string[]) {
+  const { update, already } = await queueClone(ctx, source, who.email);
+  done.push(already ? `${source.name} is being cloned already, by ${update.by}.` : `Queued the clone of ${full(source.upstream!)} into ${full(source.repo)}.`);
+  return { run: update.id };
 }
 
 // Queues an update of the Source; the run says how it goes, to each app's deploy.
@@ -239,7 +227,8 @@ function queued({ update, already }: Awaited<ReturnType<typeof queueUpdate>>, do
 async function removeSource(ctx: AppContext, source: Source, done: string[]) {
   const apps = (await ctx.apps.list()).filter((a) => a.source === source.name).map((a) => a.name);
   if (apps.length) throw new SetupError(`${apps.join(", ")} ${apps.length === 1 ? "deploys" : "deploy"} ${source.name}; remove ${apps.length === 1 ? "that app" : "those apps"} first.`);
-  if (active((await ctx.apps.updates(source.name)).at(-1))) throw new SetupError(`${source.name} is being updated; remove it once that ends.`);
+  const last = (await ctx.apps.updates(source.name)).at(-1);
+  if (active(last)) throw new SetupError(`${source.name} is being ${last!.clone ? "cloned" : "updated"}; remove it once that ends.`);
   await ctx.apps.forgetUpdates(source.name);
   await ctx.apps.deleteSource(source.name);
   done.push(`The instance no longer manages ${source.repo.owner}/${source.repo.name}; the repo stays on GitHub.`);

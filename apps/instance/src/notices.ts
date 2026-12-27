@@ -75,9 +75,13 @@ const wrong = (update: Update | undefined) => update?.state === "failed" && !upd
 async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning }: { name: string; instance: boolean; cloning: boolean }): Promise<Notice | undefined> {
   const id = `source/${name}`;
   const button = (label: string, action: string) => ({ button: { label, route: `sources/${name}/${action}`, body: {} } });
-  if (cloning) return { id, title: `${name} is not cloned, so no app can deploy it`, problems: ["Cloning its upstream into it did not finish."], ...(who.role === "super" ? button("Clone again", "clone") : {}) };
   const updates = await ctx.apps.updates(name);
   const last = updates.at(-1);
+  if (cloning) {
+    const title = `${name} is not cloned, so no app can deploy it`;
+    if (last && active(last)) return updates.at(-2)?.state === "failed" ? { id, title, problems: [], run: await updateView(ctx, last) } : undefined;
+    return { id, title, ...(last ? { problems: [], run: await updateView(ctx, last) } : { problems: ["Cloning its upstream into it did not finish."] }), ...(who.role === "super" ? button("Clone again", "clone") : {}) };
+  }
   const title = `${instance ? "This instance" : name} was not updated`;
   if (last && active(last)) return wrong(updates.at(-2)) ? { id, title, problems: [], run: await updateView(ctx, last) } : undefined;
   if (!last || !wrong(last)) return undefined;
