@@ -4,11 +4,11 @@
 import { appDomains, appRoute, githubEvent, nominate, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
-import { runChecks } from "./checks.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
 import { challenge, decide, describe, discovery, MCP_PATH, OAuthError, register, REGISTER_PATH, token, TOKEN_PATH } from "./connector.ts";
+import { INSTANCE_RUNS, startInstanceRun } from "./instance-runs.ts";
 import { AGENT_PATH, agentViewer, approve, listed, pending, refuse, requestAccess, revoke } from "./agents.ts";
 import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migration-tokens.ts";
 import { Neon } from "./neon.ts";
@@ -31,6 +31,9 @@ export interface StepResult {
   done: string[];
   error?: string;
 }
+
+// How old the last look for newer versions may be for a page that opens to go by it.
+const RECENT_MS = 60_000;
 
 const ALL_PERMISSIONS = [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)];
 
@@ -248,12 +251,17 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
 
   // Every page reads it again and again, so it asks no one but the instance's own storage.
   if (route === "notices" && request.method === "GET") return json({ notices: await notices(ctx, record, who), now: new Date().toISOString() });
-  if (route === "check" && request.method === "POST") {
-    if (who.role === "app") return json({ error: "Only the super admin and platform admins run the instance's own checks." }, 403);
+  const kind = INSTANCE_RUNS.find((k) => k === route);
+  if (kind) {
+    if (who.role === "app") return json({ error: "Only the super admin and platform admins see the instance's own checks." }, 403);
+    if (request.method === "GET") return json({ runs: (await ctx.apps.instanceRuns(kind)).reverse(), now: new Date().toISOString() });
+    // A page that opens shares a look just made; someone asking again gets a new one.
+    const recent = (await body(request)).recent === true;
     return attempt(async (done) => {
-      await runChecks(ctx);
-      const left = await notices(ctx, (await ctx.store.get())!, who);
-      done.push(left.length ? "Checked; what is still wrong is in the notices." : "Checked everything; nothing is wrong.");
+      const { run, already } = await startInstanceRun(ctx, kind, who.email, recent ? RECENT_MS : 0);
+      const what = { look: "look for newer versions", check: "check of the instance and its apps" }[kind];
+      done.push(!already ? `Started a ${what}.` : run.finishedAt ? `The last ${what} is under a minute old.` : `A ${what} is under way already, by ${run.by}.`);
+      return { run: run.id };
     });
   }
 

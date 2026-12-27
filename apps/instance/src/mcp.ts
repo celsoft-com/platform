@@ -139,12 +139,31 @@ export const TOOLS: Record<string, Tool> = {
     confirm: (a) => appPage(a.name, "?remove"),
   },
   sources: {
-    description: "The Sources, repos the instance's GitHub App manages, the instance's own first: each with its Upstream, an update waiting, and the apps using it.",
+    description: "The Sources, repos the instance's GitHub App manages, the instance's own first: each with its Upstream, an update waiting, and the apps using it; and look, the last look for newer versions, made every 15 minutes or when asked.",
     input: z.object({}),
     roles: MANAGERS,
     route: () => ["GET", "sources"],
     page: () => `${ADMIN_PATH}/sources`,
     answer: (a) => (Array.isArray(a.sources) ? { ...a, sources: a.sources.map((s: Args) => (s.last ? { ...s, last: unloggedUpdate(s.last as UpdateAnswer) } : s)) } : a),
+  },
+  sources_look: {
+    description: "Look for newer versions of every Source's upstream now, or share the look under way. Follow it with the sources tool, whose look is the last one: its steps, when it ended, and what GitHub refused.",
+    input: z.object({}),
+    roles: MANAGERS,
+    route: () => ["POST", "look"],
+    page: () => `${ADMIN_PATH}/sources`,
+  },
+  check: {
+    description: "Check the instance itself and every app's setup now, or share the check under way, changing nothing that holds data. Follow it with the checks tool.",
+    input: z.object({}),
+    roles: MANAGERS,
+    route: () => ["POST", "check"],
+  },
+  checks: {
+    description: "The checks of the instance itself and every app's setup, newest first, the scheduled ones included: each with what it found, the step under way and since when, and what does not go through.",
+    input: z.object({}),
+    roles: MANAGERS,
+    route: () => ["GET", "check"],
   },
   source: {
     description: "One Source's updates, newest first: each with the steps done, the one under way and since when, warnings, the error that stopped it, and each app's deploy it started. Follow source_update with it until state is done or failed. An app's build log is left out; app_log gives it.",

@@ -59,9 +59,14 @@ async function forget(store: EmptyingStore, bucket: string): Promise<void> {
   await store.setEmptying(bucket, undefined);
 }
 
-// The scheduled check: deletes each bucket that is empty now.
-export async function finishAll(cf: Cloudflare, account: string, store: EmptyingStore): Promise<void> {
-  for (const entry of await store.emptying()) await finish(cf, account, store, entry);
+// The scheduled check: deletes each bucket that is empty now, answering what became of each.
+export async function finishAll(cf: Cloudflare, account: string, store: EmptyingStore): Promise<string[]> {
+  const lines: string[] = [];
+  for (const entry of await store.emptying()) {
+    const became = { deleted: "is empty now and was deleted", gone: "is gone already", waiting: `still holds files, which expire by ${emptyBy(entry)}` }[await finish(cf, account, store, entry)];
+    lines.push(`The file bucket ${entry.bucket} ${became}.`);
+  }
+  return lines;
 }
 
 // A deploy that uses the bucket again keeps it, and its files, after all.

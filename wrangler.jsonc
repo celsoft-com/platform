@@ -15,13 +15,15 @@
       { "name": "STATE", "class_name": "InstanceState" },
       { "name": "RUNS", "class_name": "AppRuns" },
       { "name": "UPDATES", "class_name": "SourceUpdates" },
+      { "name": "INSTANCE_RUNS", "class_name": "InstanceRuns" },
       { "name": "BUILDER", "class_name": "Builder" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["InstanceState"] },
     { "tag": "v2", "new_sqlite_classes": ["AppRuns", "Builder"] },
-    { "tag": "v3", "new_sqlite_classes": ["SourceUpdates"] }
+    { "tag": "v3", "new_sqlite_classes": ["SourceUpdates"] },
+    { "tag": "v4", "new_sqlite_classes": ["InstanceRuns"] }
   ],
   // The throwaway machine each app is built in, holding none of the instance's credentials. A deploy
   // of the instance replaces running machines only after the grace period, an hour, longer than a

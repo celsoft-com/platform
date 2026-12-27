@@ -15,7 +15,7 @@ export const LOOK_WATCH_MS = 60_000;
 export const MISSES = 20;
 
 // Cloudflare's own word that a call failed only because what answers it was restarted.
-const passes = (error: unknown) => Boolean((error as { retryable?: boolean })?.retryable || (error as { durableObjectReset?: boolean })?.durableObjectReset);
+export const passes = (error: unknown) => Boolean((error as { retryable?: boolean })?.retryable || (error as { durableObjectReset?: boolean })?.durableObjectReset);
 
 // What every run says of itself, whatever it does.
 export interface RunRecord {
@@ -115,6 +115,14 @@ const saveRuns = (storage: RunStorage, list: RunRecord[]) => storage.put("runs",
 export async function enqueue<R extends RunRecord>(storage: RunStorage, run: R, same: (queued: R) => boolean, alarm: number | null, now: number): Promise<void> {
   await saveRuns(storage, [...(await runs<R>(storage)).filter((r) => r.state !== "queued" || !same(r)), run]);
   if (alarm === null) await storage.setAlarm(now);
+}
+
+// Queues a run, unless one is under way or ended within `within` ms: that one answers for it.
+export async function join<R extends RunRecord>(storage: RunStorage, run: R, within: number, alarm: number | null, now: number): Promise<R> {
+  const last = (await runs<R>(storage)).at(-1);
+  if (last && (active(last) || now - Date.parse(last.finishedAt ?? "") < within)) return last;
+  await enqueue(storage, run, () => true, alarm, now);
+  return run;
 }
 
 // One alarm's work: the next step of the run under way, else the first step of the next queued run.

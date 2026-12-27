@@ -3,18 +3,18 @@
   import type { Snippet } from 'svelte';
   import { Badge, Icon } from './lib/service-dark';
   import Report from './Report.svelte';
-  import type { RunView, UpdateView } from './api';
+  import type { AnyRun } from './api';
   import { runTone, runWord, when } from './runs';
 
   // name: what the run is of, where that is not plain from the page; actions: buttons beside it.
-  let { run, name, actions }: { run: RunView | UpdateView; name?: string; actions?: Snippet } = $props();
+  let { run, name, actions }: { run: AnyRun; name?: string; actions?: Snippet } = $props();
 </script>
 
 <div class="run">
   <div class="row">
     {#if name}<span class="mono-sm">{name}</span>{/if}
     <Badge tone={runTone(run.state)} dot>{runWord(run)}</Badge>
-    <span class="mono-sm">{run.ref}{run.commit ? ` (${run.commit.slice(0, 7)})` : ''}</span>
+    {#if run.ref}<span class="mono-sm">{run.ref}{run.commit ? ` (${run.commit.slice(0, 7)})` : ''}</span>{/if}
     <span class="body-sm dim">by {run.by}, {when(run.finishedAt ?? run.startedAt ?? run.queuedAt)}</span>
     {@render actions?.()}
   </div>

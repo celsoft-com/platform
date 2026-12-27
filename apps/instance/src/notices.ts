@@ -8,6 +8,7 @@ import { manages, sees, type AppContext } from "./app-routes.ts";
 import type { App, Target } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
 import type { Run } from "./deploy.ts";
+import { ITSELF, type InstanceRun } from "./instance-runs.ts";
 import { active } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
 import { updateView, type Update, type UpdateView } from "./updates.ts";
@@ -18,7 +19,7 @@ export interface Notice {
   // What is wrong, in sentences; a run says its own.
   problems: string[];
   // The run that failed, or the one now putting it right, or, for a moment, the one that did.
-  run?: Run | UpdateView;
+  run?: Run | UpdateView | InstanceRun;
   app?: string;
   // What its button asks the admin API, for a viewer who may.
   button?: { label: string; route: string; body: Record<string, unknown> };
@@ -30,7 +31,7 @@ const just = (run: { finishedAt?: string }) => Date.now() - Date.parse(run.finis
 
 export async function notices(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
   const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
-  const found = await Promise.all([...(manages(who) ? [troubles(record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, a))]);
+  const found = await Promise.all([...(manages(who) ? [troubles(ctx, record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, a))]);
   return found.flat();
 }
 
@@ -93,8 +94,18 @@ const DOING: Record<string, string> = {
   apps: "The instance cannot check its apps' setup",
 };
 
-async function troubles(record: InstanceRecord): Promise<Notice[]> {
-  return Object.entries(record.trouble ?? {})
+async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice[]> {
+  const [looks, checks] = await Promise.all([ctx.apps.instanceRuns("look"), ctx.apps.instanceRuns("check")]);
+  const found: Notice[] = Object.entries(record.trouble ?? {})
     .filter(([, t]) => t.missed >= CHECKS_MISSED)
-    .map(([what, t]) => ({ id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], button: { label: "Check again", route: "check", body: {} } }));
+    .map(([what, t]) => {
+      const [runs, button] = what === "updates" ? [looks, { label: "Look again", route: "look", body: {} }] : [checks, { label: "Check again", route: "check", body: {} }];
+      const going = runs.find(active);
+      return { id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], ...(going ? { run: going } : { button }) };
+    });
+  for (const runs of [looks, checks]) {
+    const last = runs.at(-1);
+    if (last?.state === "done" && last.by !== ITSELF && just(last) && runs.at(-2)?.state === "failed") found.push({ id: `check/${last.kind}`, title: "The instance's checks go through again", problems: [], run: last });
+  }
+  return found;
 }

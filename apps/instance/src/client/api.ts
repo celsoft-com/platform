@@ -70,13 +70,20 @@ export interface UpdateView extends RunRecord {
   again?: string;
 }
 
+// The instance's own runs: a look for newer versions of every Source, or a check of the instance and its apps.
+export interface InstanceRunView extends RunRecord {
+  kind: "look" | "check";
+}
+
+export type AnyRun = RunView | UpdateView | InstanceRunView;
+
 // Something wrong now, shown on every page until it is dealt with; src/notices.ts says which are.
 export interface Notice {
   id: string;
   title: string;
   problems: string[];
   // The run that failed, or that is putting it right, or that just did.
-  run?: RunView | UpdateView;
+  run?: AnyRun;
   button?: { label: string; route: string; body: Record<string, unknown> };
 }
 

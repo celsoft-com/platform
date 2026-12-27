@@ -5,8 +5,8 @@
   import Report from './Report.svelte';
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
-  import { active } from './runs';
-  import { get, LOOKS_MISSED, post, type SourceRow, type StepResult, type UpdateView } from './api';
+  import { active, when } from './runs';
+  import { get, LOOKS_MISSED, post, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
 
   let { go, returned }: { go: (path: string) => void; returned?: StepResult } = $props();
 
@@ -21,6 +21,8 @@
   }
 
   let sources = $state<SourceRow[]>();
+  // The last look for the Sources' newer versions, whoever or whatever asked for it.
+  let looked = $state<InstanceRunView>();
   let canAdopt = $state(false);
   let owner = $state('');
   let failed = $state('');
@@ -28,7 +30,7 @@
   let report = $state<StepResult>(returned ?? { done: [] });
 
   async function load() {
-    const answer = await get<{ sources: SourceRow[]; canAdopt: boolean; owner: string; now: string }>('/admin/api/sources');
+    const answer = await get<{ sources: SourceRow[]; look?: InstanceRunView; canAdopt: boolean; owner: string; now: string }>('/admin/api/sources');
     if ('error' in answer) {
       if (!sources || !unanswered(answer)) return (failed = answer.error);
       clearTimeout(timer);
@@ -38,12 +40,20 @@
     failed = '';
     missed = 0;
     heard(answer.now);
-    ({ sources, canAdopt, owner } = answer);
+    ({ sources, look: looked, canAdopt, owner } = answer);
     follow();
   }
   load();
 
-  // While an update is queued or running, its steps appear as they happen, whoever started it.
+  // Opening the page looks for newer versions, or shares a look just made; the button always looks again.
+  let refusedLook = $state('');
+  async function lookAgain(recent = false) {
+    refusedLook = (await post('/admin/api/look', { recent })).error ?? '';
+    await load();
+  }
+  lookAgain(true);
+
+  // While an update or a look is queued or running, its steps appear as they happen, whoever started it.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let gone = false;
   // Looks gone unanswered in a row, as for a moment while the instance restarts.
@@ -52,11 +62,22 @@
   const unanswered = (answer: { passing?: boolean }) => !gone && Boolean(answer.passing) && ++missed < LOOKS_MISSED;
   function follow() {
     clearTimeout(timer);
-    if (!gone && sources?.some((s) => active(s.last))) timer = setTimeout(look, 3000);
+    if (!gone && (active(looked) || sources?.some((s) => active(s.last)))) timer = setTimeout(poll, 3000);
   }
-  async function look() {
+  async function poll() {
     let ended = false;
     let answered = true;
+    if (active(looked)) {
+      const answer = await get<{ runs: InstanceRunView[]; now: string }>('/admin/api/look');
+      if ('error' in answer) {
+        if (!unanswered(answer)) return (failed = answer.error);
+        answered = false;
+      } else {
+        heard(answer.now);
+        looked = answer.runs[0];
+        ended = !active(looked);
+      }
+    }
     for (const s of sources!.filter((s) => active(s.last))) {
       const answer = await get<{ runs: UpdateView[]; now: string }>(`/admin/api/sources/${s.name}`);
       if ('error' in answer) {
@@ -143,6 +164,17 @@
     </div>
     {#if canAdopt}<Button variant="primary" size="sm" icon="plus" onclick={() => ((upstream = ''), (found = undefined), (adopting = true))}>Adopt a Source</Button>{/if}
   </div>
+  {#if !failed && sources}
+    <div class="look">
+      {#snippet again()}{#if !active(looked)}<Button size="sm" variant="quiet" icon="refresh-cw" onclick={() => lookAgain()}>Look again</Button>{/if}{/snippet}
+      {#if looked && looked.state !== 'done'}
+        <RunSteps run={looked} actions={again} />
+      {:else}
+        <div class="row left"><span class="body-sm dim">{looked ? `Last looked for newer versions ${when(looked.finishedAt)}.` : 'Not looked for newer versions yet.'}</span>{@render again()}</div>
+      {/if}
+      <Report error={refusedLook} />
+    </div>
+  {/if}
   {#if failed}
     <p class="sd-field-error pad">{failed}</p>
   {:else}
@@ -240,6 +272,7 @@
   /* A panel clips what it cannot show, which would hide an update's steps: keep its height, and the page scrolls. */
   .sources { flex-shrink: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+  .look { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line-100); }
   .rows { padding: 0 var(--space-4); }
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); }
   .left { justify-content: flex-start; }

@@ -298,15 +298,19 @@ the build failed) and `url`. The person sees the same at `https://<instance>/adm
    again, or else checks everything the app needs and puts back what is missing, deploying it when only
    that does. It never deletes or replaces anything holding data; what only the person can do, such as
    restoring a deleted Neon project, the run's `error` says.
-7. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
+7. **Check everything now:** `api POST check` compares the instance itself and every app with how it
+   should be set up, as it does by itself every 15 minutes; `api GET check` answers the checks,
+   newest first, read as a deploy's run is.
+8. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
    Resend. A new sending domain can take minutes to be verified; the run waits up to 30, saying so.
-8. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
+9. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
    makes a new one with **Create token** and pastes it there.
 
 ### Updates
 
 1. **Sources:** every 15 minutes the instance checks each Upstream's latest release, or its default
-   branch when it makes none. `api GET sources` shows a newer one as `available`;
+   branch when it makes none; `api POST look` looks now, and `look` in `api GET sources` says how the
+   last one went and when. `api GET sources` shows a newer one as `available`;
    `api POST sources/<name>/update` queues an update and answers at once with its `run`: it merges the
    Upstream's newest version, then deploys every app on the Source. Follow it with
    `api GET sources/<name>`, whose `runs`, newest first, read as a deploy's do, with `deploys`, each
@@ -408,7 +412,11 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST apps/<name>/repair` `{pr}` | Put it, or a preview, right: run what failed again, or put back what is missing |
 | `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
-| `GET sources` | Sources, with updates waiting |
+| `GET sources` | Sources, with updates waiting, and `look`, the last look for newer versions |
+| `POST look` | Look for newer versions of every Source's upstream now |
+| `GET look` | The looks, newest first |
+| `POST check` | Check the instance itself and every app's setup now |
+| `GET check` | The checks, newest first |
 | `POST sources/inspect` `{repo}` | What adopting a repo makes |
 | `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
 | `GET sources/<name>` | One Source's updates, with their steps and deploys |
@@ -440,6 +448,9 @@ GitHub's errors are written by others.
 | `app_repair` `{name, pr}` | `POST apps/<name>/repair` | everyone |
 | `app_remove` `{name}` | `POST apps/<name>/remove` | platform admins |
 | `sources` | `GET sources` | platform admins |
+| `sources_look` | `POST look` | platform admins |
+| `check` | `POST check` | platform admins |
+| `checks` | `GET check` | platform admins |
 | `source` `{name}` | `GET sources/<name>` | platform admins |
 | `source_inspect` `{repo}` | `POST sources/inspect` | super admin |
 | `source_adopt` `{repo}` | `POST sources/adopt` | super admin |

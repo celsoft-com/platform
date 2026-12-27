@@ -46,6 +46,12 @@ export function manifest(host: string, script: string): string {
   });
 }
 
+// A refusal's status and GitHub's own words, such as that its allowance is spent.
+async function why(response: Response): Promise<string> {
+  const { message } = ((await response.json().catch(() => undefined)) ?? {}) as { message?: string };
+  return `${response.status}${message ? `: ${message}` : ""}`;
+}
+
 // `what` names the call in an error, in words, so a refusal never shows a one-time code.
 async function github<T>(fetcher: typeof fetch, what: string, method: string, path: string, auth?: string, body?: unknown): Promise<T> {
   const response = await fetcher(`${API}${path}`, {
@@ -82,7 +88,7 @@ export async function installationRepos(app: GitHubApp, id: number, fetcher: typ
   const jwt = `Bearer ${await appJwt(app, now)}`;
   const found = await fetcher(`${API}/app/installations/${id}`, { headers: { ...HEADERS, authorization: jwt } });
   if (found.status === 404) throw new SetupError("That installation is not this instance's GitHub App's; install it from this page again.");
-  if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${found.status}).`);
+  if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${await why(found)}).`);
   const installation = (await found.json()) as { repository_selection: string; account: { login: string; type: string } };
   const { login, type } = installation.account;
   const settings = type === "Organization" ? `https://github.com/organizations/${encodeURIComponent(login)}/settings/installations/${id}` : `https://github.com/settings/installations/${id}`;
@@ -103,7 +109,7 @@ export async function installationRepos(app: GitHubApp, id: number, fetcher: typ
 export async function installedOn(app: GitHubApp, owner: string, fetcher: typeof fetch = fetch, now = Date.now()): Promise<boolean> {
   const found = await fetcher(`${API}/users/${encodeURIComponent(owner)}/installation`, { headers: { ...HEADERS, authorization: `Bearer ${await appJwt(app, now)}` } });
   if (found.status === 404) return false;
-  if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${found.status}).`);
+  if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${await why(found)}).`);
   return true;
 }
 
@@ -227,7 +233,7 @@ export class GitHubRepo {
     const jwt = `Bearer ${await appJwt(this.app, this.now())}`;
     const found = await (0, this.fetcher)(`${API}${this.path}/installation`, { headers: { ...HEADERS, authorization: jwt } });
     if (found.status === 404) return undefined;
-    if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${this.owner}/${this.name} (${found.status}).`);
+    if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${this.owner}/${this.name} (${await why(found)}).`);
     return (await found.json()) as { id: number; permissions?: Record<string, string> };
   }
 
@@ -267,7 +273,7 @@ export class GitHubRepo {
     if (response.status === 404) {
       throw new SetupError(`${this.owner}/${this.name} was not found. If it is private, install the instance's GitHub App on it first.`);
     }
-    if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name} (${response.status}).`);
+    if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name} (${await why(response)}).`);
     const r = (await response.json()) as { id: number; name: string; private: boolean; default_branch: string; owner: { login: string; id: number } };
     return { id: r.id, owner: r.owner.login, ownerId: r.owner.id, name: r.name, private: r.private, defaultBranch: r.default_branch };
   }
@@ -276,20 +282,20 @@ export class GitHubRepo {
   async file(path: string, ref: string): Promise<string | undefined> {
     const response = await this.get(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`, "application/vnd.github.raw+json");
     if (response.status === 404) return undefined;
-    if (!response.ok) throw new SetupError(`GitHub refused to read ${path} from ${this.owner}/${this.name} (${response.status}).`);
+    if (!response.ok) throw new SetupError(`GitHub refused to read ${path} from ${this.owner}/${this.name} (${await why(response)}).`);
     return response.text();
   }
 
   async commit(ref: string): Promise<string> {
     const response = await this.get(`/commits/${encodeURIComponent(ref)}`, "application/vnd.github.sha");
-    if (!response.ok) throw new SetupError(`GitHub has no commit ${ref} in ${this.owner}/${this.name} (${response.status}).`);
+    if (!response.ok) throw new SetupError(`GitHub has no commit ${ref} in ${this.owner}/${this.name} (${await why(response)}).`);
     return (await response.text()).trim();
   }
 
   async latestRelease(): Promise<string | undefined> {
     const response = await this.get("/releases/latest");
     if (response.status === 404) return undefined;
-    if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name}'s releases (${response.status}).`);
+    if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name}'s releases (${await why(response)}).`);
     return ((await response.json()) as { tag_name: string }).tag_name;
   }
 
@@ -298,7 +304,7 @@ export class GitHubRepo {
     if (commit === held) return true;
     const response = await this.get(`/compare/${held}...${commit}`);
     if (response.status === 404) return false;
-    if (!response.ok) throw new SetupError(`GitHub refused to compare commits of ${this.owner}/${this.name} (${response.status}).`);
+    if (!response.ok) throw new SetupError(`GitHub refused to compare commits of ${this.owner}/${this.name} (${await why(response)}).`);
     const { status } = (await response.json()) as { status: string };
     return status === "ahead" || status === "identical";
   }
@@ -338,14 +344,14 @@ export class GitHubRepo {
     const { sha } = await github<{ sha: string }>(this.fetcher, what, "POST", `${this.path}/git/commits`, auth, { message, tree: tree.sha, parents: [from], author });
     const moved = await (0, this.fetcher)(`${API}${this.path}${ref}`, { method: "PATCH", headers: { ...HEADERS, authorization: auth, "content-type": "application/json" }, body: JSON.stringify({ sha }) });
     if (moved.status === 422) return undefined;
-    if (!moved.ok) throw new SetupError(`GitHub refused to ${what} (${moved.status}).`);
+    if (!moved.ok) throw new SetupError(`GitHub refused to ${what} (${await why(moved)}).`);
     return sha;
   }
 
   // The source at a commit, as GitHub's gzipped tarball.
   async tarball(commit: string): Promise<ReadableStream> {
     const response = await this.get(`/tarball/${commit}`);
-    if (!response.ok || !response.body) throw new SetupError(`GitHub refused the source of ${this.owner}/${this.name} at ${commit.slice(0, 7)} (${response.status}).`);
+    if (!response.ok || !response.body) throw new SetupError(`GitHub refused the source of ${this.owner}/${this.name} at ${commit.slice(0, 7)} (${await why(response)}).`);
     return response.body;
   }
 
@@ -386,7 +392,7 @@ export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, no
   const settings = org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/apps/${app.slug}/permissions` : `https://github.com/settings/apps/${app.slug}/permissions`;
   const found = await fetcher(`${API}/users/${encodeURIComponent(app.owner)}/installation`, { headers: { ...HEADERS, authorization: jwt } });
   if (found.status === 404) return { app: lacks(own.permissions), installation: [], installed: false, settings };
-  if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${found.status}).`);
+  if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${await why(found)}).`);
   const installation = (await found.json()) as { id: number; permissions: Record<string, string>; repository_selection: "all" | "selected" };
   const installationUrl = org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/installations/${installation.id}` : `https://github.com/settings/installations/${installation.id}`;
   return { app: lacks(own.permissions), installation: lacks(installation.permissions), installed: true, settings, installationUrl, selection: installation.repository_selection };

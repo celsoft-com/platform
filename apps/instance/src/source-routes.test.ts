@@ -5,13 +5,14 @@ import { adoptLegacy, type LegacyApp } from "./apps.ts";
 import type { Builder, Run } from "./deploy.ts";
 import { deployEnv, newRun } from "./app-routes.ts";
 import type { GitHubApp } from "./github.ts";
-import { MemoryApps } from "./memory-apps.ts";
+import { startInstanceRun } from "./instance-runs.ts";
+import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { applyChange } from "./record.ts";
 import type { Release } from "./release.ts";
 import { active, advance, runs } from "./runs.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
-import { checkUpdates, sourceRoute } from "./source-routes.ts";
+import { sourceRoute } from "./source-routes.ts";
 import { testApp } from "./test-keys.ts";
 import { BUILD_WAIT_MS, CHECK_WAIT_MS, PUSH_WAIT_MS, RESTART_WAIT_MS, startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
 
@@ -70,6 +71,8 @@ let release: Release;
 let clock: number;
 // Each upstream's latest release and its commit.
 let releases: Record<string, { tag: string; commit: string }>;
+// What GitHub says as it refuses to read celsoft-com/pages, when it does.
+let refuse = "";
 let tokens: { repositories?: string[]; permissions: Record<string, string> }[];
 
 beforeAll(async () => {
@@ -89,6 +92,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.host === "api.github.com") {
     let m: RegExpExecArray | null;
+    if (refuse && url.pathname.startsWith("/repos/celsoft-com/pages/")) return Response.json({ message: refuse }, { status: 403 });
     if (url.pathname === "/user") return Response.json({ login: "ann" });
     if (url.pathname === "/orgs/acme/repos" && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as { name: string; private: boolean };
@@ -200,6 +204,7 @@ beforeEach(() => {
   ]);
   appOn = new Set(["acme/platform-deployed"]);
   made = [];
+  refuse = "";
   releases = { "celsoft-com/pages": { tag: "v1", commit: V1 } };
   tokens = [];
   granted = { contents: "write", checks: "read" };
@@ -327,12 +332,72 @@ describe("a Source's life", () => {
     expect(apps.sourceRecords.size).toBe(0);
   });
 
-  test("the scheduled check notes each upstream's newer version, the instance's own included", async () => {
+});
+
+describe("looking for newer versions", () => {
+  const NEW = { "celsoft-com/pages": { tag: "v3", commit: "3".repeat(40) }, "celsoft-com/platform": { tag: "v9", commit: "9".repeat(40) } };
+  // As the page does on opening, and as its button does.
+  const open = () => startInstanceRun(ctx(), "look", "pat@example.com", 60_000);
+  const again = () => startInstanceRun(ctx(), "look", "pat@example.com");
+  const page = async () => (await call(PLATFORM, "")).body;
+
+  beforeEach(() => {
     apps.sourceRecords.set(PAGES.name, structuredClone(PAGES));
-    releases = { "celsoft-com/pages": { tag: "v3", commit: "3".repeat(40) }, "celsoft-com/platform": { tag: "v9", commit: "9".repeat(40) } };
-    await checkUpdates(ctx());
-    expect(apps.sourceRecords.get("pages-deployed")!.available).toEqual({ ref: "v3", commit: "3".repeat(40) });
+    releases = structuredClone(NEW);
+  });
+
+  test("a version pushed since the last look shows on opening the page, each step on the way too, the instance's own first", async () => {
+    await open();
+    expect((await page()).look).toMatchObject({ kind: "look", state: "queued" });
+    const seen: string[] = [];
+    await driveInstance(ctx(), "look", async () => {
+      const { look } = await page();
+      if (look.doing && seen.at(-1) !== look.doing.what) seen.push(look.doing.what);
+    });
+    expect(seen).toEqual(["Looking for a newer version of celsoft-com/platform", "Looking for a newer version of celsoft-com/pages"]);
+    const { look, sources } = await page();
+    expect(look).toMatchObject({ state: "done", done: ["celsoft-com/platform: v9 is the newest.", "celsoft-com/pages: v3 is the newest."], finishedAt: expect.any(String) });
+    expect(sources.map((s: { available?: unknown }) => s.available)).toEqual([{ ref: "v9", commit: "9".repeat(40) }, { ref: "v3", commit: "3".repeat(40) }]);
+  });
+
+  test("opening it twice at once, or again soon, looks once; the button looks again", async () => {
+    const [one, two] = await Promise.all([open(), open()]);
+    expect([one.already, two.already]).toEqual([false, true]);
+    expect(two.run.id).toBe(one.run.id);
+    await driveInstance(ctx(), "look");
+    expect((await open()).run.id).toBe(one.run.id);
+    expect((await again()).already).toBe(false);
+    expect(await apps.instanceRuns("look")).toHaveLength(2);
+  });
+
+  test("GitHub refusing shows its reason, and the other Sources are looked at all the same", async () => {
+    refuse = "API rate limit exceeded";
+    await open();
+    const look = await driveInstance(ctx(), "look");
+    expect(look).toMatchObject({ state: "failed", error: "celsoft-com/pages: GitHub refused to say whether the instance's app is installed on celsoft-com/pages (403: API rate limit exceeded).", done: ["celsoft-com/platform: v9 is the newest."] });
+    expect(look).not.toHaveProperty("stopped");
     expect(record.available).toEqual({ ref: "v9", commit: "9".repeat(40) });
+    expect(record.trouble).toMatchObject({ updates: { missed: 1 } });
+    refuse = "";
+    await again();
+    expect(await driveInstance(ctx(), "look")).toMatchObject({ state: "done" });
+    expect(record.trouble).toEqual({});
+  });
+
+  test("a version merged while it looked is not shown as waiting", async () => {
+    await open();
+    await driveInstance(ctx(), "look", async (run) => {
+      if (run.doing?.what.endsWith("celsoft-com/pages")) await apps.patchSource(PAGES.name, { upstream: { ...PAGES.upstream!, ref: "v3", commit: "3".repeat(40) } });
+    });
+    expect(apps.sourceRecords.get(PAGES.name)!.available).toBeUndefined();
+  });
+
+  test("a version no longer the newest stops being shown as waiting", async () => {
+    apps.sourceRecords.set(PAGES.name, { ...structuredClone(PAGES), available: { ref: "v3", commit: "3".repeat(40) } });
+    releases["celsoft-com/pages"] = { tag: "v1", commit: V1 };
+    await open();
+    expect((await driveInstance(ctx(), "look")).done.at(-1)).toBe("celsoft-com/pages: v1 is the newest, and is here.");
+    expect(apps.sourceRecords.get(PAGES.name)!.available).toBeUndefined();
   });
 });
 

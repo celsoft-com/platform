@@ -1,6 +1,6 @@
 // The admin API for Sources, the repos the instance's GitHub App manages: adopting one (cloning its
 // upstream into the App's owner, or taking a repo already there as it is), updating it from its
-// upstream, and removing it; plus the scheduled check for upstreams' newer versions.
+// upstream, and removing it.
 // docs/design.md section 16, Sources, is the design.
 
 import { attempt, deployEnv, github, manages, random, text, type AppContext } from "./app-routes.ts";
@@ -82,7 +82,7 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
   if (!manages(who)) return json({ error: "Only the super admin and platform admins see Sources." }, 403);
   const adopts = who.role === "super";
 
-  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), canAdopt: adopts, owner: github(ctx)?.owner ?? "", now: new Date().toISOString() });
+  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), look: (await ctx.apps.instanceRuns("look")).at(-1), canAdopt: adopts, owner: github(ctx)?.owner ?? "", now: new Date().toISOString() });
   // Read often while an update is under way, so it asks GitHub nothing.
   if (!post && (route === record.repo?.name || (await ctx.apps.source(route)))) {
     const updates = await ctx.apps.updates(route);
@@ -243,30 +243,6 @@ async function removeSource(ctx: AppContext, source: Source, done: string[]) {
   await ctx.apps.forgetUpdates(source.name);
   await ctx.apps.deleteSource(source.name);
   done.push(`The instance no longer manages ${source.repo.owner}/${source.repo.name}; the repo stays on GitHub.`);
-}
-
-// The scheduled check: each upstream's newest version, the instance's own included, shown as waiting until someone updates.
-export async function checkUpdates(ctx: AppContext): Promise<void> {
-  const gh = github(ctx);
-  const failed: string[] = [];
-  const missed = (what: string, error: unknown) => failed.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
-  for (const source of await ctx.apps.sources()) {
-    if (!source.upstream || source.cloning) continue;
-    try {
-      const found = await newest(new GitHubRepo(source.upstream.owner, source.upstream.name, gh, ctx.fetcher));
-      if (found.commit !== source.upstream.commit && found.commit !== source.available?.commit) await ctx.apps.patchSource(source.name, { available: found });
-    } catch (error) {
-      missed(full(source.upstream), error);
-    }
-  }
-  try {
-    const record = await ctx.store.get();
-    const found = record?.repo && (await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, gh, ctx.fetcher)));
-    if (found && found.commit !== record.source?.commit && found.commit !== record.available?.commit) await ctx.store.change({ kind: "set", fields: { available: found } });
-  } catch (error) {
-    missed(full(PLATFORM_SOURCE), error);
-  }
-  if (failed.length) throw new SetupError(failed.join(" "));
 }
 
 // Settings, GitHub: the App, where it is installed, and the Sources it manages; only the super admin sees it.

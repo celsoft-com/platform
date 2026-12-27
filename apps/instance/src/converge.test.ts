@@ -3,10 +3,11 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { appRoute, appStep, deployEnv, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
-import { CHECKS_MISSED, runChecks } from "./checks.ts";
+import { CHECKS_MISSED } from "./checks.ts";
 import { type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
-import { MemoryApps } from "./memory-apps.ts";
+import { ITSELF, startInstanceRun } from "./instance-runs.ts";
+import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
@@ -84,6 +85,12 @@ async function settle(limit = 3_000) {
     if (!busy && !apps.queued.length) return;
   }
   throw new Error("the runs never end");
+}
+
+// The scheduled check, or one a person asked for.
+async function check(by = ITSELF) {
+  await startInstanceRun(ctx(), "check", by);
+  return driveInstance(ctx(), "check");
 }
 
 const last = async (app: string) => (await apps.runs(app)).at(-1)!;
@@ -178,7 +185,7 @@ describe("an update of the instance", () => {
 describe("the scheduled check", () => {
   test("finds what went missing without changing it, shows it, and it goes once it is right", async () => {
     world.records = world.records.filter((r) => r.type !== "MX");
-    await runChecks(ctx());
+    await check();
     expect(writes()).toEqual([]);
     const found = await shown();
     // Both apps send from the one domain.
@@ -186,12 +193,12 @@ describe("the scheduled check", () => {
     expect(found[0]!.problems).toEqual(["The DNS record send.pages.acme.dev (MX), which email from pages.acme.dev needs, is missing."]);
     await repair("blog");
     await settle();
-    await runChecks(ctx());
+    await check();
     expect((await shown()).filter((n) => n.button)).toEqual([]);
   });
 
   test("with all in place shows nothing and changes nothing", async () => {
-    await runChecks(ctx());
+    await check();
     expect(await shown()).toEqual([]);
     expect(writes()).toEqual([]);
     expect(record.trouble ?? {}).toEqual({});
@@ -200,12 +207,12 @@ describe("the scheduled check", () => {
   test("brings every app to a version of the instance that no update brought, once", async () => {
     version = "b".repeat(40);
     world.buckets.delete("blog--uploads");
-    await runChecks(ctx());
+    await check();
     await settle();
     expect(world.buckets.has("blog--uploads")).toBe(true);
     expect((await apps.updates(NAME)).map((u) => [u.converging, u.state, u.by])).toEqual([[version, "done", "the instance"]]);
     expect(record.convergedOn).toBe(version);
-    await runChecks(ctx());
+    await check();
     expect(await apps.updates(NAME)).toHaveLength(1);
   });
 
@@ -214,7 +221,7 @@ describe("the scheduled check", () => {
     world.containerApps = [];
     world.buckets.delete("blog--uploads");
     for (let i = 0; i < 3; i++) {
-      await runChecks(ctx());
+      await check();
       await settle();
     }
     expect((await apps.updates(NAME)).map((u) => u.state)).toEqual(["failed"]);
@@ -228,7 +235,7 @@ describe("the scheduled check", () => {
     await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
     await settle();
     apps.list = async () => stale.map((a) => ({ ...a, setups: { prod: { ...a.setups!.prod!, commit: "0".repeat(40) } } }));
-    await runChecks(ctx());
+    await check();
     apps.list = list;
     expect(await shown()).toEqual([]);
   });
@@ -236,26 +243,51 @@ describe("the scheduled check", () => {
   test("leaves an app alone while a run works on it", async () => {
     world.buckets.delete("blog--uploads");
     await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
-    await runChecks(ctx());
+    await check();
     expect(await shown()).toEqual([]);
   });
 
   test("a provider failing for a moment shows nothing; one that keeps failing does, until it answers", async () => {
     world.refuse.set("GET /r2/buckets/pages--uploads", { status: 503, message: "busy" });
-    for (let i = 1; i < CHECKS_MISSED; i++) await runChecks(ctx());
+    for (let i = 1; i < CHECKS_MISSED; i++) await check();
     expect(await shown()).toEqual([]);
-    await runChecks(ctx());
+    await check();
     expect(await shown()).toEqual([expect.objectContaining({ title: "pages is not set up as it should be", problems: [expect.stringContaining("The instance could not check it: ")] })]);
     world.refuse.clear();
-    await runChecks(ctx());
+    await check();
     expect(await shown()).toEqual([]);
+  });
+
+  test("says what it is checking as it does, and what it found of each app, to whoever looks midway", async () => {
+    world.records = world.records.filter((r) => r.type !== "MX");
+    await startInstanceRun(ctx(), "check", "ann@example.com");
+    const seen: string[] = [];
+    const done: string[][] = [];
+    const ended = await driveInstance(ctx(), "check", async (run) => {
+      if (run.doing && seen.at(-1) !== run.doing.what) seen.push(run.doing.what);
+      done.push((await apps.instanceRuns("check")).at(-1)!.done);
+    });
+    expect(seen).toEqual(["Checking the instance's sign-in", "Checking the setup of pages, 1 of 2", "Checking the setup of blog, 2 of 2"]);
+    expect(done).toContainEqual(["The instance's sign-in is as it should be."]);
+    expect(ended).toMatchObject({ state: "done", warnings: [expect.stringMatching(/^pages: The DNS record/), expect.stringMatching(/^blog: The DNS record/)] });
   });
 
   test("a check of the instance itself that keeps failing is shown to its admins, not to app admins", async () => {
     record.aud = "gone";
-    for (let i = 0; i < CHECKS_MISSED; i++) await runChecks(ctx());
+    for (let i = 0; i < CHECKS_MISSED; i++) await check();
     expect(await shown()).toEqual([expect.objectContaining({ title: "The instance cannot check its sign-in", problems: [expect.stringContaining("Access application is missing")], button: { label: "Check again", route: "check", body: {} } })]);
     expect(await shown(BOB)).toEqual([]);
+
+    // Asked for again, it shows as it goes, fails with the reason, and once it goes through says so.
+    await startInstanceRun(ctx(), "check", "ann@example.com");
+    expect((await shown())[0]).toMatchObject({ title: "The instance cannot check its sign-in", run: { kind: "check", state: "queued" } });
+    expect((await shown())[0]).not.toHaveProperty("button");
+    const failed = await driveInstance(ctx(), "check");
+    expect(failed).toMatchObject({ state: "failed", error: expect.stringMatching(/^Its sign-in: .*Access application is missing/), done: ["pages has everything it needs.", "blog has everything it needs."] });
+    record.aud = "aud";
+    await check("ann@example.com");
+    expect(await shown()).toEqual([expect.objectContaining({ title: "The instance's checks go through again", run: expect.objectContaining({ state: "done" }) })]);
+    expect(record.trouble).toEqual({});
   });
 });
 
@@ -267,7 +299,7 @@ describe("a failed run", () => {
     await settle();
     expect(await shown()).toEqual([expect.objectContaining({ title: "blog did not deploy", button: { label: "Try again", route: "apps/blog/repair", body: {} } })]);
     // The app still runs its last version as it should, which does not make the failed deploy good.
-    await runChecks(ctx());
+    await check();
     expect(await shown()).toHaveLength(1);
     world.files["platform.jsonc"] = make;
     expect((await repair("blog")).done).toEqual(["Queued a deploy of blog again."]);

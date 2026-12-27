@@ -5,12 +5,12 @@ import { Container, getContainer } from "@cloudflare/containers";
 import { DurableObject } from "cloudflare:workers";
 import { appStep, deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
-import { runChecks } from "./checks.ts";
 import type { Secrets } from "./complete.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
+import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import { readRelease } from "./release.ts";
-import { advance, enqueue, runs } from "./runs.ts";
+import { advance, enqueue, join, runs, type Place } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -20,6 +20,7 @@ export interface Env extends Secrets {
   STATE: DurableObjectNamespace<InstanceState>;
   RUNS: DurableObjectNamespace<AppRuns>;
   UPDATES: DurableObjectNamespace<SourceUpdates>;
+  INSTANCE_RUNS: DurableObjectNamespace<InstanceRuns>;
   BUILDER: DurableObjectNamespace<Builder>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
   ASSETS: Fetcher;
@@ -200,6 +201,26 @@ export class SourceUpdates extends DurableObject<Env> {
   }
 }
 
+// The instance's own runs of one kind, run as an app's runs are.
+export class InstanceRuns extends DurableObject<Env> {
+  async list(): Promise<InstanceRun[]> {
+    return runs(this.ctx.storage);
+  }
+
+  async join(run: InstanceRun, host: string, within: number): Promise<InstanceRun> {
+    await this.ctx.storage.put("host", host);
+    return join(this.ctx.storage, run, within, await this.ctx.storage.getAlarm(), Date.now());
+  }
+
+  async alarm(): Promise<void> {
+    await advance<InstanceRun, Place>(this.ctx.storage, {
+      now: () => Date.now(),
+      start: () => ({ step: 0, tries: 0, carry: {} }),
+      step: async (run, _progress, save) => instanceStep(context(this.env, (await this.ctx.storage.get<string>("host")) ?? ""), run, save),
+    });
+  }
+}
+
 // The throwaway machine an app is built in; builder/ holds its image.
 export class Builder extends Container<Env> {
   defaultPort = 8080;
@@ -233,6 +254,7 @@ function apps(env: Env): AppStore {
   const stub = stateStub(env);
   const runs = (name: string) => env.RUNS.get(env.RUNS.idFromName(name));
   const updates = (source: string) => env.UPDATES.get(env.UPDATES.idFromName(source));
+  const instance = (kind: InstanceRunKind) => env.INSTANCE_RUNS.get(env.INSTANCE_RUNS.idFromName(kind));
   return {
     sources: () => stub.sources(),
     source: (name) => stub.source(name),
@@ -251,6 +273,8 @@ function apps(env: Env): AppStore {
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
     forgetUpdates: (source) => updates(source).forget(),
+    instanceRuns: (kind) => instance(kind).list(),
+    joinInstanceRun: (run, host, within) => instance(run.kind).join(run, host, within),
     hold: (key, value) => stub.hold(key, value),
     take: (key) => stub.take(key),
     owns: (resource) => stub.owns(resource),
@@ -280,9 +304,10 @@ export default {
   fetch(request, env) {
     return handle(request, { ...context(env, new URL(request.url).host), assets: env.ASSETS });
   },
-  async scheduled(_event, env, ctx) {
+  async scheduled(_event, env) {
     const record = await store(env).get();
     if (record?.state !== "claimed" || !record.host) return;
-    ctx.waitUntil(runChecks(context(env, record.host)));
+    const ctx = context(env, record.host);
+    await Promise.all([startInstanceRun(ctx, "look", ITSELF), startInstanceRun(ctx, "check", ITSELF)]);
   },
 } satisfies ExportedHandler<Env>;

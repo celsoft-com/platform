@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import { SKILL_SOURCES, skillAssets } from "../skill-assets.ts";
 import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
 import { InstanceSettings } from "./client/settings.ts";
+import { INSTANCE_RUNS } from "./instance-runs.ts";
 import { TOOLS } from "./mcp.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { handle, type Context } from "./routes.ts";
@@ -139,6 +140,7 @@ describe("in step with the instance", () => {
       ...[...code("app-routes.ts").matchAll(/route === "(\w+)" && post/g)].map((m) => `POST apps/${m[1]}`),
       "GET apps/<name>",
       ...appActions.map((a) => `POST apps/<name>/${a}`),
+      ...INSTANCE_RUNS.flatMap((kind) => [`GET ${kind}`, `POST ${kind}`]),
       "GET sources",
       "GET sources/<name>",
       ...[...code("source-routes.ts").matchAll(/route === "(\w+)"\) return adopts/g)].map((m) => `POST sources/${m[1]}`),

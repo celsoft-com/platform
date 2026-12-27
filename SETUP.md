@@ -66,7 +66,9 @@ adopts them.
 3. **Continue on GitHub:** GitHub asks you once to let the instance make
    `<owner>/<upstream>-deployed`, a private clone of it, and the instance clones the upstream in.
    A repo already in your owner is adopted as it is instead, once the GitHub App is on it.
-4. **From then on:** when the upstream has a newer version, Sources shows it waiting; **Update**
+4. **From then on:** when the upstream has a newer version, Sources shows it waiting. The instance
+   looks every 15 minutes and whenever you open Sources, which says when it last did; **Look again**
+   looks now. **Update**
    merges in the newest and deploys every app on the Source, showing each step there until every app is
    live. If something stops it, it says what and how to fix it, and **Try again** goes on from there. **Remove** works once no app uses it,
    and leaves the repo on GitHub.
@@ -119,7 +121,7 @@ adopts them.
    again** builds the same version once more.
 4. **If something needs you:** whatever fails, or goes missing later, stays at the top of every admin
    page with its reason and a button that puts it right. The instance checks every app every 15
-   minutes, and never deletes or replaces anything holding data to put one right.
+   minutes, shows what it is checking when you click **Check again**, and never deletes or replaces anything holding data to put one right.
 5. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
    where you give it. The update works without it.
 
