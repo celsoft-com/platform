@@ -212,6 +212,23 @@ describe("its script", () => {
     expect(seen).toEqual(["POST /agent/api/request ", `GET /agent/api/state Bearer ${KEY}`]);
   });
 
+  test("exits 1 on a refusal or an answer with an error, still printing it", async () => {
+    const server = createServer((req, res) => {
+      const [status, answer] = { "/agent/api/apps/no-such-app": [404, { error: "No such app." }], "/agent/api/odd": [200, { error: "Not done." }], "/agent/api/apps": [200, { apps: [] }] }[req.url!] as [number, object];
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(answer));
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const env = { PLATFORM_INSTANCE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, PLATFORM_INSTANCE_KEY: "pia_test" };
+    const refused = await run(["api", "GET", "apps/no-such-app"], env);
+    const failed = await run(["api", "GET", "odd"], env);
+    const fine = await run(["api", "GET", "apps"], env);
+    server.close();
+    expect([refused.code, failed.code, fine.code]).toEqual([1, 1, 0]);
+    expect(JSON.parse(refused.out)).toEqual({ error: "No such app." });
+    expect(JSON.parse(failed.out)).toEqual({ error: "Not done." });
+  });
+
   test("says how to connect when it has no key", async () => {
     const none = await run(["api", "GET", "state"], { PLATFORM_INSTANCE_FILE: join(tmpdir(), "no-such-instance.env") });
     expect(none.code).toBe(64);

@@ -9,7 +9,8 @@
 // or ~/.config/celsoft-platform/instance.env, readable only by you. It prints the code and the link an admin
 // opens to approve it. The key does nothing until then, and the request lapses after 15 minutes.
 //
-// api calls /agent/api/<route> with the key and prints the instance's JSON answer.
+// api calls /agent/api/<route> with the key and prints the instance's JSON answer, exiting 1 when the
+// instance refuses the call or its answer has an error.
 //
 // with-tokens runs a command with short-lived API tokens the instance makes in each site's own database for
 // a migration, each put in the command's environment as NAME and never printed, and revokes them all when
@@ -98,7 +99,7 @@ async function api([method, route, body]) {
     fail(`the instance answered ${response.status}: ${text.slice(0, 200)}`, 1);
   }
   console.log(JSON.stringify(answer, null, 2));
-  if (!response.ok) process.exit(1);
+  if (!response.ok || answer?.error) process.exit(1);
 }
 
 async function withTokens(argv) {
@@ -124,7 +125,7 @@ async function withTokens(argv) {
     const response = await fetch(`${url}/agent/api/${route}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     const answer = await response.json().catch(() => ({ error: `the instance answered ${response.status}` }));
     for (const line of answer.done ?? []) console.log(line);
-    if (answer.error) throw new Error(answer.error);
+    if (!response.ok || answer.error) throw new Error(answer.error ?? `the instance answered ${response.status}`);
     return answer;
   }
 
