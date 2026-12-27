@@ -70,6 +70,8 @@
     category?: string;
     /** Accessible name for the page. */
     label?: string;
+    /** Set to false when the app lists the categories itself, such as under Settings in its Sidebar, and binds category. */
+    nav?: boolean;
     /**
      * Called after each valid change, once typing pauses or the field loses focus. Return the promise:
      * the setting shows a spinner, changes to it are sent one at a time with only the latest kept, and a
@@ -86,7 +88,7 @@
     pages?: Record<string, Snippet<[SettingsPage]>>;
   }
 
-  let { schema, value = $bindable(), category = $bindable(), label = 'Settings', onchange, onsave, pages = {} }: Props = $props();
+  let { schema, value = $bindable(), category = $bindable(), label = 'Settings', nav = true, onchange, onsave, pages = {} }: Props = $props();
 
   const uid = $props.id();
   const categories = $derived(describeSettings(schema));
@@ -289,6 +291,7 @@
 
 <div class="sd-settings" role="region" aria-label={label}>
 <div class="sd-settings-layout">
+  {#if nav}
   <nav class="sd-settings-nav" aria-label="{label} categories">
     {#each categories as c (c.id)}
       <button type="button" class="sd-settings-cat" aria-current={!q && c.id === current ? 'true' : undefined} onclick={() => open(c.id)}>
@@ -297,6 +300,7 @@
       </button>
     {/each}
   </nav>
+  {/if}
 
   <div class="sd-settings-main">
     <!-- Stays put while the settings scroll, so a category's Save is always in the same place. -->

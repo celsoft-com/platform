@@ -65,9 +65,10 @@ body { margin: 0; background: var(--bg-100); color: var(--ink-100); font: 400 14
 
 /* Sidebar */
 .sd-sidebar { position: relative; flex: none; box-sizing: border-box; width: var(--sidebar-width); min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--bg-000); border-right: 1px solid var(--line-100); padding: var(--space-2); }
-.sd-side-brand { display: flex; min-width: 0; align-items: center; gap: var(--space-2); height: 40px; padding: 0 var(--space-2); font: 600 15px/1 var(--font-sans); color: var(--ink-100); }
+.sd-side-brand { flex: none; display: flex; min-width: 0; align-items: center; gap: var(--space-2); height: 40px; padding: 0 var(--space-2); font: 600 15px/1 var(--font-sans); color: var(--ink-100); }
 .sd-side-mark { flex: none; width: 20px; height: 20px; border-radius: var(--radius-sm); background: var(--accent); position: relative; }
 .sd-side-mark::after { content: ""; position: absolute; inset: 6px 5px 5px; border: 2px solid var(--on-accent); border-top: 0; border-radius: 0 0 3px 3px; }
+.sd-side-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 calc(-1 * var(--space-2)); padding: 0 var(--space-2) var(--space-2); }
 .sd-side-group { margin-top: var(--space-4); }
 .sd-side-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/16px var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--ink-300); padding: 0 var(--space-2) var(--space-1); }
 .sd-nav-item { position: relative; text-decoration: none; box-sizing: border-box; display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--control-height); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--ink-200); font: 400 13px/1 var(--font-sans); text-align: left; cursor: pointer; }
@@ -76,9 +77,11 @@ body { margin: 0; background: var(--bg-100); color: var(--ink-100); font: 400 14
 .sd-nav-item[aria-current="page"]::before { content: ""; position: absolute; left: -8px; top: 8px; bottom: 8px; width: 2px; border-radius: 2px; background: var(--accent); }
 .sd-nav-item .sd-nav-badge { margin-left: auto; font: 400 11px/1 var(--font-mono); color: var(--ink-300); }
 .sd-nav-item .sd-icon { flex: none; }
-.sd-nav-label, .sd-side-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-nav-label, .sd-side-name { flex: 1; min-width: 0; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sd-nav-item .sd-nav-badge { flex: none; }
-.sd-side-foot { margin-top: auto; border-top: 1px solid var(--line-100); padding-top: var(--space-2); }
+.sd-nav-open { color: var(--ink-100); }
+.sd-nav-sub .sd-nav-item { padding-left: var(--space-6); }
+.sd-side-foot { flex: none; margin-top: auto; border-top: 1px solid var(--line-100); padding-top: var(--space-2); }
 
 /* PropertyList */
 .sd-panel { background: var(--bg-100); border: 1px solid var(--line-100); border-radius: var(--radius-lg); overflow: hidden; }
@@ -91,7 +94,7 @@ body { margin: 0; background: var(--bg-100); color: var(--ink-100); font: 400 14
 .sd-prop:hover { background: var(--bg-200); }
 .sd-prop dt { font: 400 13px/18px var(--font-sans); color: var(--ink-200); }
 .sd-prop dt small { display: block; color: var(--ink-300); font-size: 12px; }
-.sd-prop dd { margin: 0; font: 400 14px/20px var(--font-sans); color: var(--ink-100); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-prop dd { margin: 0; font: 400 14px/20px var(--font-sans); color: var(--ink-100); min-width: 0; padding: var(--space-2) 0; white-space: pre-line; overflow-wrap: anywhere; }
 .sd-prop dd.sd-mono { font: 400 13px/20px var(--font-mono); }
 .sd-prop-act { display: flex; gap: 2px; opacity: .0; transition: opacity .1s; }
 .sd-prop:hover .sd-prop-act, .sd-prop:focus-within .sd-prop-act { opacity: 1; }
@@ -127,6 +130,7 @@ body { margin: 0; background: var(--bg-100); color: var(--ink-100); font: 400 14
 .sd-dialog-titles { flex: 1; min-width: 0; }
 .sd-dialog-title { margin: 0; font: 600 17px/24px var(--font-sans); }
 .sd-dialog-sub { margin: 4px 0 0; font: 400 13px/18px var(--font-sans); color: var(--ink-300); }
+.sd-dialog-head:has(+ .sd-dialog-foot), .sd-dialog-head:has(+ .sd-dialog-form > .sd-dialog-foot:first-child) { padding-bottom: var(--space-6); }
 .sd-dialog-body { padding: var(--space-6); }
 .sd-dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-3) var(--space-6); border-top: 1px solid var(--line-100); background: var(--bg-200); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 @media (max-width: 420px) { .sd-code-cell { width: 38px; height: 46px; font-size: 19px; } .sd-code { gap: 6px; } }
@@ -141,6 +145,7 @@ body.sd-resizing, body.sd-resizing * { cursor: col-resize !important; user-selec
 .sd-sidebar-compact .sd-side-name, .sd-sidebar-compact .sd-nav-label, .sd-sidebar-compact .sd-nav-badge, .sd-sidebar-compact .sd-side-label { display: none; }
 .sd-sidebar-compact .sd-side-group { border-top: 1px solid var(--line-100); padding-top: var(--space-2); margin-top: var(--space-2); }
 .sd-sidebar-compact .sd-nav-item { justify-content: center; padding: 0; }
+.sd-sidebar-compact .sd-nav-sub { border-bottom: 1px solid var(--line-100); padding-bottom: var(--space-2); margin-bottom: var(--space-2); }
 
 /* Form controls used by Settings */
 .sd-select-wrap { position: relative; display: flex; }
@@ -192,8 +197,8 @@ body.sd-resizing, body.sd-resizing * { cursor: col-resize !important; user-selec
 .sd-savebar { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-4); padding: var(--space-2) var(--space-3); background: var(--bg-200); border: 1px solid var(--line-200); border-radius: var(--radius-md); }
 .sd-savebar-text { flex: 1; min-width: 0; font: 400 13px/18px var(--font-sans); color: var(--ink-200); }
 .sd-savebar-text .sd-field-error { margin: 0; }
-.sd-savebar-persistent { position: static; flex: none; margin: 0 0 0 auto; padding: 0; background: none; border: 0; border-radius: 0; }
-.sd-savebar-persistent .sd-savebar-text { flex: none; min-width: 10.5em; text-align: right; font-size: 12px; line-height: 16px; color: var(--ink-300); }
+.sd-savebar-persistent { position: static; flex: 0 1 auto; min-width: 0; margin: 0 0 0 auto; padding: 0; background: none; border: 0; border-radius: 0; }
+.sd-savebar-persistent .sd-savebar-text { flex: 0 1 auto; min-width: 10.5em; text-align: right; font-size: 12px; line-height: 16px; color: var(--ink-300); }
 .sd-savebar-persistent.sd-savebar-dirty .sd-savebar-text { color: var(--warning); }
 .sd-savebar-persistent.sd-savebar-invalid .sd-savebar-text { color: var(--danger); }
 .sd-settings-empty { margin: var(--space-6) 0; font: 400 14px/20px var(--font-sans); color: var(--ink-300); }
@@ -208,6 +213,14 @@ body.sd-resizing, body.sd-resizing * { cursor: col-resize !important; user-selec
 /* Rows stack once the settings column itself is narrow, whatever the page width. */
 @container sd-settings-main (max-width: 600px) {
   .sd-setting { grid-template-columns: minmax(0, 1fr); }
+}
+.sd-panel { container: sd-panel / inline-size; }
+@container sd-panel (max-width: 600px) {
+  .sd-setting { grid-template-columns: minmax(0, 1fr); }
+  .sd-panel-head { flex-wrap: wrap; }
+  .sd-prop { grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-3); padding: var(--space-2) var(--space-4); }
+  .sd-prop dd { grid-column: 1; padding: 0; }
+  .sd-prop-act { grid-column: 2; grid-row: 1 / span 2; }
 }
 
 /* Settings list categories: rows of items, each opening a dialog */

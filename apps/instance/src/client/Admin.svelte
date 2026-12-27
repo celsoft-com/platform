@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { Badge, Button, CodeInput, Dialog, Field, Icon, PropertyList, Settings, Sidebar } from './lib/service-dark';
+  import { Badge, Button, CodeInput, describeSettings, Dialog, Field, Icon, PropertyList, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Notices from './Notices.svelte';
   import { heard, instanceTime } from './clock.svelte';
@@ -76,20 +76,17 @@
   let current = $state(path);
   const appName = $derived(/^\/admin\/apps\/([^/]+)$/.exec(current)?.[1]);
   const section = (at: string) => (at.startsWith('/admin/sources') ? 'sources' : at.startsWith('/admin/runs') ? 'runs' : at.startsWith('/admin/settings') ? 'settings' : 'apps');
-  let active = $state(section(path));
+  const active = $derived(section(current));
+  const category = $derived(/^\/admin\/settings\/([^/]+)/.exec(current)?.[1] ?? 'cloudflare');
+  const categories = describeSettings(InstanceSettings).map(({ id, title, icon }) => ({ id: `settings/${id}`, label: title, icon }));
   // A phone has no room for the Sidebar's labels, so it always shows the icon rail; elsewhere the width chosen is kept.
   const phone = new MediaQuery('max-width: 600px');
   function go(to: string) {
     history.pushState(null, '', to);
     current = to;
-    active = section(to);
-    if (active === 'settings') category = /^\/admin\/settings\/([^/]+)/.exec(to)?.[1] ?? 'cloudflare';
     report = { done: [] };
   }
-  addEventListener('popstate', () => {
-    current = location.pathname;
-    active = section(current);
-  });
+  addEventListener('popstate', () => (current = location.pathname));
   // A link to a run opens it here, without loading the page again; a new tab still can.
   function follows(event: MouseEvent) {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -131,11 +128,6 @@
     await load();
   }
 
-  // svelte-ignore state_referenced_locally
-  let category = $state(/^\/admin\/settings\/([^/]+)/.exec(path)?.[1] ?? 'cloudflare');
-  $effect(() => {
-    if (active === 'settings' && current !== `/admin/settings/${category}`) history.replaceState(null, '', (current = `/admin/settings/${category}`));
-  });
   let settings = $state<InstanceSettings>();
 
   // ended: a run did, rather than something the person saved.
@@ -199,7 +191,6 @@
         : { done: [], doing: { what: 'Making the repo on GitHub', since: instanceTime() } };
       history.replaceState(null, '', '/admin/sources');
       current = '/admin/sources';
-      active = 'sources';
       await load();
       if (!params.get('error')) adopted = await post('/admin/api/sources/authorized', { code: params.get('code'), state: params.get('state') });
       return;
@@ -240,13 +231,6 @@
     const result = await post('/admin/api/settings', { category, changes });
     if (result.error) return result.error;
     await load();
-  }
-
-  // Settings' Save bar keeps an error on one line, so a long one goes above, where it wraps.
-  async function saveCategory(change: { category: string; changes: Record<string, unknown> }) {
-    const error = await save(change);
-    report = { done: [], error };
-    if (error) return 'Not saved: see above.';
   }
 
   // Where each key is made: Cloudflare's token page with every permission filled in, and the other services' key pages.
@@ -424,13 +408,13 @@
             { id: 'apps', label: 'Apps', icon: 'box' },
             ...(state.viewer.role !== 'app' ? [{ id: 'sources', label: 'Sources', icon: 'git-fork' }] : []),
             { id: 'runs', label: 'Runs', icon: 'rocket' },
-            ...(state.viewer.role === 'super' ? [{ id: 'settings', label: 'Settings', icon: 'settings' }] : []),
+            ...(state.viewer.role === 'super' ? [{ id: 'settings', label: 'Settings', icon: 'settings', items: categories }] : []),
           ],
         },
       ]}
       footer={[{ id: 'signout', label: 'Sign out', icon: 'log-out', href: '/cdn-cgi/access/logout' }]}
-      bind:active
-      onselect={(id: string) => id !== 'signout' && go(id === 'apps' ? '/admin' : `/admin/${id}`)}
+      bind:active={() => (active === 'settings' ? `settings/${category}` : active), () => {}}
+      onselect={(id: string) => id !== 'signout' && go(id === 'apps' ? '/admin' : id === 'settings' ? '/admin/settings/cloudflare' : `/admin/${id}`)}
       storageKey="platform-sidebar-width"
       width={phone.current ? 56 : undefined}
       resizable={!phone.current}
@@ -450,9 +434,10 @@
             <Settings
               schema={InstanceSettings}
               bind:value={settings}
-              bind:category
+              bind:category={() => category, (id) => go(`/admin/settings/${id}`)}
               label="Instance settings"
-              onsave={saveCategory}
+              nav={false}
+              onsave={save}
               pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
             />
           </div>

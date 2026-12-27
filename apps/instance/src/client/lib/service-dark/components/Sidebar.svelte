@@ -13,6 +13,8 @@
     badge?: string | number;
     /** Renders the item as a link. Use it for SvelteKit routes. */
     href?: string;
+    /** Its sections, one level deep, listed under it while it or one of them is the active item. */
+    items?: NavItem[];
   }
 
   interface Group {
@@ -76,11 +78,13 @@
 {/snippet}
 
 {#snippet navItem(item: NavItem)}
+  {@const open = !!item.items?.length && (item.id === active || item.items.some((sub) => sub.id === active))}
   {#if item.href}
     <a
-      class="sd-nav-item"
+      class={['sd-nav-item', open && 'sd-nav-open']}
       href={item.href}
       aria-current={item.id === active ? 'page' : undefined}
+      aria-expanded={item.items?.length ? open : undefined}
       aria-label={compact ? item.label : undefined}
       title={compact ? item.label : undefined}
       onclick={() => select(item.id)}
@@ -90,14 +94,20 @@
   {:else}
     <button
       type="button"
-      class="sd-nav-item"
+      class={['sd-nav-item', open && 'sd-nav-open']}
       aria-current={item.id === active ? 'page' : undefined}
+      aria-expanded={item.items?.length ? open : undefined}
       aria-label={compact ? item.label : undefined}
       title={compact ? item.label : undefined}
       onclick={() => select(item.id)}
     >
       {@render itemContent(item)}
     </button>
+  {/if}
+  {#if open}
+    <div class="sd-nav-sub" role="group" aria-label={item.label}>
+      {#each item.items ?? [] as sub (sub.id)}{@render navItem(sub)}{/each}
+    </div>
   {/if}
 {/snippet}
 
@@ -111,12 +121,14 @@
     <span class="sd-side-name">{product}</span>
   </div>
 
-  {#each groups as group, i (i)}
-    <div class="sd-side-group">
-      {#if group.label}<div class="sd-side-label">{group.label}</div>{/if}
-      {#each group.items as item (item.id)}{@render navItem(item)}{/each}
-    </div>
-  {/each}
+  <div class="sd-side-scroll">
+    {#each groups as group, i (i)}
+      <div class="sd-side-group">
+        {#if group.label}<div class="sd-side-label">{group.label}</div>{/if}
+        {#each group.items as item (item.id)}{@render navItem(item)}{/each}
+      </div>
+    {/each}
+  </div>
 
   {#if footer.length}
     <div class="sd-side-foot">
