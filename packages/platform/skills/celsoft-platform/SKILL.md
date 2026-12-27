@@ -143,7 +143,7 @@ export default defineApp(undefined, { schema, endpoints, pages: [notesPage] });
        - `invalidates: ["/stats"]`, or `({ id }, output) => [`/print/${id}`]`, empties those pages, every query string of each.
        - `invalidates: "all"` empties every page; `[]` empties none.
        - `defineApp(handler, { invalidates: "all" })` applies to every endpoint but a GET that sets none of its own, so a write never forgets.
-    8. **Emptying it by hand:** in hand-written routes, live messages and jobs, after the write commits, `await app.cache.invalidate("/stats")` or `await app.cache.clear()`; both reach every data center within a second and need a database.
+    8. **Emptying it by hand:** in hand-written routes, live messages and jobs, after the write commits, `await app.cache.invalidate("/stats")` or `await app.cache.clear()`; both reach every data center within a second and need a database. `invalidate` takes a path in any spelling, `/print/café` or `/print/caf%C3%A9`, with or without a trailing slash, and empties the one copy they share.
     9. **Which to use:** both cost one tiny query; `invalidate` keeps every other page cached, and `clear` makes every page render once more on its next visit, so an app whose templates span pages may clear on every write.
     10. **Deploys:** every deploy starts empty.
     11. **Seeing it:** the `platform-cache` header is `hit` or `miss`; a hit runs no handler and no query of yours.

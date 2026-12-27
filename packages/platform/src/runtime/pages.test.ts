@@ -6,7 +6,7 @@ import { freshDatabase } from "../../test/database.js";
 import { defineApp, EndpointError, page, route } from "./index.js";
 import { hashToken } from "./access.js";
 import { pageServer } from "./pages.js";
-import { REMEMBER_MS } from "./cache.js";
+import { canonicalPath, REMEMBER_MS } from "./cache.js";
 
 const { url: databaseUrl } = await freshDatabase();
 const ctx = { waitUntil: () => {} };
@@ -605,6 +605,7 @@ describe("Pages: caching", () => {
         routes: {
           "/": route({ cache: true }, () => `<h1>news ${++runs}</h1>`),
           "/paged": route({ cache: { query: ["page", "q"] } }, (_params, _app, request) => `<p>${++runs} ${new URL(request.url).search}</p>`),
+          "/by/:name": route({ cache: true }, ({ name }, _app, request) => `<p>${++runs} ${name} ${new URL(request.url).pathname}</p>`),
           "/cookie": route({ cache: { seconds: 60 } }, () => new Response("<p>set</p>", { headers: { "content-type": "text/html", "set-cookie": "a=1" } })),
           "/gone": route({ cache: { seconds: 60 } }, () => {
             throw new EndpointError(410, "gone");
@@ -717,6 +718,29 @@ describe("Pages: caching", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await cached.fetch(new Request("https://app.test/news?nodb=1"), missing, ctx)).headers.get("platform-cache")).toBeNull();
     error.mockRestore();
+  });
+
+  it("P51: every spelling of a path is one kept copy, which invalidating any spelling empties", async () => {
+    const same = ["/news/by/caf%C3%A9", "/news/by/caf%c3%a9", "/news/by/caf%C3%A9/", "/news/by/%63af%C3%A9", "/news/by/café"];
+    expect(new Set(same.map(canonicalPath))).toEqual(new Set(["/news/by/caf%C3%A9"]));
+    expect(["/", "/a%2Fb", "/a/b", "/100%"].map(canonicalPath)).toEqual(["/", "/a%2Fb", "/a/b", "/100%25"]);
+
+    edge.clear();
+    runs = 0;
+    const dbEnv = { CF_VERSION_METADATA: { id: "v1" }, DB: { connectionString: databaseUrl } };
+    const get = async (path: string) => {
+      const response = await cached.fetch(new Request(`https://app.test${path}`), dbEnv, ctx);
+      return `${response.headers.get("platform-cache")} ${await response.text()}`;
+    };
+    const app = defineApp(async (request, a) => (await a.cache.invalidate(new URL(request.url).searchParams.get("path")!), new Response("done")));
+    expect(await get(same[2]!)).toBe("miss <p>1 café /news/by/caf%C3%A9</p>");
+    for (const path of same) expect(await get(path), path).toBe("hit <p>1 café /news/by/caf%C3%A9</p>");
+    let run = 1;
+    for (const path of same) {
+      await app.fetch(new Request(`https://app.test/api/x?path=${encodeURIComponent(path)}`), dbEnv, ctx);
+      run++;
+      for (const other of same) expect(await get(other), `${other} after ${path}`).toBe(`${other === same[0] ? "miss" : "hit"} <p>${run} café /news/by/caf%C3%A9</p>`);
+    }
   });
 
   it("P43: without a deploy version, as in tests and local tools, pages run as before", async () => {

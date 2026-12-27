@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { canonicalPath } from "./cache.js";
 import { escape, platformPage } from "./html.js";
 import { RESERVED } from "./routes.js";
 import { refusal } from "./endpoint-error.js";
@@ -248,7 +249,7 @@ export function pageServer(pages: readonly Page[]): PageServer | undefined {
       let key: string | undefined;
       if (seconds && cache && request.method === "GET") {
         // A version that cannot be read means a page that is not cached, never a stale one.
-        key = await cache.version(url.pathname).then(
+        key = await cache.version(seen.pathname).then(
           (version) => cacheKey(seen, version),
           (error: unknown) => void console.error(`page cache skipped for ${url.pathname}:`, error),
         );
@@ -318,9 +319,11 @@ function anonymous(app: AnyApp, name: string): AnyApp {
   });
 }
 
-// The address with only the named query parameters, sorted, so their order picks no copy of its own.
+// The address in the one spelling its copies are kept under: the canonical path, with only the named
+// query parameters, sorted, so neither spelling nor order picks a copy of its own.
 function named(url: URL, query: readonly string[]): URL {
   const kept = new URL(url);
+  kept.pathname = canonicalPath(url.pathname);
   kept.search = "";
   for (const [name, value] of url.searchParams) if (query.includes(name)) kept.searchParams.append(name, value);
   kept.searchParams.sort();

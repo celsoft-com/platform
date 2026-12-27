@@ -35,11 +35,26 @@ export async function pageVersion(db: Db, path: string, now = Date.now()): Promi
   return version;
 }
 
+// The one spelling of a path that its cached copies and versions are kept under: each segment decoded
+// and encoded again, and no trailing slash, so /news/caf%C3%A9/, /news/caf%c3%a9 and an app's own
+// "/news/café" are the same page. A segment that cannot be decoded is taken as it stands.
+export function canonicalPath(path: string): string {
+  const segments = path.split("/").map((segment) => {
+    try {
+      return encodeURIComponent(decodeURIComponent(segment));
+    } catch {
+      return encodeURIComponent(segment);
+    }
+  });
+  if (segments.length > 2 && segments.at(-1) === "") segments.pop();
+  return segments.join("/");
+}
+
 export interface Cache {
   // Empties every cached page, within a second everywhere, for one query; every page then renders
   // once more on its next visit. Call it after the write commits.
   clear(): Promise<void>;
-  // Empties one page, every query string of it, within a second everywhere; call it after the
+  // Empties one page, every query string and spelling of it, within a second everywhere; call it after the
   // write that changed the page commits.
   invalidate(path: string): Promise<void>;
 }
@@ -52,8 +67,9 @@ export function createCache(db: () => Db): Cache {
     },
     async invalidate(path) {
       if (!path.startsWith("/") || path.includes("?")) throw new Error(`app.cache.invalidate takes a path with no query, such as /stats; got ${JSON.stringify(path)}`);
-      await db().execute(sql`insert into platform_cache_page (path, version) values (${path}, 1) on conflict (path) do update set version = platform_cache_page.version + 1`);
-      remembered.delete(path);
+      const page = canonicalPath(path);
+      await db().execute(sql`insert into platform_cache_page (path, version) values (${page}, 1) on conflict (path) do update set version = platform_cache_page.version + 1`);
+      remembered.delete(page);
     },
   };
 }
