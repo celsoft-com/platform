@@ -18,18 +18,25 @@ export async function skillRoute(pathname: string, host: string, assets: { fetch
     if (!shipped.ok) return undefined;
     return text((await shipped.text()).replace(PLACEHOLDER, host), "text/markdown");
   }
-  if (pathname === "/llms.txt") return text(llms(host), "text/plain");
+  if (pathname === "/llms.txt") {
+    const script = await assets.fetch(new Request(`https://${host}/${SKILL_ASSETS.script}`));
+    return text(llms(host, script.ok ? await sha256(await script.arrayBuffer()) : undefined), "text/plain");
+  }
   return undefined;
 }
 
-const llms = (host: string) => `# Platform Instance at ${host}
+export async function sha256(data: ArrayBuffer): Promise<string> {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const llms = (host: string, scriptHash?: string) => `# Platform Instance at ${host}
 
 > A celsoft Platform Instance: it deploys this org's apps from their GitHub repos to Cloudflare Workers, each with its own Neon Postgres database, files, email and address. Read the skill first; it says how Claude deploys, connects to and runs this instance, and what only a person does.
 
 ## Skill
 
 - [celsoft-platform-instance](https://${host}/skill.md): deploying, connecting Claude, Sources and apps, moving a live site in, MCP, updates, failed deploys, previews, backups, removing, costs, getting back in
-- [instance.mjs](https://${host}/${SKILL_ASSETS.script}): the skill's script, for Claude Code or any agent with a shell and Node 22 or later
+- [instance.mjs](https://${host}/${SKILL_ASSETS.script}): the skill's script, for Claude Code or any agent with a shell and Node 22 or later; install it with the skill's Claude Code plugin, or take it from [GitHub](${REPO}/plugins/celsoft-platform/skills/celsoft-platform-instance/scripts/instance.mjs), never from here${scriptHash ? `. The copy this instance ships has SHA-256 ${scriptHash}` : ""}
 
 ## Connector
 

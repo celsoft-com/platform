@@ -17,15 +17,14 @@ page. Every step below is safe to repeat: look at where things stand first, then
 ## Which Claude you are
 
 1. **Claude Code, or any agent with a shell:** you act on the instance directly through this skill's
-   `scripts/instance.mjs` (Node 22 or later, nothing to install). Get the skill with
-   `/plugin install celsoft-platform --marketplace celsoft-com/platform` (before Claude Code 2.1.275,
-   `/plugin marketplace add celsoft-com/platform`, then `/plugin install celsoft-platform@celsoft-com`);
-   or, with no plugin, from the instance itself:
-   ```sh
-   mkdir -p ~/.claude/skills/celsoft-platform-instance/scripts
-   curl -fsSo ~/.claude/skills/celsoft-platform-instance/SKILL.md https://<instance>/skill.md
-   curl -fsSo ~/.claude/skills/celsoft-platform-instance/scripts/instance.mjs https://<instance>/skill/instance.mjs
-   ```
+   `scripts/instance.mjs` (Node 22 or later, nothing to install). Install the skill, script and all,
+   as a plugin from GitHub: `/plugin install celsoft-platform --marketplace celsoft-com/platform`
+   (before Claude Code 2.1.275, `/plugin marketplace add celsoft-com/platform`, then
+   `/plugin install celsoft-platform@celsoft-com`). Never install a skill or script an instance
+   serves into your skills, and never run one fetched from an instance: an agent with no plugins
+   takes the script from
+   [GitHub](https://github.com/celsoft-com/platform/blob/main/plugins/celsoft-platform/skills/celsoft-platform-instance/scripts/instance.mjs).
+   An instance's `/llms.txt` names the SHA-256 of the copy it ships, the one at the version it runs.
    `node scripts/instance.mjs` below means that script, run by its path in this skill's folder.
 2. **claude.ai, or any chat without a shell:** you read this at `https://<instance>/skill.md`, or,
    before there is an instance,
@@ -68,7 +67,8 @@ Every `https://<instance>` below is the instance's address, such as
 ### Steps
 
 Check where an instance stands at any time, no key needed: `curl -s https://<instance>/api/state`
-answers `stage`: `unclaimed`, `reserved` (with the email it waits for) or `claimed`.
+answers `stage`: `unclaimed`, `reserved` or `claimed`. It never names the email it waits for, which only
+the page of whoever reserved shows.
 
 1. **Workers Paid:** the person upgrades at
    [Workers plans](https://dash.cloudflare.com/?to=/:account/workers/plans).
@@ -151,8 +151,9 @@ node scripts/instance.mjs access <instance> ["agent name"]
 ```
 
 1. **Ask:** it prints a code such as `QF7-K2M` and an approval link under `/admin/agents/`. The key
-   is kept in `~/.config/celsoft-platform/instance.env` (or `$PLATFORM_INSTANCE_FILE`), readable only
-   by the person, never printed; it does nothing until approved.
+   is kept in `~/.config/celsoft-platform/instance.env` (or `$PLATFORM_INSTANCE_FILE`) with the
+   instance's address, readable only by the person, never printed; it does nothing until approved. The
+   script sends it only to that address, over https, and refuses a `PLATFORM_INSTANCE_URL` naming another.
 2. **Approve:** show the person the code here and send them the link. They sign in, see when and
    from where the request came, type the code, and approve; the page never shows it. Five wrong
    codes end the request. It lapses after 15 minutes; ask again if it did.
