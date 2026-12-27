@@ -182,7 +182,7 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     return progress.step < LAST_STEP;
   } catch (error) {
     if (retries(error, progress)) throw error;
-    if (run.commit) await source.status(run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
+    if (run.commit) await source.status(app.name, run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
     if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
     throw error;
   }
@@ -242,7 +242,7 @@ async function check(s: Step): Promise<void | Wait> {
   }
   if (answer !== true) return answer;
   await s.say.done("Everything the app needs is in place.");
-  await s.source.status(s.run.commit!, "success", `Deployed to ${s.hostname}`, s.run.url!).catch(() => undefined);
+  await s.source.status(s.app.name, s.run.commit!, "success", `Deployed to ${s.hostname}`, s.run.url!).catch(() => undefined);
 }
 
 // A whole deploy at once, as the tests run it. What it made goes into patch as it is made, so the
@@ -265,7 +265,7 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;
   await say.done(`Deploying ${app.repo.owner}/${app.repo.name} at ${run.ref} (${commit.slice(0, 7)}) to ${hostname}.`);
-  await source.status(commit, "pending", `Deploying to ${hostname}`, `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
+  await source.status(app.name, commit, "pending", `Deploying to ${hostname}`, `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
 
   const path = app.dir ? `${app.dir}/platform.jsonc` : "platform.jsonc";
   const text = await source.file(path, commit);

@@ -320,6 +320,18 @@ describe("the end of a deploy", () => {
     expect(statuses()).toEqual(["pending", "failure"]);
   });
 
+  test("each app of a Source has its own status on the commit, so a failure stays when another app succeeds after it", async () => {
+    world.buckets.delete("pages--uploads");
+    world.refuse.set("POST /r2/buckets", { status: 400, message: "bucket limit reached" });
+    expect((await first()).failed).toContain("bucket limit reached");
+    world.refuse.clear();
+    const blog: Placed = { ...app, name: "blog", address: "blog.acme.dev", resources: {}, deployed: undefined, setups: undefined, checks: undefined };
+    await deploy(env({ github: gh }), blog, newRun({ id: "r4", app: "blog" }), async () => {});
+
+    const posted = world.calls.filter((c) => c.url.pathname.endsWith(`/statuses/${COMMIT}`)).map((c) => c.body as { context: string; state: string });
+    expect(posted.map((s) => [s.context, s.state])).toEqual([["platform/pages", "pending"], ["platform/pages", "failure"], ["platform/blog", "pending"], ["platform/blog", "success"]]);
+  });
+
   test("a binding Cloudflare took but does not show fails it after a few looks", async () => {
     const real = world.fetch;
     world.fetch = async (input, init) => {
