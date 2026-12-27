@@ -3,6 +3,7 @@
 // up as it should be, and each scheduled check that does not go through. Never kept: worked out from the
 // runs and checks themselves, so one goes by itself once what it is about is right.
 
+import { toConnectAgain } from "./agents.ts";
 import { factsOf, nameOf, targetKey, targetsOf } from "./app-setup.ts";
 import { manages, sees, workOn, type AppContext } from "./app-routes.ts";
 import type { App, Target } from "./apps.ts";
@@ -10,6 +11,7 @@ import { CHECKS_MISSED } from "./checks.ts";
 import type { Run } from "./deploy.ts";
 import { ITSELF, type InstanceRun } from "./instance-runs.ts";
 import { emptyBy } from "./emptying.ts";
+import { MCP_PATH } from "./connector.ts";
 import { active, type RunRecord } from "./runs.ts";
 import { ADMIN_PATH, type InstanceRecord, type Viewer } from "./setup.ts";
 import { updateView, type Update, type UpdateView } from "./updates.ts";
@@ -35,7 +37,18 @@ const just = (run: { finishedAt?: string }) => Date.now() - Date.parse(run.finis
 export async function notices(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
   const apps = (await ctx.apps.list()).filter((a) => sees(who, a));
   const found = await Promise.all([...(manages(who) ? [troubles(ctx, record), ofSources(ctx, record, who)] : []), ...apps.map((a) => ofApp(ctx, who, a))]);
-  return found.flat();
+  return [...found.flat(), ...ofConnectors(ctx, record, who)];
+}
+
+// A connector from before connector keys lapsed stopped working with the version that made them, which its
+// person learns here, not only from the client that no longer answers.
+function ofConnectors(ctx: AppContext, record: InstanceRecord, who: Viewer): Notice[] {
+  return toConnectAgain(record, who).map((a) => ({
+    id: `connector/${a.id}`,
+    title: `${a.name} is to be connected again`,
+    problems: [`${a.name} acted as ${a.by} with a key that never lapsed. Connectors get keys that lapse now, so that one stopped working. In ${a.name}, connect https://${ctx.self.host}${MCP_PATH} again, as ${a.by}, and this goes away; or drop it if nobody uses it.`],
+    ...(manages(who) && !who.agent ? { button: { label: "Drop it", route: "agents/revoke", body: { id: a.id } } } : {}),
+  }));
 }
 
 // The last of a kind of run when it failed, or when it tries again what the one before it failed.

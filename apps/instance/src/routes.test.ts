@@ -1111,8 +1111,24 @@ describe("connector", () => {
     store.record = { ...store.record!, agents: store.record!.agents!.map(({ expires, refresh, renewBy, client, ...old }) => old) };
     expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${key}` } })).status).toBe(401);
     expect((await answer<{ agents: unknown[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([]);
+    const again = async () => (await answer<{ notices: Notice[] }>(call("/admin/api/notices", { jwt: ann }))).notices.filter((n) => n.id.startsWith("connector/"));
+    const [notice, ...others] = await again();
+    expect(others).toEqual([]);
+    expect(notice!.problems[0]).toContain("connect https://platform.acme.workers.dev/mcp again, as ann@example.com");
     await connected();
     expect((await answer<{ agents: { new?: boolean }[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([expect.not.objectContaining({ new: true })]);
+    expect(await again()).toEqual([]);
+  });
+
+  test("a retired connector nobody uses is dropped from its notice, which another's connecting leaves", async () => {
+    await connected();
+    store.record = { ...store.record!, agents: store.record!.agents!.map(({ expires, refresh, renewBy, client, ...old }) => ({ ...old, name: "Old client" })) };
+    await connected();
+    const { notices } = await answer<{ notices: Notice[] }>(call("/admin/api/notices", { jwt: ann }));
+    const notice = notices.find((n) => n.title === "Old client is to be connected again")!;
+    await call(`/admin/api/${notice.button!.route}`, { jwt: ann, json: notice.button!.body });
+    expect((await answer<{ notices: Notice[] }>(call("/admin/api/notices", { jwt: ann }))).notices).toEqual([]);
+    expect((await answer<{ agents: unknown[] }>(call("/admin/api/state", { jwt: ann }))).agents).toHaveLength(1);
   });
 
   test("a connector's key lapses after an hour, and its client renews it with a refresh token that works once", async () => {

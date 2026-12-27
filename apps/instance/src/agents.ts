@@ -73,6 +73,11 @@ const ahead = (at: string | undefined, now: number) => at !== undefined && Date.
 // A connector its client stopped renewing is gone, and so is one from before connector keys lapsed,
 // whose person connects again.
 const live = (agents: Agent[] | undefined, now: number) => (agents ?? []).filter((a) => !a.connector || ahead(a.renewBy, now));
+const retired = (a: Agent) => a.connector === true && !a.renewBy;
+// The retired ones stay in the record, their keys dead, until their person connects again or drops them.
+const kept = (agents: Agent[], now: number) => agents.filter((a) => retired(a) || live([a], now).length);
+// The connectors from before keys lapsed that the viewer is to connect again, or drop.
+export const toConnectAgain = (record: InstanceRecord, who: Viewer) => (record.agents ?? []).filter((a) => retired(a) && (who.role === "super" || a.by === who.email));
 const bare = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 const fromSame = (requests: AgentRequest[], request: AgentRequest) => requests.filter((r) => network(r.from?.ip) === network(request.from?.ip)).length;
@@ -106,10 +111,10 @@ export function changeAgents(record: InstanceRecord, change: AgentChange): Insta
       return requests.length >= MAX_WAITING || fromSame(requests, change.request) >= MAX_WAITING_FROM ? record : { ...record, agentRequests: [...requests, change.request] };
     }
     case "connect":
-      return { ...record, agents: [...live(agents, change.now), change.agent] };
+      return { ...record, agents: [...kept(agents, change.now).filter((a) => !(retired(a) && a.by === change.agent.by && a.name === change.agent.name)), change.agent] };
     case "renew": {
       const found = live(agents, change.now).find((a) => a.connector && a.refresh === change.refresh && a.client === change.client);
-      return found ? { ...record, agents: live(agents, change.now).map((a) => (a === found ? { ...a, ...change.to } : a)) } : record;
+      return found ? { ...record, agents: kept(agents, change.now).map((a) => (a === found ? { ...a, ...change.to } : a)) } : record;
     }
     case "approve": {
       const requests = waiting(record, change.now);

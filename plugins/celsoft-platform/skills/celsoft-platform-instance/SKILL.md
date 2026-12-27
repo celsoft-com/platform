@@ -145,7 +145,9 @@ The instance serves MCP at `https://<instance>/mcp`, signed in through its own a
 5. **Lasting and revoking:** its key lasts an hour and the client renews it on its own; unused for
    30 days, it lapses and the person connects again. Connecting again adds a second connector beside
    the first, marked New, and never replaces it: the person revokes the one they no longer use, or
-   do not know, at `https://<instance>/admin/settings/agents`, where the super admin revokes any.
+   do not know, at `https://<instance>/admin/settings/agents`, where the super admin revokes any. One
+   connected before keys lapsed no longer works: a notice names it until its person connects it again
+   or drops it.
 
 Claude Code can use the same connector, `claude mcp add --transport http --scope user platform https://<instance>/mcp`,
 but the script below also runs migrations, so Claude Code uses the script.
