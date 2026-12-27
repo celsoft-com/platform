@@ -17,6 +17,10 @@ const REPO = join(WORK, "repo");
 const OUT = join(WORK, "out");
 const TAIL = 200;
 
+// Which build machine this is, by its own files, so the instance never uses one from another of its
+// versions (apps/instance/release.ts hashes the same files the same way).
+const VERSION = createHash("sha256").update(await readFile(join(import.meta.dirname, "Dockerfile"))).update(await readFile(join(import.meta.dirname, "server.mjs"))).digest("hex");
+
 let app; // what /build found, for the steps after it
 const log = [];
 
@@ -152,7 +156,7 @@ async function build(input) {
     pages: declared.pages,
   });
   app = { appDir, fw, config, declared, migrator, wrangler };
-  return { framework: fw.version, manager: pm.name, upToDate, pages: declared.pages, uploads: Boolean(declared.uploads && config.auth), staticPoints: Object.keys(declared.staticPoints ?? {}), wrangler };
+  return { framework: fw.version, manager: pm.name, upToDate, pages: declared.pages, uploads: declared.uploads === true, staticPoints: Object.keys(declared.staticPoints ?? {}), wrangler };
 }
 
 async function migrate({ uri, forgetKeys }) {
@@ -422,7 +426,7 @@ createServer(async (request, response) => {
     response.end(JSON.stringify(value));
   };
   const url = new URL(request.url ?? "/", "http://builder");
-  if (request.method === "GET" && url.pathname === "/") return reply(200, { ok: true });
+  if (request.method === "GET" && url.pathname === "/") return reply(200, { ok: true, version: VERSION });
   if (request.method === "GET" && url.pathname === "/log") return reply(200, { log: log.slice(-TAIL) });
   if (request.method !== "POST" || !routes[url.pathname]) return reply(404, { error: "not found" });
   reply(...(await answer(url.pathname, request)));

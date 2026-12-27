@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { machineVersion } from "../release.ts";
 
 let machine: ChildProcess;
 let work: string;
@@ -83,4 +84,8 @@ test("a command killed by its signal says so rather than failing with code null"
   const { status, body } = await post("/build", { config: "{}", install: "kill -KILL $$" });
   expect(status).toBe(400);
   expect(body.error).toBe("`kill -KILL $$` was killed by SIGKILL, as when the machine runs out of memory");
+});
+
+test("it answers which version of the instance's build machine it is, as the instance's build writes it down", async () => {
+  expect(await (await fetch(base)).json()).toEqual({ ok: true, version: machineVersion() });
 });

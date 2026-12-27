@@ -8,7 +8,8 @@ RUN apt-get update \
   && corepack enable \
   && mkdir -p /work && chown node:node /work
 WORKDIR /builder
-COPY server.mjs .
+# The Dockerfile too: the machine says which version it is by hashing both.
+COPY Dockerfile server.mjs ./
 # Not root: some builds and tests, such as an embedded Postgres, refuse to run as root.
 USER node
 ENV CI=1
