@@ -126,6 +126,7 @@ flowchart LR
 8. **Uploads:** an input field `upload({ maxBytes, types })` takes a file, sent as multipart by `call` and as `{ name, type, base64 }` (up to 5 MB) over MCP; the handler gets a checked `File`. `z.array(upload())` takes several.
    - **Sizes in words:** `size` and `sizeBeside` from `@celsoft/platform/size`, in the browser or the Worker, word sizes as the platform's refusals do.
    - **Larger files:** the platform adds `create_upload`, which gives an AI client or a script a one-use URL to send each file to with `curl -T`; the endpoint is then called with `{ upload: "<id>" }` in the file's place, and its handler sees no difference.
+   - **Who may send ahead:** only someone who could call one of the app's upload endpoints: with `{ level }`, anyone signed in; when all of them check a point, whoever has that level on some point. One person may have 1 GB waiting, and the whole app 10 GB.
    - **Private until used:** only the user who created an upload can use it, nothing ever reads it back, and it is deleted once used or after an hour.
 9. **Private by default:** every `/api/*` path needs a signed-in user, except `/api/auth/`, `/api/public/` and `/api/live/`.
 10. **`app`:** `db`, `auth`, `session()`, `requireUser()`, `files`, `email`, `live`, `cache`, `routes`, `cap`, `env` and `waitUntil`, each created on first use.

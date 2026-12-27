@@ -681,7 +681,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     const { id, email, name } = session.user;
     return json({ user: { id, email, name, role: (session.user as { role?: string }).role ?? null }, cap: app.cap ?? null });
   }
-  // Creating uploads is an endpoint of the API's own, for anyone signed in.
+  // Creating uploads is an endpoint of the API's own, which checks more than being signed in.
   if (path === UPLOADS_PATH && request.method === "POST" && createsUploads && heldUploads(app)) {
     await app.requireUser();
     return undefined;

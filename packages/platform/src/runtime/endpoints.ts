@@ -98,7 +98,7 @@ export const heldUploads = (app: object) => heldBy.get(app);
 // The endpoint an app that takes files gets with them, which creates uploads for its callers, or
 // undefined for an app that takes none. It is served where the app itself takes files, and needs
 // someone signed in, and an API token capped high enough for one of the upload endpoints a token can
-// call: one too weak to upload cannot start one either.
+// call: one too weak to upload cannot start one either. Someone who could call none of them gets a 404.
 export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any, any>>): Endpoint<any, any, any> | undefined {
   const taking = Object.values(endpoints).filter((e) => takesFiles(e.input));
   if (taking.length === 0) return undefined;
@@ -106,6 +106,7 @@ export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any
   const overApi = taking.filter(servesApi);
   const overMcp = taking.some((e) => e.serve?.includes("mcp"));
   const level = LEVELS[Math.min(...(overApi.length > 0 ? overApi : taking).map((e) => (typeof e.access === "object" ? rank(e.access.level) : 1))) - 1]!;
+  const accesses = taking.map((e): EndpointAccess => e.access ?? "anon");
   const maxBytes = Math.max(...taking.map((e) => largestFile(e.input)));
   return endpoint(
     {
@@ -117,12 +118,21 @@ export function createUploadEndpoint(endpoints: Record<string, Endpoint<any, any
       output: z.object({ uploads: z.array(CreatedUpload) }),
       access: { level },
     },
-    async ({ files }, app: object) => {
+    async ({ files }, app: AccessCaller) => {
       const held = heldUploads(app);
-      if (!held) throw new EndpointError(404, "not found");
+      if (!held || !(await couldCallOne(accesses, app))) throw new EndpointError(404, "not found");
       return { uploads: await held.create(files, maxBytes) };
     },
   );
+}
+
+// Whether someone signed in could call an endpoint with one of these accesses, before its input is
+// known: one that checks a point needs its level on some point, whichever that is.
+async function couldCallOne(accesses: readonly EndpointAccess[], app: AccessCaller): Promise<boolean> {
+  const { cap } = app;
+  if (accesses.some((a) => a === "anon" || (!hasPoint(a) && (!cap || rank(cap) >= rank(a.level))))) return true;
+  const levels = accesses.flatMap((a) => (typeof a === "object" && hasPoint(a) ? [rank(a.level)] : []));
+  return levels.length > 0 && app.access.anywhere(LEVELS[Math.min(...levels) - 1]!);
 }
 
 // Runs one endpoint's function for either door on what was sent, after opening its files and

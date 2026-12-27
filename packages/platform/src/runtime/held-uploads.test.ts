@@ -3,9 +3,10 @@ import { Pool } from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { freshDatabase } from "../../test/database.js";
+import { applyStaticPoints } from "./access.js";
 import { createUploadEndpoint, endpoint, holdUploads } from "./endpoints.js";
 import { createFiles, memoryBucket, type FilesBucket } from "./files.js";
-import { createHeldUploads, HeldFile, MAX_HELD_BYTES, MAX_HELD_FILES } from "./held-uploads.js";
+import { createHeldUploads, HeldFile, MAX_APP_HELD_BYTES, MAX_APP_HELD_FILES, MAX_HELD_BYTES, MAX_HELD_FILES } from "./held-uploads.js";
 import { defineApp } from "./index.js";
 import { serveMcp } from "./mcp-server.js";
 import { upload } from "./upload.js";
@@ -36,6 +37,15 @@ const endpoints = {
 const app = defineApp((request, a) => a.files.response(new URL(request.url).pathname.slice("/api/public/".length)), {
   pool: (connectionString) => new Pool({ connectionString, max: 2 }),
   endpoints,
+});
+
+// An app whose every endpoint taking a file checks a point.
+const pointed = defineApp(undefined, {
+  pool: (connectionString) => new Pool({ connectionString, max: 2 }),
+  endpoints: {
+    toSite: endpoint({ method: "POST", path: "/api/site", input: z.object({ file: upload({ maxBytes: 100_000_000 }) }), output: z.string(), access: { point: () => "site", level: "write" } }, ({ file }) => file.name),
+    toDoc: endpoint({ method: "POST", path: "/api/docs/:id", input: z.object({ id: z.string(), file: upload() }), output: z.string(), access: { point: "id", level: "delete" } }, ({ file }) => file.name),
+  },
 });
 
 let held: FilesBucket;
@@ -323,6 +333,43 @@ describe("Held uploads", () => {
     expect((await create(heavy, small(1))).status).toBe(429);
     await later("15 minutes");
     expect((await create(heavy, small(1))).status).toBe(200);
+  });
+
+  it("H27: everyone together may have so many uploads and bytes waiting in one app, told without anyone's numbers", async () => {
+    const one = [about("a", "text/plain", "x")];
+    const waiting = (files: number, bytes: number, origin = ORIGIN) =>
+      pool.query(`insert into platform_upload (id, user_id, origin, secret_hash, name, type, bytes, sha256) select gen_random_uuid(), gen_random_uuid(), $1, gen_random_uuid()::text, 'n', 'text/plain', $3, 's' from generate_series(1, $2)`, [origin, files, bytes]);
+    const p = await person();
+    await waiting(1, MAX_APP_HELD_BYTES, "https://pr-1.app.test");
+    await waiting(1, MAX_APP_HELD_BYTES - 1);
+    expect((await create(p, one)).status).toBe(200);
+    expect(await create(p, one)).toMatchObject({ status: 429, body: { error: expect.stringMatching(/^this app has as many uploads waiting as it holds at once/) } });
+    await later("15 minutes");
+    expect((await create(p, one)).status).toBe(200);
+    await waiting(MAX_APP_HELD_FILES - 2, 0);
+    const statuses = await Promise.all([1, 2, 3].map(async () => (await create(await person(), one)).status));
+    expect(statuses.sort()).toEqual([200, 429, 429]);
+  });
+
+  it("H28: when every endpoint taking a file checks a point, only someone with its level on some point can create an upload", async () => {
+    await applyStaticPoints(db, { site: {}, elsewhere: {} });
+    const ask = async (who: Who) => {
+      const headers: Record<string, string> = { "content-type": "application/json", origin: ORIGIN, ...(who.cookie && { cookie: who.cookie }), ...(who.token && { authorization: `Bearer ${who.token}` }) };
+      const response = await pointed.fetch(new Request(`${ORIGIN}/api/platform/uploads`, { method: "POST", headers, body: JSON.stringify({ files: [{ ...about("a.mp4", "video/mp4", "x"), bytes: 90_000_000 }] }) }), env() as never, { waitUntil: () => {} });
+      return { status: response.status, body: (await response.json()) as any };
+    };
+    const grant = (user: string, point: string, level: number) => pool.query(`insert into access_grant (point_id, user_id, level) values ($1, $2, $3)`, [point, user, level]);
+    const [none, reader, writer] = [await person(), await person(), await person()];
+    await grant(reader.id, "site", 1);
+    await grant(writer.id, "site", 3);
+    for (const who of [none, reader]) expect(await ask(who)).toMatchObject({ status: 404, body: { error: "not found" } });
+    expect(await uploadRows()).toEqual([]);
+    expect((await ask(writer)).body.uploads).toHaveLength(1);
+    const token = async (cap: string) => (await post("/api/auth/api-key/create", { name: cap, password: "a-long-password-1", metadata: { cap } }, writer)).body.key as string;
+    expect((await ask({ token: await token("create") })).status).toBe(403);
+    expect((await ask({ token: await token("write") })).status).toBe(200);
+    await pool.query("delete from access_grant where user_id = $1", [writer.id]);
+    expect((await ask(writer)).status).toBe(404);
   });
 
   it("H16: the next create_upload deletes what was not published within an hour, whoever sent it, but not what a call is using", async () => {

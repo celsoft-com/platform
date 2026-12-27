@@ -18,6 +18,9 @@ export const CREATE_UPLOAD = "create_upload";
 // What one user may hold at once, sent or still to be sent.
 export const MAX_HELD_FILES = 200;
 export const MAX_HELD_BYTES = 1024 * 1024 * 1024;
+// What everyone together may hold at once in one app, so more accounts never mean more storage.
+export const MAX_APP_HELD_FILES = 10 * MAX_HELD_FILES;
+export const MAX_APP_HELD_BYTES = 10 * MAX_HELD_BYTES;
 
 const SEND_WITHIN = sql`interval '15 minutes'`;
 const USE_WITHIN = sql`interval '1 hour'`;
@@ -109,11 +112,19 @@ export function createHeldUploads({ db, bucket, origin, secure }: HeldUploadsPla
       );
       const total = files.reduce((sum, f) => sum + f.bytes, 0);
       await db().transaction(async (tx) => {
-        // One user's calls take turns, so two at once cannot both fit under the limit.
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`platform_upload ${userId}`}, 0))`);
-        const [held] = await rows<{ files: string; bytes: string }>(tx, sql`select count(*) as files, coalesce(sum(bytes), 0) as bytes from platform_upload where user_id = ${userId} and origin = ${origin} and not ${EXPIRED}`);
+        // The app's calls take turns, so two at once cannot both fit under a limit.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`platform_upload ${origin}`}, 0))`);
+        const [held] = await rows<{ files: string; bytes: string; app_files: string; app_bytes: string }>(
+          tx,
+          sql`select count(*) filter (where user_id = ${userId}) as files, coalesce(sum(bytes) filter (where user_id = ${userId}), 0) as bytes,
+              count(*) as app_files, coalesce(sum(bytes), 0) as app_bytes
+            from platform_upload where origin = ${origin} and not ${EXPIRED}`,
+        );
         if (Number(held!.files) + files.length > MAX_HELD_FILES || Number(held!.bytes) + total > MAX_HELD_BYTES) {
           throw new EndpointError(429, `you may have ${MAX_HELD_FILES} uploads and ${size(MAX_HELD_BYTES)} waiting at once, and have ${held!.files} and ${sizeBeside(Number(held!.bytes), MAX_HELD_BYTES)}, with ${files.length} and ${size(total)} more asked for; use those, or wait up to an hour for them to expire`);
+        }
+        if (Number(held!.app_files) + files.length > MAX_APP_HELD_FILES || Number(held!.app_bytes) + total > MAX_APP_HELD_BYTES) {
+          throw new EndpointError(429, "this app has as many uploads waiting as it holds at once, from everyone together; try again within the hour, as they are used or expire");
         }
         const values = made.map((u) => sql`(${u.id}, ${userId}, ${origin}, ${u.hash}, ${u.name}, ${u.type.toLowerCase()}, ${u.bytes}, ${u.sha256.toLowerCase()})`);
         await tx.execute(sql`insert into platform_upload (id, user_id, origin, secret_hash, name, type, bytes, sha256) values ${sql.join(values, sql`, `)}`);

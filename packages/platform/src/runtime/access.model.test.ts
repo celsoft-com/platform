@@ -8,7 +8,7 @@ import { LEVELS } from "./access.js";
 // Random worlds written straight into the tables, odd states included (grants to other
 // organizations, team rows left behind, unconfirmed emails, expired links), checked against the
 // reference version of the rules: every caller's level on every point must agree, through both
-// the list filter and single checks, and again after the memberships churn.
+// the list filter and single checks, as must the levels they have anywhere, and again after the memberships churn.
 
 const { db, pool } = await freshDatabase();
 const w = world(db, pool);
@@ -135,6 +135,9 @@ async function compare(world: Awaited<ReturnType<typeof buildWorld>>, seed: numb
       for (const id of ids) {
         expect(listed.get(id), `seed ${seed} round ${round}: ${user} ${token} on ${id}`).toBe(ref.level(user, token, id));
       }
+      const highest = Math.max(...listed.values());
+      const anywhere = await Promise.all(LEVELS.map((level) => w.as(user, token).anywhere(level)));
+      expect(anywhere, `seed ${seed} round ${round}: ${user} ${token} anywhere`).toEqual(LEVELS.map((_, i) => i < highest));
     }
     for (const id of ids.slice(0, 6)) {
       const single = await w.as(user, tokens[1] ?? null).level(id);

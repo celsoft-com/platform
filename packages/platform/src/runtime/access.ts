@@ -73,6 +73,8 @@ export interface Access {
   // The caller's level on a point, or null for none; a point that does not exist is also null.
   level(point: string): Promise<Level | null>;
   can(point: string, level: Level): Promise<boolean>;
+  // Whether the caller has `level` on any point at all, for a call that comes before its point is known.
+  anywhere(level: Level): Promise<boolean>;
   // The caller's level, or a 404 when it is less than `read`, so points people cannot see look missing.
   check(point: string): Promise<Level>;
   // The caller's level, or a 404 unless it is at least `level`. Given a list, it checks the first
@@ -199,6 +201,16 @@ interface Who {
 // A user id that is not a UUID can match nobody, so it is treated as no user at all.
 const userParam = (userId: string | null) => (userId && UUID.test(userId) ? userId : null);
 
+const confirmedEmail = (userId: string | null) => sql`(select case when _ac_u.email_verified then lower(_ac_u.email) end from "user" _ac_u where _ac_u.id = ${userId}::uuid)`;
+
+const memberTeams = (userId: string | null, admins: boolean) => sql`
+    from team_member _ac_tm
+    join team _ac_t on _ac_t.id = _ac_tm.team_id ${admins ? sql`and _ac_t.admins` : sql``}
+    join member _ac_m on _ac_m.organization_id = _ac_t.organization_id and _ac_m.user_id = _ac_tm.user_id
+    where _ac_tm.user_id = ${userId}::uuid`;
+
+const hashArray = (hashes: string[]) => sql`${`{${hashes.join(",")}}`}::text[]`;
+
 // The caller's level on one point, 0 for none, as an expression any query can use: a call of
 // platform_access_level, which access-sql.ts installs and which holds the rules.
 function levelSql(point: SQL, who: Who): SQL {
@@ -215,20 +227,30 @@ function uncappedLevelSql(point: SQL, who: Who): SQL {
   }
   // The caller's principals are subqueries that never read the point, so Postgres works each out
   // once per statement, however many rows a list filter checks; platform_access_level does the rest.
-  const memberTeams = (admins: boolean) => sql`
-    from team_member _ac_tm
-    join team _ac_t on _ac_t.id = _ac_tm.team_id ${admins ? sql`and _ac_t.admins` : sql``}
-    join member _ac_m on _ac_m.organization_id = _ac_t.organization_id and _ac_m.user_id = _ac_tm.user_id
-    where _ac_tm.user_id = ${userId}::uuid`;
   return sql`platform_access_level(
     (${point})::text,
     ${userId}::uuid,
-    (select case when _ac_u.email_verified then lower(_ac_u.email) end from "user" _ac_u where _ac_u.id = ${userId}::uuid),
+    ${confirmedEmail(userId)},
     array(select _ac_m.organization_id from member _ac_m where _ac_m.user_id = ${userId}::uuid),
-    array(select _ac_tm.team_id ${memberTeams(false)}),
-    array(select _ac_t.organization_id ${memberTeams(true)}),
-    ${`{${who.linkHashes.join(",")}}`}::text[]
+    array(select _ac_tm.team_id ${memberTeams(userId, false)}),
+    array(select _ac_t.organization_id ${memberTeams(userId, true)}),
+    ${hashArray(who.linkHashes)}
   )`;
+}
+
+// The points something could give the caller `level` on: every one where they have it through a grant
+// or link made there, or as an organization's Admin, and maybe more, so a search for one asks for the
+// level of these few and never of every point.
+function candidatesSql(level: number, who: Who): SQL {
+  if (who.app) return sql`select id from access_point`;
+  const userId = userParam(who.userId);
+  return sql`
+    select _ac_g.point_id as id from access_grant _ac_g where _ac_g.level >= ${level} and (
+      _ac_g.user_id = ${userId}::uuid or _ac_g.email = ${confirmedEmail(userId)} or _ac_g.everyone or _ac_g.owner
+      or _ac_g.organization_id in (select _ac_m.organization_id from member _ac_m where _ac_m.user_id = ${userId}::uuid)
+      or _ac_g.team_id in (select _ac_tm.team_id ${memberTeams(userId, false)}))
+    union select point_id from access_link where token_hash = any(${hashArray(who.linkHashes)})
+    union select id from access_point where organization_id in (select _ac_t.organization_id ${memberTeams(userId, true)})`;
 }
 
 
@@ -463,6 +485,12 @@ export function createAccess(db: Db, caller: () => Promise<Caller>, options: Acc
       },
       level: async (point) => named(await levelOf(on, point)),
       can: async (point, level) => (await levelOf(on, point)) >= rank(level),
+      async anywhere(level) {
+        const n = rank(level);
+        const who = await me();
+        const [row] = await rows<{ found: boolean }>(on, sql`select exists (select 1 from (${candidatesSql(n, who)}) c where ${levelSql(sql`c.id`, who)} >= ${n}) as found`);
+        return row!.found;
+      },
       check: async (point) => named(await need(on, point, READ))!,
       require: async (point, level) => (await api.admit(point, level)).level,
 
