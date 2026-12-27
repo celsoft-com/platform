@@ -1,7 +1,7 @@
 // The Worker's routes: a JSON API for the pages (/api/ for claiming, /admin/api/ behind Cloudflare
 // Access), the GitHub App's webhook, and the built pages for every other path.
 
-import { appDomains, appRoute, githubEvent, nominate, retireRoute, senders, type AppContext } from "./app-routes.ts";
+import { appDomains, appRoute, githubEvent, nominate, random, retireRoute, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
 import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
@@ -39,16 +39,19 @@ const ALL_PERMISSIONS = [...Object.values(PERMISSIONS), ...Object.values(APP_PER
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
-// Runs a step, turning its failure into the sentence the page shows: a setup error as written, anything else as a bug to report.
-async function attempt(step: (done: string[]) => Promise<unknown>): Promise<Response> {
+// Runs a step, turning its failure into the sentence the page shows: a setup error as written, anything else as a bug to
+// report, whose detail only an admin sees: a page `open` to anyone answers a reference the Worker logs it under.
+async function attempt(step: (done: string[]) => Promise<unknown>, open = false): Promise<Response> {
   const done: string[] = [];
   try {
     const extra = await step(done);
     return json({ done, ...(extra && typeof extra === "object" ? extra : {}) });
   } catch (error) {
     if (error instanceof SetupError) return json({ done, error: error.message } satisfies StepResult, 400);
-    console.error(error);
-    return json({ done, error: `Something went wrong that setup did not expect: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}` } satisfies StepResult, 400);
+    const reference = random(4);
+    console.error(`unexpected failure ${reference}:`, error);
+    const detail = open ? ` (reference ${reference}). Try again; if it keeps happening, this instance's Worker logs in Cloudflare show what went wrong under that reference.` : `: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`;
+    return json({ done, error: `Something went wrong that the instance did not expect${detail}` } satisfies StepResult, 400);
   }
 }
 
@@ -78,7 +81,7 @@ export async function handle(request: Request, ctx: Context): Promise<Response> 
       return json({ done: [], error } satisfies StepResult, 409);
     }
     const input = await body(request);
-    return attempt(async (done) => submitReservation(ctx, { token: text(input.token), email: text(input.email), resetting: pathname === "/api/reset" }, done));
+    return attempt(async (done) => submitReservation(ctx, { token: text(input.token), email: text(input.email), resetting: pathname === "/api/reset" }, done), true);
   }
   // How reserving goes, for whoever started it: these pages are public, and its steps name the account's domains.
   const reserving = /^\/api\/reserving\/([\w-]+)$/.exec(pathname)?.[1];
