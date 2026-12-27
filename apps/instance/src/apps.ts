@@ -218,6 +218,8 @@ export interface AppStore extends EmptyingStore {
   // A Source's updates, the instance's own included, oldest first.
   updates(source: string): Promise<Update[]>;
   enqueueUpdate(update: Update, host: string): Promise<void>;
+  // Stops an update before its next step.
+  stopUpdate(source: string, run: string, by: string): Promise<StopAnswer>;
   forgetUpdates(source: string): Promise<void>;
   // The instance's own runs of a kind, oldest first.
   instanceRuns(kind: InstanceRunKind): Promise<InstanceRun[]>;

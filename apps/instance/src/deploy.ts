@@ -140,9 +140,10 @@ const LAST_STEP = STEPS.length - 1;
 const MIGRATE_STEP = 3;
 
 // Stops a deploy where nothing of the app has changed: while it is queued, or up to the end of its build,
-// whose machine is destroyed whatever it is doing. That ends the step on it, and so the run.
+// whose machine is destroyed whatever it is doing. That ends the step on it, and so the run. A check, which
+// an update starts for each app, stops before its next step.
 export async function stopDeploy(storage: RunStorage, ask: StopAsk, builder: (run: string) => Builder): Promise<StopAnswer> {
-  const answer = await stop<Run, Progress>(storage, ask, (run, { step, tries }) => run.kind === "deploy" && !run.changing && (step < MIGRATE_STEP || (step === MIGRATE_STEP && tries === 0)));
+  const answer = await stop<Run, Progress>(storage, ask, (run, { step, tries }) => ["deploy", "check"].includes(run.kind) && !run.changing && (step < MIGRATE_STEP || (step === MIGRATE_STEP && tries === 0)));
   if (answer === "stopping") await builder(ask.id).destroy().catch(() => undefined);
   return answer;
 }
@@ -151,7 +152,7 @@ export async function stopDeploy(storage: RunStorage, ask: StopAsk, builder: (ru
 export async function stopped(env: DeployEnv, app: Placed, run: Run): Promise<void> {
   await env.builder(run.id).destroy().catch(() => undefined);
   // Who stopped it stays here: anyone may read a public repo's commits.
-  if (run.commit) await new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher).status(app.name, run.commit, "error", "Stopped", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
+  if (run.kind === "deploy" && run.commit) await new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher).status(app.name, run.commit, "error", "Stopped", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
 }
 
 // Runs a run's step, by its progress; true when steps remain.

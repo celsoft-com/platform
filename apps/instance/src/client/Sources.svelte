@@ -201,6 +201,8 @@
                 {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Update to {s.available.ref}</Button>{/if}
               {:else if unfinished(s)}
                 {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Try again</Button>{/if}
+              {:else if !s.instance && s.last?.state === 'stopped' && s.last.commit}
+                <Button size="sm" icon="refresh-cw" onclick={() => update(s)}>Deploy what was merged</Button>
               {/if}
               <Button size="sm" variant="quiet" icon="git-branch" onclick={() => void window.open(`https://github.com/${s.repo}`, '_blank', 'noopener')}>GitHub repo</Button>
               {#if canAdopt && !s.instance}<Button size="sm" variant="danger" icon="trash-2" onclick={() => (removing = s)}>Remove</Button>{/if}
@@ -211,7 +213,7 @@
         {#if s.last && recent(s.last)}
           {@const last = s.last}
           <div class="update">
-            <RunSteps run={last}>
+            <RunSteps run={last} mayStop={!s.instance || canAdopt}>
               {#snippet actions()}
                 {#if last.link}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.link!.url, '_blank', 'noopener')}>{last.link.label}</Button>{/if}
                 {#if s.instance && restarted}<Button size="sm" icon="refresh-cw" onclick={() => location.reload()}>Reload for its new pages</Button>{/if}

@@ -96,6 +96,12 @@ export class MemoryApps implements AppStore {
   async updates(source: string) {
     return structuredClone(this.updated.get(source) ?? []);
   }
+  async stopUpdate(source: string, id: string, by: string): Promise<StopAnswer> {
+    const run = this.updated.get(source)?.find((u) => u.id === id);
+    if (run?.state !== "queued") return run ? "ended" : "none";
+    Object.assign(run, { state: "stopped", stoppedBy: by });
+    return "stopped";
+  }
   async forgetUpdates(source: string) {
     this.updated.delete(source);
   }

@@ -1,6 +1,6 @@
 // How a run reads on the pages.
 
-import type { AnyRun, RunRecord, RunView } from "./api";
+import type { AnyRun, RunRecord } from "./api";
 
 export const active = (run?: RunRecord) => run?.state === "queued" || run?.state === "running";
 
@@ -30,8 +30,13 @@ function what(run: AnyRun): string {
   return run.kind === "cleanup" ? "Cleanup" : preview || "Deploy";
 }
 
-// Whether Stop is offered: on a deploy, or a preview's, until it begins to change the app.
-export const stoppable = (run: AnyRun): run is RunView => run.kind === "deploy" && active(run) && !run.changing && !run.stopping;
+// Where Stop asks, when it is offered: on a deploy, or a preview's, until it begins to change the app, and on
+// an update, though not on a clone.
+export function stopRoute(run: AnyRun): string | undefined {
+  if (!active(run) || run.changing || run.stopping) return undefined;
+  if (run.kind === "deploy") return `apps/${run.app}/stop`;
+  return run.kind === "update" && !run.clone ? `sources/${run.source}/stop` : undefined;
+}
 
 export function runWord(run: AnyRun): string {
   return `${what(run)} ${run.state}`;

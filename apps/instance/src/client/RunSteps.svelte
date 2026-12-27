@@ -5,17 +5,20 @@
   import { Badge, Button, Icon } from './lib/service-dark';
   import Report from './Report.svelte';
   import { post, type AnyRun } from './api';
-  import { active, runTone, runWord, stoppable, when } from './runs';
+  import { active, runTone, runWord, stopRoute, when } from './runs';
 
   // name: what the run is of, where that is not plain from the page; actions: buttons beside it.
-  let { run, name, actions }: { run: AnyRun; name?: string; actions?: Snippet } = $props();
+  // mayStop: whether who looks may stop it.
+  let { run, name, actions, mayStop = true }: { run: AnyRun; name?: string; actions?: Snippet; mayStop?: boolean } = $props();
+
+  const route = $derived(mayStop ? stopRoute(run) : undefined);
 
   // The run Stop was clicked on, until the page reads that it stops; and why it could not be.
   let stopping = $state('');
   let refused = $state<{ run: string; error: string }>();
-  async function stop(app: string) {
+  async function stop(route: string) {
     const id = (stopping = run.id);
-    const { error } = await post(`/admin/api/apps/${app}/stop`, { run: id });
+    const { error } = await post(`/admin/api/${route}`, { run: id });
     if (error) stopping = '';
     refused = error ? { run: id, error } : undefined;
   }
@@ -27,15 +30,12 @@
     <Badge tone={runTone(run.state)} dot>{runWord(run)}</Badge>
     {#if run.ref}<span class="mono-sm">{run.ref}{run.commit ? ` (${run.commit.slice(0, 7)})` : ''}</span>{/if}
     <span class="body-sm dim">by {run.by}, {when(run.finishedAt ?? run.startedAt ?? run.queuedAt)}</span>
-    {#if stoppable(run) && stopping !== run.id}
-      {@const { app } = run}
-      <Button size="sm" variant="danger" icon="x" onclick={() => stop(app)}>Stop</Button>
-    {/if}
+    {#if route && stopping !== run.id}<Button size="sm" variant="danger" icon="x" onclick={() => stop(route)}>Stop</Button>{/if}
     {@render actions?.()}
   </div>
   <Report done={run.done} doing={run.doing} error={run.error} stopped={run.stopped} />
   {#if run.state === 'stopped'}
-    <p class="body-sm dim">Stopped by {run.stoppedBy}{run.stopped ? `, at: ${run.stopped}` : ' before it started'}. What is live stays as it was.</p>
+    <p class="body-sm dim">Stopped by {run.stoppedBy}{run.stopped ? `, at: ${run.stopped}` : ' before it started'}.{run.kind === 'update' ? '' : ' What is live stays as it was.'}</p>
   {:else if active(run) && (run.stopping || stopping === run.id)}
     <p class="body-sm dim">Stopping{run.stopping ? `, asked by ${run.stopping.by}` : ''}. It ends as soon as the step under way does.</p>
   {:else if active(run) && run.changing}

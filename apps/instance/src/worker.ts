@@ -15,7 +15,7 @@ import { advance, enqueue, join, Pulse, runs, type Place, type StopAnswer } from
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
-import { startUpdate, updateStep, waitsFor, type Update, type UpdateProgress } from "./updates.ts";
+import { startUpdate, stopUpdate, updateStep, updateStopped, waitsFor, type Update, type UpdateEnv, type UpdateProgress } from "./updates.ts";
 
 export interface Env extends Secrets {
   STATE: DurableObjectNamespace<InstanceState>;
@@ -212,18 +212,28 @@ export class SourceUpdates extends DurableObject<Env> {
     await enqueue(this.ctx.storage, update, () => true, await this.ctx.storage.getAlarm(), Date.now());
   }
 
+  async stop(id: string, by: string): Promise<StopAnswer> {
+    return stopUpdate(this.ctx.storage, { id, by, stepping: this.pulse.alive(Date.now()), now: Date.now() }, (run) => machine(this.env, run));
+  }
+
+  private async on(): Promise<UpdateEnv> {
+    const record = await stateStub(this.env).read();
+    if (!record) throw new Error("the instance's record could not be read");
+    const host = (await this.ctx.storage.get<string>("host")) ?? "";
+    const ctx = context(this.env, host);
+    return { ctx, record, env: deployEnv(ctx, record, host, {}), release: () => readRelease(this.env.ASSETS) };
+  }
+
   async alarm(): Promise<void> {
     await advance<Update, UpdateProgress>(this.ctx.storage, {
       pulse: this.pulse,
       now: () => Date.now(),
       waits: (run) => waits(this.env, this.ctx.storage, run),
       start: startUpdate,
-      step: async (run, progress, save) => {
-        const record = await stateStub(this.env).read();
-        if (!record) throw new Error("the instance's record could not be read");
-        const host = (await this.ctx.storage.get<string>("host")) ?? "";
-        const ctx = context(this.env, host);
-        return updateStep({ ctx, record, env: deployEnv(ctx, record, host, {}), release: () => readRelease(this.env.ASSETS) }, run, save, progress);
+      stopped: async (run, progress) => updateStopped(await this.on(), run, progress),
+      step: async (run, progress, save, stopping) => {
+        const on = await this.on();
+        return updateStep({ ...on, env: { ...on.env, stopping } }, run, save, progress);
       },
     });
   }
@@ -317,6 +327,7 @@ function apps(env: Env): AppStore {
     stopRun: (app, run, by) => runs(app).stop(run, by),
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
+    stopUpdate: (source, run, by) => updates(source).stop(run, by),
     forgetUpdates: (source) => updates(source).forget(),
     instanceRuns: (kind) => instance(kind).list(),
     joinInstanceRun: (run, host, within, held) => instance(run.kind).join(run, host, within, held),

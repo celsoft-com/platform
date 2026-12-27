@@ -105,7 +105,8 @@ const wrong = (update: Update | undefined) => update?.state === "failed" && !upd
 async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning }: { name: string; instance: boolean; cloning: boolean }): Promise<Notice | undefined> {
   const id = `source/${name}`;
   const button = (label: string, action: string) => ({ button: { label, route: `sources/${name}/${action}`, body: {} } });
-  const updates = await ctx.apps.updates(name);
+  // One stopped is nothing wrong; before it merged anything, what failed before it still did.
+  const updates = (await ctx.apps.updates(name)).filter((u) => u.state !== "stopped" || u.commit);
   const last = updates.at(-1);
   if (cloning) {
     const title = `${name} is not cloned, so no app can deploy it`;

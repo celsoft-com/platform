@@ -96,19 +96,21 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
 
   const [name = "", action = ""] = route.split("/");
   if (record.repo && name === record.repo.name) {
-    if (action !== "update") return json({ error: "This instance's own Source is never removed." }, 400);
+    if (action !== "update" && action !== "stop") return json({ error: "This instance's own Source is never removed." }, 400);
     if (!adopts) return superOnly("updates this instance");
     if (who.agent) {
       const page = `https://${ctx.self.host}${ADMIN_PATH}/sources`;
       return json({ done: [], error: `An agent never updates the instance's own code; the super admin does that signed in, on ${page}.`, page }, 403);
     }
-    return attempt((done) => instanceUpdate(ctx, record, who, done));
+    return attempt((done) => (action === "stop" ? stopSourceUpdate(ctx, name, text(body.run), who.email, done) : instanceUpdate(ctx, record, who, done)));
   }
   const source = await ctx.apps.source(name);
   if (!source) return json({ error: "No such Source." }, 404);
   switch (action) {
     case "update":
       return attempt((done) => update(ctx, who, source, done));
+    case "stop":
+      return attempt((done) => stopSourceUpdate(ctx, source.name, text(body.run), who.email, done));
     case "clone":
       return adopts ? attempt((done) => clone(ctx, who, source, done)) : superOnly("clones a Source again");
     case "remove":
@@ -222,6 +224,16 @@ async function instanceUpdate(ctx: AppContext, record: InstanceRecord, who: View
 function queued({ update, already }: Awaited<ReturnType<typeof queueUpdate>>, done: string[]) {
   done.push(already ? `${update.source} is being updated already, by ${update.by}.` : `Queued an update of ${update.source}.`);
   return { run: update.id };
+}
+
+// Stops an update of a Source, or of the instance; what it merged stays merged.
+async function stopSourceUpdate(ctx: AppContext, source: string, run: string, by: string, done: string[]) {
+  const answer = await ctx.apps.stopUpdate(source, run, by);
+  if (answer === "none") throw new SetupError(`${source} has no such update.`);
+  if (answer === "ended") throw new SetupError("This update has ended already.");
+  if (answer === "changing") throw new SetupError("A clone goes on to its end; it changes nothing that is live.");
+  done.push(answer === "stopped" ? "Stopped: it was still queued, so it never ran." : "Stopping it once the step under way ends, with the deploys it started that have not begun to change their app.");
+  return { run };
 }
 
 async function removeSource(ctx: AppContext, source: Source, done: string[]) {

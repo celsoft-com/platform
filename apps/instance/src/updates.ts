@@ -7,11 +7,11 @@ import { nameOf, targetsOf } from "./app-setup.ts";
 import { deployEnv, github, newCheck, newRun, random, runsOf, type AppContext } from "./app-routes.ts";
 import type { Source, Target, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
-import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type DeployEnv, type Run } from "./deploy.ts";
+import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type Builder, type DeployEnv, type Run } from "./deploy.ts";
 import { checkApp, GitHubRepo, installUrl, type CloudflareBuild, type Repo } from "./github.ts";
 import type { Release } from "./release.ts";
 import { list } from "./resources.ts";
-import { active, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { active, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
 
 export interface Update extends RunRecord {
@@ -26,8 +26,11 @@ export interface Update extends RunRecord {
   // Only brings every app to the version the instance already runs, this one, as after it came by a push.
   converging?: string;
   // The deploys the merge's push started, each app's run once it has one, and then the checks that bring
-  // each app, and each preview of it, to how it should be set up.
-  deploys?: { app: string; pr?: number; check?: true; run?: string }[];
+  // each app, and each preview of it, to how it should be set up; `started` is the one this update queued,
+  // where `run` may be someone else's that stands in for it.
+  deploys?: { app: string; pr?: number; check?: true; run?: string; started?: string }[];
+  // The version of the instance it was stopped under, which the scheduled check then brings no app to.
+  left?: string;
   // The instance runs its new version and this brings its apps along, so what waited for that goes ahead.
   bringing?: true;
   // It failed only because runs of apps, or updates of Sources, did, each of which says why itself.
@@ -56,7 +59,7 @@ export interface Carry {
   listed?: true;
   // When that was, and the updates of Sources that go with it, whose apps they deploy.
   since?: number;
-  sources?: { source: string; update: string }[];
+  sources?: { source: string; update: string; started?: true }[];
 }
 
 export interface UpdateProgress extends Place<Carry> {
@@ -124,7 +127,8 @@ export async function queueUpdate(ctx: AppContext, source: string, by: string, r
   const last = (await ctx.apps.updates(source)).at(-1);
   // One that only brings the apps along never stands in for an update asked for, which goes after it.
   if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
-  const again = last?.state === "failed" ? (last.commit ?? last.again) : undefined;
+  // One stopped after its merge left Cloudflare's build going, so there is nothing to build again.
+  const again = last?.state === "failed" ? (last.commit ?? last.again) : last?.state === "stopped" && !last.commit ? last.again : undefined;
   const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}) };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
@@ -186,8 +190,50 @@ const FOLLOW_STEP = 3;
 // A clone starts its machine and uses it on the same steps as an update.
 const CLONE_STEPS: typeof STEPS = [reach, startMachine, clone];
 
+// Stops an update before its next step. A merge under way finishes first, since it pushes to the repo; the
+// machine it would run on is destroyed while it still starts. A clone is made whole, so it goes on.
+export async function stopUpdate(storage: RunStorage, ask: StopAsk, builder: (run: string) => Builder): Promise<StopAnswer> {
+  let step: number | undefined;
+  const answer = await stop<Update, UpdateProgress>(storage, ask, (run, progress) => ((step = progress.step), !run.clone));
+  if (answer === "stopping" && step === MACHINE_STEP) await builder(mergeMachine(ask)).destroy().catch(() => undefined);
+  return answer;
+}
+
+// Clears up after an update stopped under way: stops the deploys and checks it started, each by its own
+// rules, and says what stays as the merge left it.
+export async function updateStopped({ ctx, env, release }: UpdateEnv, run: Update, { carry }: UpdateProgress): Promise<void> {
+  for (const machine of [mergeMachine(run), checkMachine(run)]) await env.builder(machine).destroy().catch(() => undefined);
+  if (run.instance) run.left = releaseId(await release());
+  if (run.commit) run.done.push(`What was merged into ${run.source} stays merged; no app is deployed with it by this update any more.`);
+  if (run.instance && run.commit && !carry.said.includes("live")) run.done.push("Cloudflare builds the instance's new version by itself, which the instance cannot stop, so this instance runs it once that is done.");
+  // Each clears up after itself in turn, stopping its own deploys.
+  for (const { source, update, started } of carry.sources ?? []) {
+    if (!started) continue;
+    const answer = await ctx.apps.stopUpdate(source, update, run.stoppedBy!).catch((error: unknown) => {
+      console.error(`stopping the update of ${source}`, error);
+      run.warnings.push(`The update of ${source} could not be stopped; stop it on Sources.`);
+    });
+    if (answer === "stopped" || answer === "stopping") run.done.push(`Stopped the update of ${source}.`);
+  }
+  const checks = new Set((run.deploys ?? []).flatMap((d) => d.started ?? []));
+  const pushed = (r: Run) => r.kind === "deploy" && r.commit !== undefined && r.commit === run.commit && r.target.kind === "prod" && (r.by === run.by || r.by.startsWith("push by "));
+  for (const app of await ctx.apps.list()) {
+    const mine = (await ctx.apps.runs(app.name)).filter((r) => active(r) && (checks.has(r.id) || (app.source === run.source && pushed(r))));
+    for (const r of mine) {
+      const what = `${nameOf(app.name, r.target)}'s ${r.kind}`;
+      const answer = await ctx.apps.stopRun(app.name, r.id, run.stoppedBy!).catch((error: unknown) => {
+        console.error(`stopping ${what}`, error);
+        run.warnings.push(`${what} could not be stopped; stop it on its page.`);
+      });
+      if (answer === "stopped" || answer === "stopping") run.done.push(`Stopped ${what}.`);
+      if (answer === "changing") run.done.push(`${what} is changing it already, so that goes on to its end.`);
+    }
+  }
+}
+
 const again = (run: Update) => (run.clone ? "clone it again" : "update again");
-const mergeMachine = (run: Update) => `git-${run.id}`;
+const mergeMachine = (run: { id: string }) => `git-${run.id}`;
+const checkMachine = (run: { id: string }) => `check-${run.id}`;
 
 // Runs an update's step, by its progress; true when steps remain.
 export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update) => Promise<void>, progress: UpdateProgress): Promise<boolean | Wait> {
@@ -200,7 +246,7 @@ export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update)
     if (progress.tries > STEP_TRIES) throw new SetupError(`${run.doing?.what ?? "Merging"} was cut off ${STEP_TRIES} times; ${again(run)}.`);
     return await steps[progress.step]!(step);
   } catch (error) {
-    if (retries(error, progress)) throw error;
+    if (retries(error, progress) || (await on.env.stopping?.())) throw error;
     await machine.destroy().catch(() => undefined);
     if (!(error instanceof MachineStopped)) throw error;
     progress.restarts = (progress.restarts ?? 0) + 1;
@@ -484,7 +530,7 @@ async function letItSee(ctx: AppContext): Promise<{ label: string; url: string }
 async function machineOfItsOwn({ env, run, say, carry }: Step): Promise<boolean | Wait> {
   if (!run.instance) return true;
   if (!carry.waitingSince) await say.doing("Checking its build machine is the new version too");
-  const machine = env.builder(`check-${run.id}`);
+  const machine = env.builder(checkMachine(run));
   const wait = await readyMachine(env, machine, say, carry, "look at it again with Update");
   if (wait) return wait;
   await machine.destroy().catch(() => undefined);
@@ -509,7 +555,7 @@ async function sourcesToo({ ctx, run }: Step): Promise<NonNullable<Carry["source
     if (cloning) continue;
     const going = (await ctx.apps.updates(name)).find(active);
     const update = going ?? (available && !run.converging ? (await queueUpdate(ctx, name, run.by, available.ref, false)).update : undefined);
-    if (update) found.push({ source: name, update: update.id });
+    if (update) found.push({ source: name, update: update.id, ...(going ? {} : { started: true }) });
   }
   return found;
 }
@@ -541,6 +587,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
     if (active(found)) updating.push(source);
     else if (found?.state === "failed" && !found.blamed) unmerged.push(source);
     else if (found?.state === "done") await once(carry, `source ${source}`, () => say.done(`${source} was updated to ${found.ref}.`));
+    else if (found?.state === "stopped") await once(carry, `source ${source}`, () => say.done(`${source} goes without its update, since ${found.stoppedBy} stopped it.`));
   }
 
   const checks = run.deploys!.filter((d) => d.check);
@@ -571,7 +618,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
     else {
       const check = await newCheck(ctx, app, target, run.by);
       await ctx.apps.enqueue(check, ctx.self.host);
-      entry.run = check.id;
+      entry.run = entry.started = check.id;
       checking.push(name);
     }
   }

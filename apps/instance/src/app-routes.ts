@@ -629,6 +629,8 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
   const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);
   if (!source) return;
   const apps = (await ctx.apps.list()).filter((a) => a.source === source.name && !a.removing);
+  // The merge of an update someone stopped deploys nothing, though GitHub tells of its push after.
+  if (event === "push" && (await ctx.apps.updates(source.name)).some((u) => u.commit === payload.after && (u.stopping || u.state === "stopped"))) return;
   for (const app of apps) {
     if (event === "push" && payload.ref === `refs/heads/${source.repo.defaultBranch}` && payload.after && !payload.deleted) {
       const runs = await ctx.apps.runs(app.name);

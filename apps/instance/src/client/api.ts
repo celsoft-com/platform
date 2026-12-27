@@ -69,6 +69,7 @@ export interface RunView extends RunRecord {
 // An update of a Source: the merge, then each app's deploy, or Cloudflare's build of the instance.
 export interface UpdateView extends RunRecord {
   kind: "update";
+  source: string;
   // Each app's deploy, or the check that brings it, or a preview of it, along.
   deploys?: { app: string; pr?: number; run?: RunView }[];
   // Clones the upstream into the Source's new repo.

@@ -69,6 +69,8 @@ async function converging(ctx: AppContext, record: InstanceRecord): Promise<bool
   const last = (await ctx.apps.updates(record.repo.name)).at(-1);
   if (active(last)) return true;
   const release = releaseId(await ctx.release());
+  // Someone stopped the update that brought it, or that would bring the apps to it.
+  if (last?.state === "stopped" && [last.commit, last.converging, last.left].includes(release)) return false;
   // One that stopped before it reached the apps is shown, with Try again; the apps are compared meanwhile.
   if (record.convergedOn === release || last?.converging === release) return false;
   if ((await ctx.apps.list()).length) {

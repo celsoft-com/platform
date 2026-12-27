@@ -3,7 +3,7 @@ import type { AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { adoptLegacy, type LegacyApp } from "./apps.ts";
 import type { Builder, Run } from "./deploy.ts";
-import { deployEnv, newRun } from "./app-routes.ts";
+import { deployEnv, githubEvent, newRun } from "./app-routes.ts";
 import type { GitHubApp } from "./github.ts";
 import { startInstanceRun } from "./instance-runs.ts";
 import { driveInstance, MemoryApps } from "./memory-apps.ts";
@@ -15,7 +15,7 @@ import { active, advance, Pulse, runs } from "./runs.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
 import { sourceRoute } from "./source-routes.ts";
 import { testApp } from "./test-keys.ts";
-import { BUILD_WAIT_MS, CHECK_WAIT_MS, PUSH_WAIT_MS, RESTART_WAIT_MS, startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
+import { BUILD_WAIT_MS, CHECK_WAIT_MS, PUSH_WAIT_MS, RESTART_WAIT_MS, startUpdate, stopUpdate, updateStep, updateStopped, type Update, type UpdateProgress } from "./updates.ts";
 
 const RECORD: InstanceRecord = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a", admins: ["pat@example.com"], repo: { owner: "acme", name: "platform-deployed", branch: "main" }, source: { ref: "v1", commit: "a".repeat(40) } };
 const SUPER: Viewer = { email: "ann@example.com", role: "super" };
@@ -177,8 +177,9 @@ async function drive(name: string, alarms = Infinity): Promise<Update> {
       pulse: new Pulse(),
       now: () => clock,
       start: startUpdate,
-      step: async (run, progress, save) => {
-        const env = { ...deployEnv(ctx(), record, "platform.acme.workers.dev", {}), now: () => new Date(clock) };
+      stopped: async (run, progress) => updateStopped({ ctx: ctx(), record, env: deployEnv(ctx(), record, "platform.acme.workers.dev", {}), release: async () => release }, run, progress),
+      step: async (run, progress, save, stopping) => {
+        const env = { ...deployEnv(ctx(), record, "platform.acme.workers.dev", {}), now: () => new Date(clock), stopping };
         return updateStep({ ctx: ctx(), record, env, release: async () => release }, run, save, progress);
       },
     });
@@ -186,6 +187,18 @@ async function drive(name: string, alarms = Infinity): Promise<Update> {
     endChecks();
   }
   return (await apps.updates(name)).at(-1)!;
+}
+
+// Stops the newest update as its Durable Object does between two alarms, or, `midway`, as a step runs.
+async function stop(name: string, who = SUPER, midway = false) {
+  apps.stopUpdate = async (source, id, by) => {
+    if (source !== name) return MemoryApps.prototype.stopUpdate.call(apps, source, id, by);
+    const answer = await stopUpdate(storage, { id, by, stepping: midway, now: clock }, () => git);
+    apps.updated.set(source, await runs<Update>(storage));
+    return answer;
+  };
+  if (!midway) await storage.put("runs", await apps.updates(name));
+  return call(who, `${name}/stop`, { run: (await runs<Update>(storage)).at(-1)!.id });
 }
 
 const PAGES: Source = {
@@ -530,6 +543,62 @@ describe("updating a Source", () => {
     expect(apps.queued).toEqual([]);
   });
 
+  test("stopped while queued never runs, and stopped before the merge leaves the version waiting, with no notice", async () => {
+    await call(PLATFORM, "pages-deployed/update", {});
+    expect((await stop("pages-deployed", PLATFORM)).body.done).toEqual(["Stopped: it was still queued, so it never ran."]);
+    await call(PLATFORM, "pages-deployed/update", {});
+    await drive("pages-deployed", 1);
+    git.destroyed = false;
+    await stop("pages-deployed", PLATFORM);
+    expect(git.destroyed).toBe(true);
+    expect(await drive("pages-deployed")).toMatchObject({ state: "stopped", stoppedBy: "pat@example.com" });
+    expect(git.merges).toBe(0);
+    expect(apps.sourceRecords.get("pages-deployed")!.available).toMatchObject({ ref: "v2" });
+    expect(await notices(ctx(), record, SUPER)).toEqual([]);
+    expect((await stop("pages-deployed")).body.error).toBe("This update has ended already.");
+  });
+
+  test("stopped as it merges finishes that merge, and its push then deploys nothing", async () => {
+    await call(SUPER, "pages-deployed/update", {});
+    await drive("pages-deployed", 2);
+    const answered = git.fetch.bind(git);
+    git.fetch = async (request) => {
+      if (new URL(request.url).pathname === "/git/merge") {
+        git.destroyed = false;
+        await stop("pages-deployed", SUPER, true);
+        expect(git.destroyed).toBe(false);
+      }
+      return answered(request);
+    };
+    const update = await drive("pages-deployed");
+    expect(update).toMatchObject({ state: "stopped", commit: MERGED });
+    expect(update.done.slice(-2)).toEqual(["Merged celsoft-com/pages v2 into acme/pages-deployed and pushed it (ccccccc).", "What was merged into pages-deployed stays merged; no app is deployed with it by this update any more."]);
+    expect(apps.sourceRecords.get("pages-deployed")!.upstream).toMatchObject({ commit: V2 });
+    await githubEvent(ctx(), "push", { ref: "refs/heads/main", after: MERGED, repository: { id: 7 } });
+    expect(apps.queued).toEqual([]);
+    await githubEvent(ctx(), "push", { ref: "refs/heads/main", after: "9".repeat(40), repository: { id: 7 } });
+    expect(apps.queued).toHaveLength(1);
+  });
+
+  test("stopped as its apps deploy stops the deploys it started, but not one changing its app, nor anyone else's", async () => {
+    for (const name of ["docs", "wiki"]) await apps.put(app(name));
+    await call(SUPER, "pages-deployed/update", {});
+    await drive("pages-deployed", 3);
+    deployed(pushed({ id: "queued" }));
+    apps.history.set("docs", [{ ...pushed({ id: "changing", state: "running", changing: true }), app: "docs" }]);
+    apps.history.set("wiki", [{ ...pushed({ id: "other", state: "running", commit: "9".repeat(40) }), app: "wiki" }]);
+    await drive("pages-deployed", 1);
+    const asked: string[] = [];
+    apps.stopRun = async (_app, id, by) => (asked.push(`${id} by ${by}`), id === "changing" ? "changing" : "stopped");
+    await stop("pages-deployed");
+    const update = await drive("pages-deployed");
+    expect(asked).toEqual(["queued by ann@example.com", "changing by ann@example.com"]);
+    expect(update.done.slice(-2)).toEqual(["Stopped blog's deploy.", "docs's deploy is changing it already, so that goes on to its end."]);
+    clock += PUSH_WAIT_MS;
+    await drive("pages-deployed");
+    expect(apps.queued).toEqual([]);
+  });
+
   test("with every app on the newest already, an update deploys none and checks each", async () => {
     git.answer = { commit: MERGED, upToDate: true };
     heads["acme/pages-deployed"] = MERGED;
@@ -747,6 +816,43 @@ describe("updating the instance", () => {
     ]);
     expect(record.convergedOn).toBe(OLD);
     expect((await call(SUPER, NAME)).body.runs[0].deploys.map((d: { pr?: number; run?: Run }) => [d.pr, d.run?.state])).toEqual([[undefined, "done"], [undefined, "done"], [4, "done"]]);
+  });
+
+  test("stopped while Cloudflare builds ends, saying the build goes on, and the scheduled check brings no app to that version", async () => {
+    await apps.put(app("blog"));
+    await merged();
+    expect((await call({ ...SUPER, agent: "a" }, `${NAME}/stop`, { run: "x" })).status).toBe(403);
+    expect((await stop(NAME, PLATFORM)).status).toBe(403);
+    await stop(NAME);
+    const update = await drive(NAME);
+    expect(update).toMatchObject({ state: "stopped", commit: MERGED });
+    expect(update.done.at(-1)).toBe("Cloudflare builds the instance's new version by itself, which the instance cannot stop, so this instance runs it once that is done.");
+    release = { commit: MERGED, machine: "machine-2" };
+    await startInstanceRun(ctx(), "check", "the instance");
+    await driveInstance(ctx(), "check");
+    expect(await apps.updates(NAME)).toHaveLength(1);
+    expect(apps.queued).toEqual([]);
+  });
+
+  test("stopped as it brings the apps along stops the checks and the updates of Sources it started, and no one else's", async () => {
+    already();
+    holds.add(`${OLD}>${MERGED}`);
+    for (const name of ["pages-deployed", "other-deployed"]) apps.sourceRecords.set(name, { ...structuredClone(PAGES), name, available: { ref: "v2", commit: V2 } });
+    await apps.put(app("docs", "intranet"));
+    await call(PLATFORM, "other-deployed/update", {});
+    checked = () => ({ state: "running" });
+    await call(SUPER, `${NAME}/update`, {});
+    await drive(NAME, 7);
+    const check = apps.history.get("docs")!.at(-1)!;
+    const asked: string[] = [];
+    apps.stopRun = async (_app, id) => (asked.push(id), "stopping");
+    await stop(NAME);
+    const update = await drive(NAME);
+    expect(update.state).toBe("stopped");
+    expect(asked).toEqual([check.id]);
+    expect(update.done.slice(-2)).toEqual(["Stopped the update of pages-deployed.", "Stopped docs's check."]);
+    expect((await apps.updates("pages-deployed")).at(-1)).toMatchObject({ state: "stopped", stoppedBy: "ann@example.com" });
+    expect((await apps.updates("other-deployed")).at(-1)!.state).toBe("queued");
   });
 
   test("one app that can't be put right fails it by name, after the rest were brought along", async () => {

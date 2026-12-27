@@ -440,6 +440,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST sources/adopt` `{repo}` | Adopt a repo as a Source |
 | `GET sources/<name>` | One Source's clone and updates, with their steps and deploys |
 | `POST sources/<name>/update` | Queue an update to its upstream's newest version |
+| `POST sources/<name>/stop` `{run}` | Stop an update and the deploys it started, by its run's `id`; what it merged stays merged |
 | `POST sources/<name>/clone` | Clone a Source again after a failed clone |
 | `POST sources/<name>/remove` | Stop managing a Source |
 | `POST migration-tokens` `{worker, cap, ownerFrom, minutes}` | A sealed migration token; use `with-tokens` |
@@ -476,6 +477,7 @@ GitHub's errors are written by others.
 | `source_inspect` `{repo}` | `POST sources/inspect` | super admin |
 | `source_adopt` `{repo}` | `POST sources/adopt` | super admin |
 | `source_update` `{name}` | `POST sources/<name>/update` | platform admins |
+| `source_stop` `{name, run}` | `POST sources/<name>/stop` | platform admins |
 | `source_clone` `{name}` | `POST sources/<name>/clone` | super admin |
 | `source_remove` `{name, confirm}` | `POST sources/<name>/remove` | super admin |
 | `retire` `{worker}` | `POST retire` | super admin |

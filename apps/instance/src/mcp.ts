@@ -210,6 +210,13 @@ export const TOOLS: Record<string, Tool> = {
     route: (a) => ["POST", `sources/${seg(a.name)}/update`],
     page: () => `${ADMIN_PATH}/sources`,
   },
+  source_stop: {
+    description: "Stop an update of a Source, by its run's id from the source tool, when the person asks. It starts no more deploys and stops those it started, except one that changes its app already, which goes on to its end. What it merged stays merged; a merge under way finishes first. The instance's own update is stopped only by the super admin, signed in on the Sources page, never by a tool.",
+    input: z.object({ name: source, run: z.string().describe("The update's id, from the source tool") }),
+    roles: MANAGERS,
+    route: (a) => ["POST", `sources/${seg(a.name)}/stop`, without(a, "name")],
+    page: () => `${ADMIN_PATH}/sources`,
+  },
   source_clone: {
     description: "Clone a Source's Upstream into it again after a failed clone. Follow it with the source tool.",
     input: z.object({ name: source }),
