@@ -76,4 +76,8 @@
   .notice:last-child { border-bottom: 0; }
   .notice > .setting { border-bottom: 0; }
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+  /* Under its text once the row stacks, as the kit's rows do. */
+  @container sd-settings-main (max-width: 600px) {
+    .row { justify-content: flex-start; }
+  }
 </style>

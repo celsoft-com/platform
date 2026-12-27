@@ -1,6 +1,7 @@
 <!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { Badge, Button, CodeInput, Dialog, Field, Icon, PropertyList, Settings, Sidebar } from './lib/service-dark';
   import type { SettingsPage } from './lib/service-dark/components/Settings.svelte';
   import Notices from './Notices.svelte';
@@ -73,6 +74,8 @@
   const appName = $derived(/^\/admin\/apps\/([^/]+)$/.exec(current)?.[1]);
   const section = (at: string) => (at.startsWith('/admin/sources') ? 'sources' : at.startsWith('/admin/settings') ? 'settings' : 'apps');
   let active = $state(section(path));
+  // A phone has no room for the Sidebar's labels, so it always shows the icon rail; elsewhere the width chosen is kept.
+  const phone = new MediaQuery('max-width: 600px');
   function go(to: string) {
     history.pushState(null, '', to);
     current = to;
@@ -394,8 +397,11 @@
       bind:active
       onselect={(id: string) => id !== 'signout' && go(id === 'apps' ? '/admin' : `/admin/${id}`)}
       storageKey="platform-sidebar-width"
+      width={phone.current ? 56 : undefined}
+      resizable={!phone.current}
     />
-    <main class="content">
+    <!-- The kit stacks its setting rows when the sd-settings-main around them is narrow. -->
+    <main class="content sd-settings-main">
       <header class="topbar">
         <h1 class="title">{{ apps: 'Apps', sources: 'Sources', settings: 'Settings' }[active]}</h1>
         <span class="body-sm who">{state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}</span>
@@ -537,9 +543,9 @@
         <div class="sd-setting-text">
           <span class="sd-setting-label">What the app may do</span>
           {#if check.app.length || check.installation.length}
-            <span class="sd-setting-desc">The app lacks some of what the instance uses it for: making each Source's repo, merging updates{[...check.app, ...check.installation].includes('checks: read') ? ", and Checks, which only reads how Cloudflare's build of this instance goes, so an update can show it" : ''}. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
+            <span class="sd-setting-desc">The app lacks some of what the instance uses it for: making each Source's repo, merging updates{[...check.app, ...check.installation].includes('checks: read') ? ", and Checks, which only reads how Cloudflare's build of this instance goes, so an update can show it" : ''}. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono address">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
           {:else}
-            <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono">{inst.github.callback}</span>.</span>
+            <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono address">{inst.github.callback}</span>.</span>
           {/if}
         </div>
         <div class="sd-setting-control key"><Button size="sm" variant="quiet" icon="link" onclick={() => open(check.settings)}>App settings</Button></div>
@@ -570,6 +576,7 @@
 
 <style>
   .run { grid-column: 1 / -1; padding-top: var(--space-2); }
+  .address { overflow-wrap: anywhere; }
   .key { display: flex; align-items: center; gap: var(--space-3); }
   .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
   .card { width: 100%; max-width: 480px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
@@ -577,13 +584,19 @@
   .intro { color: var(--ink-200); }
   .step { color: var(--ink-300); }
   .permissions { margin: 0; padding-left: var(--space-4); color: var(--ink-200); }
-  .shell { display: flex; height: 100vh; }
-  .content { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg-100); }
-  .topbar { height: var(--topbar-height); display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: 0 var(--space-6); border-bottom: 1px solid var(--line-100); }
+  .shell { display: flex; height: 100vh; height: 100dvh; }
+  .content { background: var(--bg-100); }
+  .topbar { flex: none; min-height: var(--topbar-height); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); padding: 0 var(--space-6); border-bottom: 1px solid var(--line-100); }
   .topbar h1 { margin: 0; }
-  .who { color: var(--ink-300); }
+  .who { min-width: 0; overflow-wrap: anywhere; color: var(--ink-300); }
   .body-area { flex: 1; min-height: 0; overflow: auto; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); max-width: 1080px; width: 100%; box-sizing: border-box; }
   /* A panel clips what it cannot show, so everything here keeps its full height, and the page scrolls. */
   .body-area > :global(*) { flex-shrink: 0; }
   .settings { height: 100%; display: flex; }
+  @container sd-settings-main (max-width: 600px) {
+    .topbar { min-height: 0; padding: var(--space-2) var(--space-3); }
+    /* Room at the end for the build label, which is fixed over the page's corner. */
+    .body-area { padding: var(--space-3) var(--space-3) var(--space-8); gap: var(--space-4); }
+    .key { align-items: flex-start; }
+  }
 </style>

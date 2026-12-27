@@ -285,4 +285,8 @@
   .note { margin: 0; color: var(--ink-200); }
   .ok { color: var(--success); }
   p.body-sm { display: flex; gap: var(--space-2); margin: 0; }
+  /* Under its text once the row stacks, as the kit's rows do. */
+  @container sd-settings-main (max-width: 600px) {
+    .row { justify-content: flex-start; }
+  }
 </style>

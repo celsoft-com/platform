@@ -36,4 +36,8 @@
     margin: 0;
     color: var(--ink-300);
   }
+  /* On a phone it lies over the page's text, so it hides what is under it. */
+  @media (max-width: 600px) {
+    .build { right: 0; bottom: 0; padding: var(--space-1) var(--space-3); background: var(--bg-000); }
+  }
 </style>
