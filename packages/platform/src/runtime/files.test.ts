@@ -52,6 +52,24 @@ describe("createFiles", () => {
     expect((await files.response("up/photo.png")).headers.get("content-disposition")).toMatch(/^inline;/);
   });
 
+  it("sends a script without the policy, which would stop a worker's fetches, and still as a download", async () => {
+    const files = createFiles({ FILES: memoryBucket() });
+    const headers = async (type: string) => {
+      await files.put("up/worker.js", "fetch('/data.json')", type);
+      return (await files.response("up/worker.js")).headers;
+    };
+    for (const type of ["text/javascript", "application/javascript", "Application/X-JavaScript", "text/javascript; charset=utf-8"]) {
+      const sent = await headers(type);
+      expect(sent.has("content-security-policy"), type).toBe(false);
+      expect(sent.get("content-disposition"), type).toMatch(/^attachment;/);
+      expect(sent.get("x-content-type-options"), type).toBe("nosniff");
+      expect(sent.get("service-worker-allowed"), type).toBe("https://none.invalid/");
+    }
+    for (const type of ["text/html", "text/javascript, text/html", "text/javascript;, text/html", "text/javascript; charset=utf-8, text/html"]) {
+      expect((await headers(type)).get("content-security-policy"), type).toBe("sandbox; default-src 'none'");
+    }
+  });
+
   it("keeps metadata with a file and returns it", async () => {
     const files = createFiles({ FILES: memoryBucket() });
     await files.put("assets/7f3a.png", new Uint8Array([1, 2, 3]).buffer, { contentType: "image/png", metadata: { name: "Logo.PNG" } });

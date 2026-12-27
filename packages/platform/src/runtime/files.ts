@@ -58,6 +58,8 @@ export const LIST_LIMIT = 1000;
 // A stored file's type is whatever its writer said, so `response` shows only these in the browser
 // and downloads the rest; HTML, SVG and XML would run script on the app's own origin.
 export const INLINE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "text/plain", "application/json", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm"];
+// The JavaScript types a browser runs, alone or with a charset; anything more could be read as another type.
+const SCRIPT_TYPE = /^(text|application)\/(x-)?(java|ecma)script(\s*;\s*charset=[\w-]+)?$/i;
 // A query reads and parses the whole file each time, so a larger one belongs in app.db.
 export const QUERY_FILE_LIMIT = 25 * 1024 * 1024;
 
@@ -133,7 +135,11 @@ export function createFiles(env: FilesBindings): Files {
           "content-type": type,
           "content-length": String(object.size),
           "x-content-type-options": "nosniff",
-          "content-security-policy": "sandbox; default-src 'none'",
+          // A scope on another origin, so a browser refuses to register a stored script as a service
+          // worker, which would outlive the page that did it.
+          "service-worker-allowed": "https://none.invalid/",
+          // A script opened on its own downloads, so the policy would only ever stop a worker's fetches.
+          ...(!SCRIPT_TYPE.test(type) && { "content-security-policy": "sandbox; default-src 'none'" }),
           "content-disposition": `${INLINE_TYPES.includes(type.split(";", 1)[0]!.trim().toLowerCase()) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(clean(path).split("/").pop()!).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
         },
       });

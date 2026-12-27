@@ -194,7 +194,7 @@ const file = await app.files.get("assets/7f3a.png");      // null when missing
 file?.metadata.name;                                     // "Logo.PNG"
 await app.files.putJson("collections/products/42.json", { title: "Hat" });
 await app.files.getJson<{ title: string }>("collections/products/42.json");
-return app.files.response("assets/7f3a.png");            // streams it, with its content type; 404 when missing; only common image, audio, video, plain text and JSON types show, the rest download
+return app.files.response("assets/7f3a.png");            // streams it, with its content type; 404 when missing; only common image, audio, video, plain text and JSON types show, the rest download; pages still use a stored stylesheet, script, worker or SVG image, but never one as a service worker
 await app.files.query("collections/books.json", "$[?@.stars == 4]", { limit: 50 });
 // { items: [{ path: "$[1]", value: { title: "Emma", stars: 4 } }], total: 1 }; null when missing
 ```
