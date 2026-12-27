@@ -14,6 +14,7 @@ export interface Emptying {
 export interface EmptyingStore {
   emptying(): Promise<Emptying[]>;
   setEmptying(bucket: string, entry: Emptying | undefined): Promise<void>;
+  own(resource: string, owned: boolean): Promise<void>;
 }
 
 // R2 deletes a file a day after it expires, at the latest.
@@ -39,7 +40,7 @@ export type Finished = "deleted" | "gone" | "waiting";
 
 export async function finish(cf: Cloudflare, account: string, store: EmptyingStore, entry: Emptying): Promise<Finished> {
   if (!(await cf.bucketExists(account, entry.bucket))) {
-    await store.setEmptying(entry.bucket, undefined);
+    await forget(store, entry.bucket);
     return "gone";
   }
   try {
@@ -48,8 +49,14 @@ export async function finish(cf: Cloudflare, account: string, store: EmptyingSto
     if (error instanceof CloudflareFailure) return "waiting";
     throw error;
   }
-  await store.setEmptying(entry.bucket, undefined);
+  await forget(store, entry.bucket);
   return "deleted";
+}
+
+// Its name is anyone's again: a bucket made by it later is not the instance's.
+async function forget(store: EmptyingStore, bucket: string): Promise<void> {
+  await store.own(`bucket:${bucket}`, false);
+  await store.setEmptying(bucket, undefined);
 }
 
 // The scheduled check: deletes each bucket that is empty now.

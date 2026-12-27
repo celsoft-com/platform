@@ -313,6 +313,7 @@ beforeEach(() => {
   builder = new FakeBuilder();
   owned = new Set();
   emptying = new MemoryApps();
+  emptying.owned = owned;
   stored = [];
   sender = undefined;
 });
@@ -687,6 +688,10 @@ describe("removing", () => {
     await finishAll(cf, "acct", emptying);
     expect(world.buckets.has("pages--files")).toBe(false);
     expect(await emptying.emptying()).toEqual([]);
+
+    // Someone's own bucket by the freed name is theirs.
+    world.buckets.add("pages--files");
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("file bucket named pages--files that this instance did not make");
   });
 
   test("adding the app back keeps a bucket it was emptying, and the files still in it", async () => {
