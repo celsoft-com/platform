@@ -68,8 +68,10 @@ function code(): string {
 }
 
 const waiting = (record: InstanceRecord, now: number) => (record.agentRequests ?? []).filter((r) => now - Date.parse(r.at) < WAIT);
-// A connector its client stopped renewing is gone.
-const live = (agents: Agent[] | undefined, now: number) => (agents ?? []).filter((a) => !a.renewBy || Date.parse(a.renewBy) > now);
+const ahead = (at: string | undefined, now: number) => at !== undefined && Date.parse(at) > now;
+// A connector its client stopped renewing is gone, and so is one from before connector keys lapsed,
+// whose person connects again.
+const live = (agents: Agent[] | undefined, now: number) => (agents ?? []).filter((a) => !a.connector || ahead(a.renewBy, now));
 const bare = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 // The changes to agents and their requests, applied to the stored record in one step (record.ts).
@@ -225,7 +227,7 @@ export async function agentViewer(store: Store, header: string | null, role: (em
   if (record?.state !== "claimed") return undefined;
   const sought = await hash(key);
   const agent = record.agents?.find((a) => a.hash === sought);
-  if (!agent || (agent.expires && Date.parse(agent.expires) <= now)) return undefined;
+  if (!agent || (agent.connector && !ahead(agent.expires, now))) return undefined;
   const as = await role(agent.by, record);
   if (!as) return undefined;
   if (!agent.used || now - Date.parse(agent.used) > USED_EVERY) {

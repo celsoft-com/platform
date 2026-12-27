@@ -976,6 +976,15 @@ describe("connector", () => {
     expect((await answer<{ settings: { connectors: { callbacks: string[] } } }>(call("/admin/api/state", { jwt: ann }))).settings.connectors.callbacks).toEqual([CALLBACK, "https://evil.example"]);
   });
 
+  test("a connector from before keys lapsed stops working and leaves the list, so its person connects again", async () => {
+    const key = await connected();
+    store.record = { ...store.record!, agents: store.record!.agents!.map(({ expires, refresh, renewBy, client, ...old }) => old) };
+    expect((await call("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { authorization: `Bearer ${key}` } })).status).toBe(401);
+    expect((await answer<{ agents: unknown[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([]);
+    await connected();
+    expect((await answer<{ agents: { new?: boolean }[] }>(call("/admin/api/state", { jwt: ann }))).agents).toEqual([expect.not.objectContaining({ new: true })]);
+  });
+
   test("a connector's key lapses after an hour, and its client renews it with a refresh token that works once", async () => {
     const { id, code } = await approved();
     const first = await answer<{ access_token: string; refresh_token: string }>(tokenFor(id, code));
