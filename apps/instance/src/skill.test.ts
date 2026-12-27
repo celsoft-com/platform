@@ -149,6 +149,8 @@ describe("in step with the instance", () => {
       "GET apps/<name>",
       ...appActions.map((a) => `POST apps/<name>/${a}`),
       ...INSTANCE_RUNS.flatMap((kind) => [`GET ${kind}`, `POST ${kind}`]),
+      "GET runs",
+      "GET runs/<id>",
       "GET keys",
       "GET sources",
       "GET sources/<name>",
@@ -167,7 +169,7 @@ describe("in step with the instance", () => {
     const roles = { everyone: ["super", "platform", "app"], "platform admins": ["super", "platform"], "super admin": ["super"] } as Record<string, string[]>;
     expect(rows.map((r) => r[1]).sort()).toEqual(Object.keys(TOOLS).sort());
     for (const [, tool, method, route, who] of rows) {
-      const [m, r] = TOOLS[tool!]!.route({ name: "<name>" });
+      const [m, r] = TOOLS[tool!]!.route({ name: "<name>", run: "<id>" });
       expect(`${m} ${decodeURIComponent(r)}`, tool).toBe(`${method} ${route}`);
       expect(TOOLS[tool!]!.roles, tool).toEqual(roles[who!]);
     }
