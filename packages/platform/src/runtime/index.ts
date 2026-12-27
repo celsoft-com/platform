@@ -66,6 +66,9 @@ export interface PlatformBindings extends EmailBindings, FilesBindings {
   AUTH_API_TOKENS?: string;
   // "open" lets anyone sign up; otherwise sign-up needs an invitation once the app has an account.
   AUTH_SIGNUP?: string;
+  // The address the app's first owner signs up with, which the instance names; until the app has an
+  // owner, no other address may sign up.
+  AUTH_OWNER?: string;
   AUTH_LIMIT?: RateLimiter;
   // The ceiling on one client across every limited auth route.
   AUTH_CLIENT_LIMIT?: RateLimiter;
@@ -344,6 +347,8 @@ interface RequestResources<Env extends PlatformBindings, Schema extends Record<s
   close(): void;
 }
 
+const firstOwner = (env: PlatformBindings) => env.AUTH_OWNER?.trim().toLowerCase() || undefined;
+
 function requestResources<Env extends PlatformBindings, Schema extends Record<string, unknown>>(
   request: Request,
   bindings: Env,
@@ -391,12 +396,13 @@ function requestResources<Env extends PlatformBindings, Schema extends Record<st
       if (slot && !slot.db) slot.db = () => resources.db as unknown as Db;
       const requireVerification = env.EMAIL_MODE === "send";
       const signup = env.AUTH_SIGNUP === "open" ? "open" : "invite";
-      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}\n${signup}\n${resources.appName}`;
+      const owner = firstOwner(env);
+      const key = `${env.BETTER_AUTH_SECRET}\n${origin}\n${requireVerification}\n${signup}\n${resources.appName}\n${owner ?? ""}`;
       const built = (once.auth ??= new Map());
       if (!auth) {
         auth = built.get(key);
         if (!auth) {
-          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification, signup, appName: resources.appName });
+          auth = createAuth({ db: slot ? requestDb : (resources.db as unknown as Db), secret: env.BETTER_AUTH_SECRET, baseURL: origin, email: resources.email, requireVerification, signup, appName: resources.appName, owner });
           if (slot) built.set(key, auth);
         }
       }
@@ -650,9 +656,10 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
   // Better Auth's sign-up hook refuses an uninvited address. Where addresses are confirmed, its
   // refusal answers like a sign-up that worked; where they are not, it is checked here first, before
   // Better Auth tells an address with an account apart, so every refused address gets the same 403.
-  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && env.AUTH_SIGNUP !== "open" && env.EMAIL_MODE !== "send") {
+  const owner = firstOwner(env);
+  if (path === `${AUTH_PATH}/sign-up/email` && request.method === "POST" && (env.AUTH_SIGNUP !== "open" || owner) && env.EMAIL_MODE !== "send") {
     const body = await readJsonBody<{ email?: unknown; [INVITE_FIELD]?: unknown }>(request, { clone: true });
-    if (typeof body?.email !== "string" || !(await signupWay(app.db as unknown as NodePgDatabase<Record<string, unknown>>, body.email, body[INVITE_FIELD]))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
+    if (typeof body?.email !== "string" || !(await signupWay(app.db as unknown as NodePgDatabase<Record<string, unknown>>, body.email, body[INVITE_FIELD], { open: env.AUTH_SIGNUP === "open", owner }))) return Response.json({ message: INVITE_ONLY, code: "INVITE_ONLY" }, { status: 403 });
   }
   // The API document is the API's own, served with the endpoints.
   if (path === OPENAPI_PATH) return undefined;

@@ -33,9 +33,20 @@ export interface AuthSettings {
   requireVerification: boolean;
   signup: "invite" | "open";
   appName: string;
+  // The address the app's first owner signs up with, lowercased, when the instance named one.
+  owner?: string | undefined;
 }
 
-export function createAuth({ db, secret, baseURL, email, requireVerification, signup, appName }: AuthSettings) {
+// Whether this account becomes the app's owner: only while it is the app's one account, so never once
+// another has existed beside it, and only at the address the instance named, when it named one.
+async function becomesOwner(db: NodePgDatabase<Record<string, unknown>>, user: { id?: string; email: string }, owner: string | undefined): Promise<boolean> {
+  if (owner && user.email.trim().toLowerCase() !== owner) return false;
+  const id = user.id ?? null;
+  const [row] = (await db.execute(sql`select not exists (select 1 from "user" where ${id}::uuid is null or id <> ${id}::uuid) as alone`)).rows as { alone: boolean }[];
+  return row!.alone;
+}
+
+export function createAuth({ db, secret, baseURL, email, requireVerification, signup, appName, owner }: AuthSettings) {
   const auth = betterAuth({
     secret,
     baseURL,
@@ -74,6 +85,11 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
       // gets another each time it tries to sign in, so it is never stuck.
       sendOnSignIn: true,
       autoSignInAfterVerification: true,
+      // Where an app confirms addresses, the owner is chosen once theirs is confirmed, so an address
+      // nobody can confirm never takes the app.
+      beforeEmailVerification: async (user) => {
+        if (await becomesOwner(db, user, owner)) await db.execute(sql`update "user" set role = ${OWNER_ROLE} where id = ${user.id}::uuid`);
+      },
       sendVerificationEmail: async ({ user, url }) => {
         if (user.emailVerified) return;
         await email.send({ to: user.email, subject: "Confirm your email", text: `Confirm your email address:\n\n${url}` });
@@ -100,21 +116,22 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
     databaseHooks: {
       user: {
         create: {
-          // The first account is saved as the owner, so the sign-up reply and its session say so.
-          // Two sign-ups at the same instant on a new app may both become owner; that is accepted.
+          // Where addresses go unconfirmed, as in local dev and tests, the first account is saved as
+          // the owner, so the sign-up reply and its session say so. Two sign-ups at the same instant
+          // on a new app may both become owner; that is accepted.
           // A sign-up through an invitation's own link has its address proven by the link's token.
           before: async (user, ctx) => {
             let verified = false;
             if (ctx?.path === "/sign-up/email") {
-              const way = await signupWay(db, user.email, (ctx.body as Record<string, unknown> | undefined)?.[INVITE_FIELD]);
-              if (!way && signup !== "open") {
+              const way = await signupWay(db, user.email, (ctx.body as Record<string, unknown> | undefined)?.[INVITE_FIELD], { open: signup === "open", owner });
+              if (!way) {
                 await email.send({ to: user.email, subject: `${appName} is invite-only`, text: `Someone tried to create an account on ${appName} with this address. ${INVITE_ONLY}.\n\nIf it was not you, ignore this email.` });
                 throw APIError.from("FORBIDDEN", { message: INVITE_ONLY, code: "INVITE_ONLY" });
               }
               verified = way === "invited";
             }
-            const [row] = (await db.execute(sql`select exists (select 1 from "user" where role = ${OWNER_ROLE}) as taken`)).rows as { taken: boolean }[];
-            return { data: { ...user, ...(!row?.taken && { role: OWNER_ROLE }), ...(verified && { emailVerified: true }) } };
+            const owns = !requireVerification && (await becomesOwner(db, user, owner));
+            return { data: { ...user, ...(owns && { role: OWNER_ROLE }), ...(verified && { emailVerified: true }) } };
           },
           // Its invitation, if it had one, is used up.
           after: async (user) => {
