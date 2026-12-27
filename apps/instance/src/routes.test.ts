@@ -206,7 +206,19 @@ describe("unclaimed", () => {
     expect(cf.idps).toEqual([{ id: expect.any(String), type: "onetimepin" }]);
     expect(cf.policies).toEqual([expect.objectContaining({ include: [{ email: { email: "ann@example.com" } }], decision: "allow" })]);
     expect(cf.apps).toEqual([expect.objectContaining({ domain: `${HOST}${ADMIN_PATH}`, same_site_cookie_attribute: "lax", http_only_cookie_attribute: true, policies: [{ id: cf.policies[0]!.id, precedence: 1 }] })]);
-    expect(await answer(request("/api/state"))).toMatchObject({ stage: "reserved", reserved: "ann@example.com" });
+    const state = await answer<Record<string, unknown>>(request("/api/state"));
+    expect(state).toMatchObject({ stage: "reserved" });
+    expect(JSON.stringify(state)).not.toContain("ann@example.com");
+  });
+
+  test("once claimed, the state tells no one the build serving or who claimed it", async () => {
+    await submit("ann@example.com");
+    await request("/admin/api/state", { jwt: await jwt(cf.keys!, { email: "ann@example.com" }) });
+    const state = await answer<Record<string, unknown>>(request("/api/state"));
+    expect(state.stage).toBe("claimed");
+    expect(state.build).toBeUndefined();
+    expect(JSON.stringify(state)).not.toContain(VERSION);
+    expect(JSON.stringify(state)).not.toContain("ann@example.com");
   });
 
   test("switches Access on when the account has never used it", async () => {

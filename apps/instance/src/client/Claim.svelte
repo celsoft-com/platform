@@ -9,9 +9,9 @@
   import { get, LOOKS_MISSED, post, type Build, type InstanceRunView, type StepResult } from './api';
 
   interface State {
-    build: Build;
+    // Only until the instance is claimed.
+    build?: Build;
     stage: 'unclaimed' | 'reserved' | 'claimed';
-    reserved?: string;
     tokenUrl: string;
     permissions: string[];
   }
@@ -30,7 +30,7 @@
     const answer = await get<State>('/api/state');
     if ('error' in answer) return (failed = answer.error);
     state = answer;
-    onbuild(answer.build);
+    if (answer.build) onbuild(answer.build);
     if (state.stage !== 'claimed' && resetting && !active(run)) location.href = '/';
   }
 
@@ -38,6 +38,7 @@
   // open these pages, and its steps name the account's domains.
   const KEPT = 'platform-reserving';
   let run = $state<InstanceRunView>();
+  const reserved = $derived(run?.state === 'done' ? run.by : '');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let missed = 0;
   async function follow() {
@@ -94,9 +95,9 @@
         <Button variant="quiet" block onclick={() => (location.href = '/reset')}>Lost access to your sign-in email?</Button>
       {:else if state.stage === 'reserved' && !replacing}
         <h1 class="display">One step left: sign in</h1>
-        <p class="body intro">Sign in as <strong>{state.reserved}</strong>, the email you entered. Cloudflare emails a code to that address; enter it on Cloudflare's sign-in page and you become the super admin.</p>
+        <p class="body intro">Sign in as {#if reserved}<strong>{reserved}</strong>, {/if}the email you entered. Cloudflare emails a code to that address; enter it on Cloudflare's sign-in page and you become the super admin.</p>
         {#if run}<RunSteps {run} />{/if}
-        <Button variant="primary" block onclick={() => (location.href = '/admin')}>Sign in as {state.reserved}</Button>
+        <Button variant="primary" block onclick={() => (location.href = '/admin')}>{reserved ? `Sign in as ${reserved}` : 'Sign in'}</Button>
         <Button variant="quiet" block onclick={() => (replacing = true)}>Wrong email, or no code arriving?</Button>
       {:else}
         <h1 class="display">{resetting ? 'Reset the super admin' : state.stage === 'reserved' ? 'Replace the reservation' : 'Set up this instance'}</h1>
