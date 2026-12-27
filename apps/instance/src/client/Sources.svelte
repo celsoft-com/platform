@@ -206,6 +206,7 @@
             <span class="sd-setting-label mono">{s.repo}</span>
             <span class="sd-setting-desc">
               {s.upstream ? `${s.cloning ? 'To be cloned' : 'Cloned'} from ${s.upstream.repo}, at ${version(s)}` : 'Adopted as it is'}. {usedBy(s)}.
+              {#if s.unreleased}{s.upstream?.repo} has made no GitHub release, and Update takes only releases, so nothing newer comes from it until it makes one.{/if}
               {#if !s.installed}The GitHub App is not on it, so pushes do not deploy and Update cannot merge.{/if}
             </span>
           </div>

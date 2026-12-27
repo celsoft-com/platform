@@ -11,7 +11,7 @@ import type { Run } from "./deploy.ts";
 import { ITSELF, type InstanceRun } from "./instance-runs.ts";
 import { emptyBy } from "./emptying.ts";
 import { active, type RunRecord } from "./runs.ts";
-import type { InstanceRecord, Viewer } from "./setup.ts";
+import { ADMIN_PATH, type InstanceRecord, type Viewer } from "./setup.ts";
 import { updateView, type Update, type UpdateView } from "./updates.ts";
 
 export interface Notice {
@@ -98,13 +98,13 @@ function ofTarget(app: App, key: string, target: Target, runs: Run[]): Notice | 
 async function ofSources(ctx: AppContext, record: InstanceRecord, who: Viewer): Promise<Notice[]> {
   const own = record.repo ? [{ name: record.repo.name, instance: true, cloning: false }] : [];
   const sources = [...own, ...(await ctx.apps.sources()).map((s) => ({ name: s.name, instance: false, cloning: Boolean(s.cloning) }))];
-  const found = await Promise.all(sources.map((s) => ofSource(ctx, who, s)));
+  const found = await Promise.all(sources.map((s) => ofSource(ctx, record, who, s)));
   return found.filter((n) => n !== undefined);
 }
 
 const wrong = (update: Update | undefined) => update?.state === "failed" && !update.blamed;
 
-async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning }: { name: string; instance: boolean; cloning: boolean }): Promise<Notice | undefined> {
+async function ofSource(ctx: AppContext, record: InstanceRecord, who: Viewer, { name, instance, cloning }: { name: string; instance: boolean; cloning: boolean }): Promise<Notice | undefined> {
   const id = `source/${name}`;
   const button = (label: string, action: string) => ({ button: { label, route: `sources/${name}/${action}`, body: {} } });
   // One stopped is nothing wrong; before it merged anything, what failed before it still did.
@@ -121,6 +121,9 @@ async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning 
   // The instance stopped waiting for a version that then came: it runs it after all.
   if (instance && last.commit && (await ctx.release?.())?.commit === last.commit) return undefined;
   const may = !instance || (who.role === "super" && !who.agent);
+  // Failed on a version of the instance that showed nobody what it would merge, so what waits now is looked at first.
+  const waits = !last.to && !last.commit && !last.again && (instance ? record.available : (await ctx.apps.source(name))?.available);
+  if (waits) return { id, title, problems: [], run: await updateView(ctx, last), ...(may ? { link: { label: `Look at ${waits.ref} on Sources`, url: `https://${ctx.self.host}${ADMIN_PATH}/sources` } } : {}) };
   return { id, title, problems: [], run: await updateView(ctx, last), ...(may ? button("Try again", "update") : {}) };
 }
 

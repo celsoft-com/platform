@@ -29,6 +29,8 @@ export interface Source {
   upstream?: Upstream;
   // The upstream's newer release, not merged yet.
   available?: { ref: string; commit: string };
+  // Set while the upstream has made no release, so nothing can ever wait from it.
+  unreleased?: true;
   // The clone still to be made, kept until it is, so Clone again can try it again.
   cloning?: { ref: string; commit: string; author: string };
   addedBy: string;

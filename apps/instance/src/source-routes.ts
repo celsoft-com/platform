@@ -29,6 +29,7 @@ export interface SourceRow {
   repo: string;
   upstream?: { repo: string; ref: string; commit: string };
   available?: { ref: string; commit: string };
+  unreleased?: true;
   cloning?: boolean;
   installed: boolean;
   apps: string[];
@@ -65,6 +66,7 @@ export async function sourceRows(ctx: AppContext, record: InstanceRecord): Promi
       repo: `${s.repo.owner}/${s.repo.name}`,
       ...(s.upstream ? { upstream: { repo: `${s.upstream.owner}/${s.upstream.name}`, ref: s.upstream.ref, commit: s.upstream.commit } } : {}),
       ...(s.available ? { available: s.available } : {}),
+      ...(s.unreleased ? { unreleased: true as const } : {}),
       ...(s.cloning ? { cloning: true } : {}),
       installed: await new GitHubRepo(s.repo.owner, s.repo.name, gh, ctx.fetcher).installed().catch(() => false),
       apps: apps.filter((a) => a.source === s.name).map((a) => a.name),
@@ -236,7 +238,7 @@ async function shown(ctx: AppContext, name: string, taken: Version | undefined, 
   const last = (await ctx.apps.updates(name)).at(-1);
   if (last?.state === "failed" && last.to) return last.to;
   if (taken && (!available || (last?.state === "failed" && (last.commit ?? last.again)))) return { ref: taken.ref, commit: taken.commit };
-  throw new SetupError(available ? `${available.ref} is waiting on ${name}; look at what it changes, then update to it by its commit, ${available.commit}.` : `No release is waiting on ${name}.`);
+  throw new SetupError(available ? `${available.ref} is waiting on ${name}. Reload Sources and press Update there to see what it changes first; an agent looks at that, then updates to it by its commit, ${available.commit}.` : `No release is waiting on ${name}.`);
 }
 
 // Queues an update of the Source; the run says how it goes, to each app's deploy.

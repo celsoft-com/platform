@@ -114,6 +114,8 @@ export interface SourceRow {
   // The repo it was cloned from, and the version of it last merged in; a repo adopted as it is has none.
   upstream?: { repo: string; ref: string; commit: string };
   available?: { ref: string; commit: string };
+  // The upstream has made no release, and only releases are merged.
+  unreleased?: true;
   // Its clone is not made yet, since the first one failed.
   cloning?: boolean;
   // Whether the GitHub App is on its repo, so pushes deploy and Update can merge.

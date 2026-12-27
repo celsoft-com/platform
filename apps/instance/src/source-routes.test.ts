@@ -480,6 +480,19 @@ describe("looking for newer versions", () => {
     expect(record.available).toBeUndefined();
   });
 
+  test("a Source whose upstream makes no releases says so on its row until it makes one", async () => {
+    const row = async () => (await page()).sources.find((r: { name: string }) => r.name === PAGES.name);
+    releases = { "celsoft-com/platform": NEW["celsoft-com/platform"] };
+    await again();
+    await driveInstance(ctx(), "look");
+    expect(await row()).toMatchObject({ unreleased: true });
+    releases = structuredClone(NEW);
+    await again();
+    await driveInstance(ctx(), "look");
+    expect(await row()).toMatchObject({ available: { ref: "v3" } });
+    expect(await row()).not.toHaveProperty("unreleased");
+  });
+
   test("an instance never updated learns the commit its repo was made from, so its first update shows what it brings", async () => {
     delete record.source;
     repos.set("acme/platform-deployed", { id: 4, private: true });
@@ -546,7 +559,7 @@ describe("updating a Source", () => {
 
   test("an update to anything but the release waiting, or that names none, is refused and says which waits", async () => {
     expect((await call(PLATFORM, "pages-deployed/update", { commit: "3".repeat(40) })).body.error).toBe("3333333 is not the release waiting on pages-deployed, which is v2 (2222222); look at what that changes first.");
-    expect((await call(PLATFORM, "pages-deployed/update", {})).body.error).toContain(`update to it by its commit, ${V2}`);
+    expect((await call(PLATFORM, "pages-deployed/update", {})).body.error).toContain(`updates to it by its commit, ${V2}`);
     expect(await apps.updates("pages-deployed")).toEqual([]);
   });
 
@@ -565,6 +578,59 @@ describe("updating a Source", () => {
     await call(PLATFORM, "pages-deployed/update", TO_V2);
     expect(await drive("pages-deployed")).toMatchObject({ state: "failed", error: expect.stringContaining("celsoft-com/pages has no release main, and only releases are merged") });
     expect(git.received).toEqual({});
+  });
+
+  describe("asked for on a version of the instance that updated to whatever was newest", () => {
+    const old = (over: Partial<Update> = {}): Update => ({ id: "old", kind: "update", source: "pages-deployed", ref: "main", by: "ann@example.com", state: "queued", done: [], warnings: [], queuedAt: new Date(clock).toISOString(), ...over });
+    const notice = async () => (await notices(ctx(), record, SUPER)).find((n) => n.id === "source/pages-deployed");
+
+    test("merges the newest release, though it was queued without one, or had found a branch when it was cut off", async () => {
+      apps.updated.set("pages-deployed", [old()]);
+      await drive("pages-deployed", 3);
+      expect(git.received["/git/merge"]).toMatchObject({ commit: V2, tag: "v2" });
+      deployed(pushed({ state: "done" }));
+      expect(await drive("pages-deployed")).toMatchObject({ state: "done", to: { ref: "v2", commit: V2 } });
+
+      git.received = {};
+      storage = new MemoryStorage();
+      await apps.patchSource("pages-deployed", { upstream: { ...PAGES.upstream!, commit: V1 } });
+      apps.updated.set("pages-deployed", [old({ state: "running" })]);
+      await storage.put("progress", { run: "old", step: 2, tries: 1, carry: { said: [], found: { ref: "main", commit: "3".repeat(40) } } });
+      await drive("pages-deployed", 4);
+      expect(git.received["/git/merge"]).toMatchObject({ commit: V2, tag: "v2" });
+    });
+
+    test("ends done with what is here when that is later than any release, or there is none", async () => {
+      holds.add(`${V1}>${V2}`);
+      git.answer = { commit: MERGED, upToDate: true };
+      heads["acme/pages-deployed"] = MERGED;
+      await apps.put({ ...app("blog"), deployed: { ref: "main", commit: MERGED, at: "" } });
+      apps.updated.set("pages-deployed", [old()]);
+      expect(await drive("pages-deployed")).toMatchObject({ state: "done", to: { ref: "v1", commit: V1 } });
+      expect(apps.sourceRecords.get("pages-deployed")!.upstream).toMatchObject({ ref: "v1", commit: V1 });
+
+      storage = new MemoryStorage();
+      releases = {};
+      await apps.patchSource("pages-deployed", { upstream: { ...PAGES.upstream!, commit: "" } });
+      apps.updated.set("pages-deployed", [old()]);
+      expect(await drive("pages-deployed")).toMatchObject({ state: "done", done: ["celsoft-com/pages has made no release yet, and only releases are merged, so nothing new comes in."] });
+    });
+
+    test("one that failed there sends whoever may update it to Sources, which shows what waits, and trying it again there is no dead end", async () => {
+      apps.updated.set("pages-deployed", [old({ state: "failed", error: "GitHub refused the push." })]);
+      const shown = await notice();
+      expect(shown).not.toHaveProperty("button");
+      expect(shown!.link).toEqual({ label: "Look at v2 on Sources", url: "https://platform.acme.workers.dev/admin/sources" });
+      await call(PLATFORM, "pages-deployed/update", TO_V2);
+      deployed(pushed({ state: "done" }));
+      expect((await drive("pages-deployed")).state).toBe("done");
+      expect(await notice()).toBeUndefined();
+
+      // Merged there already, with nothing waiting since: trying again finishes it.
+      apps.updated.set("pages-deployed", [old({ state: "failed", commit: MERGED })]);
+      expect((await notice())!.button).toMatchObject({ label: "Try again", route: "sources/pages-deployed/update" });
+      expect((await call(PLATFORM, "pages-deployed/update", {})).body.done).toEqual(["Queued an update of pages-deployed."]);
+    });
   });
 
   test("a merge conflict stops it on that step, naming the files, and keeps the update waiting", async () => {

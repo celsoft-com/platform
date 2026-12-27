@@ -14,14 +14,14 @@ export async function lookForUpdates(ctx: AppContext, say: Say): Promise<string[
   const failed: string[] = [];
   await tracked(ctx, "updates", async () => {
     const gh = github(ctx);
-    const look = async (upstream: { owner: string; name: string }, at: string | undefined, note: (found: Version | undefined) => Promise<unknown>) => {
+    const look = async (upstream: { owner: string; name: string }, at: string | undefined, note: (available: Version | undefined, released: boolean) => Promise<unknown>) => {
       await say.doing(`Looking for a newer version of ${full(upstream)}`);
       try {
         const repo = new GitHubRepo(upstream.owner, upstream.name, gh, ctx.fetcher);
         const found = await newestRelease(repo);
         // What is here may be later than any release, as when it was cloned before there was one.
         const here = Boolean(found && at && (await repo.contains(at, found.commit)));
-        await note(here ? undefined : found);
+        await note(here ? undefined : found, found !== undefined);
         await say.done(found ? `${full(upstream)}: ${found.ref} is the newest release${here ? ", and is here" : ""}.` : `${full(upstream)} has made no release yet, so nothing is waiting.`);
       } catch (error) {
         if (passes(error)) throw error;
@@ -48,8 +48,8 @@ export async function lookForUpdates(ctx: AppContext, say: Say): Promise<string[
     }
     for (const { name, upstream, cloning } of await ctx.apps.sources()) {
       if (!upstream || cloning) continue;
-      await look(upstream, upstream.commit, async (available) => {
-        if ((await ctx.apps.source(name))?.upstream?.commit === upstream.commit) await ctx.apps.patchSource(name, { available });
+      await look(upstream, upstream.commit, async (available, released) => {
+        if ((await ctx.apps.source(name))?.upstream?.commit === upstream.commit) await ctx.apps.patchSource(name, { available, unreleased: released ? undefined : true });
       });
     }
     if (failed.length) throw new SetupError(failed.join(" "));

@@ -258,6 +258,14 @@ export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update)
   const say = new Reporter(run, save, on.env.now);
   const step = { ...on, run, say, progress, carry: progress.carry, ...(await subject(on, run)) };
   const steps = run.clone ? CLONE_STEPS : STEPS;
+  // Begun by a version of the instance that merged whatever was newest, a branch included, and cut off before it did.
+  if (!run.to && !run.clone && !run.converging && (progress.step === MACHINE_STEP || progress.step === MERGE_STEP)) {
+    await on.env.builder(mergeMachine(run)).destroy().catch(() => undefined);
+    progress.carry = { said: [] };
+    // The caller goes on to the step after this one: the first.
+    progress.step = -1;
+    return true;
+  }
   if (progress.step !== MACHINE_STEP && progress.step !== MERGE_STEP) return steps[progress.step]!(step);
   const machine = on.env.builder(mergeMachine(run));
   try {
@@ -302,8 +310,12 @@ async function check(s: Step): Promise<boolean> {
     s.progress.step = FOLLOW_STEP;
     return true;
   }
-  const { to } = run;
-  if (!to) throw new SetupError(`This update was asked for without showing what it brings; look at that on Sources, then update again.`);
+  const to = (run.to ??= await newestFor(s));
+  if (!to) {
+    await say.done(`${full(from)} has made no release yet, and only releases are merged, so nothing new comes in.`);
+    return false;
+  }
+  run.ref = to.ref;
   carry.found = to;
   if (run.instance) carry.before = (await s.release()).commit;
   if (to.commit === base) {
@@ -316,6 +328,17 @@ async function check(s: Step): Promise<boolean> {
   if (commit !== to.commit) throw new SetupError(`${full(from)}'s release ${to.ref} is ${short(commit)} now, not ${short(to.commit)}, whose changes were shown. Look again on Sources, then look at what it changes.`);
   await say.done(`${to.ref} (${short(commit)}) is a release of ${full(from)}.`);
   return true;
+}
+
+// What an update merges that was asked for on a version of the instance that updated to whatever was newest:
+// the newest release, or, where the repo has a later version already, the one it has.
+async function newestFor({ ctx, run, say, from, base }: Step): Promise<Version | undefined> {
+  await say.doing(`Looking for the newest release of ${full(from)}`);
+  const repo = new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher);
+  const found = await newestRelease(repo);
+  if (!base || (found && !(await repo.contains(base, found.commit)))) return found;
+  const ref = run.instance ? (await ctx.store.get())?.source?.ref : (await ctx.apps.source(run.source))?.upstream?.ref;
+  return { ref: ref ?? found?.ref ?? short(base), commit: base };
 }
 
 async function startMachine({ env, run, say, carry }: Step): Promise<true | Wait> {
