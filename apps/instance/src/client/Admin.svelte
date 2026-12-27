@@ -386,14 +386,16 @@
         <Report error={state.machine} />
         <Report done={report.done} error={report.error} />
         {#if active === 'settings' && settings}
-          <Settings
-            schema={InstanceSettings}
-            bind:value={settings}
-            bind:category
-            label="Instance settings"
-            onsave={save}
-            pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
-          />
+          <div class="settings">
+            <Settings
+              schema={InstanceSettings}
+              bind:value={settings}
+              bind:category
+              label="Instance settings"
+              onsave={save}
+              pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
+            />
+          </div>
         {:else if active === 'sources'}
           {#key adopted}<Sources {go} returned={adopted} />{/key}
         {:else if current === '/admin/apps/new'}
@@ -562,4 +564,7 @@
   .topbar h1 { margin: 0; }
   .who { color: var(--ink-300); }
   .body-area { flex: 1; min-height: 0; overflow: auto; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); max-width: 1080px; width: 100%; box-sizing: border-box; }
+  /* A panel clips what it cannot show, so everything here keeps its full height, and the page scrolls. */
+  .body-area > :global(*) { flex-shrink: 0; }
+  .settings { height: 100%; display: flex; }
 </style>

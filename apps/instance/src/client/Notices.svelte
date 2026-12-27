@@ -71,8 +71,7 @@
 {/if}
 
 <style>
-  /* A panel clips what it cannot show: keep its height, and the page scrolls. */
-  .notices { flex-shrink: 0; padding: 0 var(--space-4); }
+  .notices { padding: 0 var(--space-4); }
   .notice { padding-bottom: var(--space-4); border-bottom: 1px solid var(--line-100); }
   .notice:last-child { border-bottom: 0; }
   .notice > .setting { border-bottom: 0; }

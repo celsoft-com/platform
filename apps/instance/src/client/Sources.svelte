@@ -153,7 +153,7 @@
 
 <Report done={report.done} doing={report.doing} error={report.error} />
 
-<section class="sd-panel sources">
+<section class="sd-panel">
   <div class="sd-panel-head head">
     <div>
       <h2 class="sd-panel-title">Sources</h2>
@@ -268,8 +268,6 @@
 {/if}
 
 <style>
-  /* A panel clips what it cannot show, which would hide an update's steps: keep its height, and the page scrolls. */
-  .sources { flex-shrink: 0; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
   .look { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line-100); }
   .rows { padding: 0 var(--space-4); }
