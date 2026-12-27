@@ -1,5 +1,6 @@
-# Publishes @celsoft/platform from main once the platform's own tests pass; nothing deploys here.
-# A newer push cancels the tests of the one before it, and never a publish under way.
+# Once the platform's own tests pass on main, publishes @celsoft/platform if its version is new and makes a
+# GitHub release, the only thing an instance updates to; nothing deploys here.
+# A newer push cancels the tests of the one before it, and never a publish or a release under way.
 name: release
 
 on:
@@ -28,6 +29,8 @@ jobs:
       - run: mise run ${{ matrix.task }}
 
   publish:
+    # An instance's own repo may still hold this file, from before updates left workflows out.
+    if: github.repository == 'celsoft-com/platform'
     needs: test
     concurrency:
       group: release-publish
@@ -36,6 +39,8 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.publish.outputs.head }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -43,6 +48,7 @@ jobs:
       - uses: jdx/mise-action@v3
       - run: mise run install
       - name: mise run release, if this is still main's head
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,3 +58,26 @@ jobs:
             exit 0
           fi
           mise run release
+          echo "head=true" >> "$GITHUB_OUTPUT"
+
+  # Apart from publishing, so that no package's install script runs beside a token that writes this repo.
+  # Its tag sorts after the one before: v<framework version>-<run number>.
+  release:
+    needs: publish
+    if: needs.publish.outputs.head == 'true'
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Make the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version packages/platform/package.json)
+          gh release create "v$version-$GITHUB_RUN_NUMBER" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --generate-notes
