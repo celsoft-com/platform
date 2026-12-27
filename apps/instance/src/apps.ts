@@ -69,6 +69,8 @@ export interface App {
   // Sends from this sending domain Resend already holds and has verified, in one of the account's
   // domains, such as the address the app moves to; the instance never makes or deletes it.
   mailDomain?: string;
+  // The database branches whose password a deploy changed without giving Hyperdrive the new one, by branchOf.
+  unshared?: string[];
   previews: number[];
   // Its previews copy prod's data and get its secrets, which anyone who can push a branch then reads;
   // without it each starts empty and gets none. Only a platform admin sets it.
@@ -205,6 +207,9 @@ export const PREVIEWS_BRANCH = "previews";
 // A preview runs code anyone who can push a branch wrote, so it gets prod's data and the app's
 // secrets only when a platform admin chose that for the app.
 export const emptyPreview = (app: App, target: Target) => target.kind === "preview" && !app.previewsCopyProd;
+
+// The database branch a target is on, "prod" for prod's own.
+export const branchOf = (app: App, target: Target) => (emptyPreview(app, target) ? PREVIEWS_BRANCH : (names(app.name, target).branch ?? "prod"));
 
 export const previewAddress = (pr: number, address: string) => `pr-${pr}.${address}`;
 

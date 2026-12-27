@@ -1,6 +1,6 @@
 // An update of the instance bringing its apps along, the scheduled check and what every admin page then
 // shows, over the same fakes a deploy runs on, with each app's own runs really run.
-import { beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { appRoute, appStep, deployEnv, githubEvent, newRun, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
@@ -320,6 +320,29 @@ describe("an update of the instance to the one whose Mailer sends every app's em
     expect(world.keys).toEqual([]);
     expect(await shown()).toEqual([]);
   });
+});
+
+test("a deploy that changed the database's password and could not give Hyperdrive the new one leaves nothing to click: the check finds it, and an update puts it right", async () => {
+  // The 2 seconds between tries pass at once.
+  const timer = globalThis.setTimeout;
+  const quick = vi.spyOn(globalThis, "setTimeout").mockImplementation(((done: () => void, ms?: number) => timer(done, ms === 2_000 ? 0 : ms)) as typeof setTimeout);
+  onTestFinished(() => quick.mockRestore());
+  const connected = () => world.hyperdrives.find((h) => h.name === "blog")!.origin.password;
+  const real = world.fetch;
+  world.fetch = async (input, init) => (init?.method === "PUT" && String(input).includes("/hyperdrive/") ? Response.json({ success: false, errors: [{ code: 2012, message: "could not connect" }] }, { status: 400 }) : real(input, init));
+  await apps.enqueue(newRun("blog", "deploy", { kind: "prod" }, "main", "ann@example.com"));
+  await settle();
+  expect(await last("blog")).toMatchObject({ state: "failed", error: expect.stringContaining("Hyperdrive could not be given the new one") });
+  expect(connected()).not.toBe(world.password("br-main"));
+
+  world.fetch = real;
+  await check();
+  expect((await apps.get("blog"))!.checks!["prod"]!.problems).toEqual([expect.stringContaining("The Hyperdrive connection blog may not have the database's password")]);
+  expect(await update()).toMatchObject({ state: "done" });
+  expect(connected()).toBe(world.password("br-main"));
+  await check();
+  expect((await shown()).filter((n) => n.button)).toEqual([]);
+  expect((await apps.get("blog"))!.unshared).toEqual([]);
 });
 
 describe("an update of the instance while its apps' Source has a newer version waiting", () => {

@@ -3,15 +3,15 @@
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
 import { appsOwn, builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, sendingKeys, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
-import { emptyPreview, readConfig, names, previewAddress, PREVIEWS_BRANCH, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
-import { Cloudflare, CloudflareFailure, SetupError, type Hyperdrive, type Zone } from "./cloudflare.ts";
+import { branchOf, emptyPreview, readConfig, names, previewAddress, PREVIEWS_BRANCH, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
+import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
 import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
 import { MAILER_FRAMEWORK, oldFramework, precedes } from "./mailer.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
-import { Neon, NeonFailure, placement, type Branch } from "./neon.ts";
+import { Neon, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
-import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, ownKey, prepareEmail, type Mail } from "./resources.ts";
+import { type Bucket, bucketsOf, changePassword, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, onceFree, ownedDomain, ownKey, prepareEmail, type Mail } from "./resources.ts";
 import { passes, Reporter, retries, shortened, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
@@ -213,7 +213,7 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
       const restarts = (progress.restarts ?? 0) + 1;
       if (restarts > STEP_TRIES) throw new SetupError(`The build had to start over on a new machine ${STEP_TRIES} times, the last because ${error.message}; deploy again.`);
       await env.builder(run.id).destroy().catch(() => undefined);
-      await endMigration(env, app, run, progress.carry, say);
+      await endMigration(env, app, run, progress, say);
       progress.restarts = restarts;
       await say.done(error instanceof OldMachine ? `${step.what}: ${error.message}; starting a new one and building again.` : `${step.what}: the build machine was shut down (${error.message}), as when Cloudflare replaces it with a new version; starting a new one and building again.`);
       // The caller goes on to the step after this one: starting the machine.
@@ -225,7 +225,11 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     if (retries(error, progress) || (await env.stopping?.())) throw error;
     if (run.commit) await source.status(app.name, run.commit, "failure", error instanceof Error ? error.message : "The deploy failed", `https://${env.host}/admin/apps/${app.name}`).catch(() => undefined);
     if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
-    await endMigration(env, app, run, progress.carry, say).catch((failed: Error) => say.warn(failed.message));
+    await endMigration(env, app, run, progress, say).catch(async (failed: Error) => {
+      const branch = branchOf(app, target);
+      progress.patch.unshared = [...(app.unshared ?? []).filter((b) => b !== branch), branch];
+      await say.warn(failed.message);
+    });
     throw error;
   }
 }
@@ -265,12 +269,15 @@ async function checkStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run)
 async function converge({ env, app, run, say, carry, patch }: Pick<Step, "env" | "app" | "run" | "say" | "carry" | "patch">, facts: Facts) {
   carry.facts = facts;
   const key = targetKey(run.target);
+  const now = { ...app, ...patch };
+  const { unshared } = now;
   try {
-    const answer = await settle(env, { ...app, ...patch }, run.target, facts, say, (carry.settling ??= { tried: [], looks: 0, waited: 0 }));
+    const answer = await settle(env, now, run.target, facts, say, (carry.settling ??= { tried: [], looks: 0, waited: 0 }));
     if (answer === true) patch.checks = { ...app.checks, [key]: { at: env.now().toISOString(), problems: [] } };
     return answer;
   } finally {
     patch.setups = { ...app.setups, ...patch.setups, [key]: facts };
+    if (now.unshared !== unshared) patch.unshared = now.unshared;
   }
 }
 
@@ -419,7 +426,7 @@ const migrateMachine = (run: Run) => `${run.id}-migrate`;
 // The migrations run on a machine of their own, which gets them from GitHub and the framework from
 // npm and runs nothing of the app's, since anything left behind by the app's install or build could
 // take the database's address. The password in that address is changed once the migrations end.
-async function migrate({ env, app, run, say, carry, source }: Step): Promise<void | Wait> {
+async function migrate({ env, app, run, say, carry, patch, source }: Step): Promise<void | Wait> {
   const { database, built } = carry;
   if (!database) return;
   const machine = env.builder(migrateMachine(run));
@@ -434,51 +441,18 @@ async function migrate({ env, app, run, say, carry, source }: Step): Promise<voi
   const uri = await env.neon!.connectionUri(database.project, database.branch, database.at);
   await machineStep(machine, run, "Migrating", "/migrate", JSON.stringify({ framework: built!.framework, drizzle: built!.drizzle, points: built!.points, config: carry.config, uri, forgetKeys: database.forgetKeys }));
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}, on a machine that ran none of the app's code.`);
-  await endMigration(env, app, run, carry, say);
+  await endMigration(env, app, run, { carry, patch }, say);
 }
 
 // Gives up the machine that migrated and, where it was given the database's address, ends that address.
-async function endMigration(env: DeployEnv, app: App, run: Run, { database }: Carry, say: Say): Promise<void> {
+async function endMigration(env: DeployEnv, app: App, run: Run, { carry: { database }, patch }: Pick<Progress, "carry" | "patch">, say: Say): Promise<void> {
   if (!database?.lent) return;
   await env.builder(migrateMachine(run)).destroy().catch(() => undefined);
   await say.doing("Changing the database's password");
   const seconds = await changePassword(env, database);
   delete database.lent;
+  if (app.unshared) patch.unshared = app.unshared.filter((b) => b !== branchOf(app, run.target));
   await say.done(`Changed the database's password, so the address the migrations used no longer works; the app's new connections to it may have failed for up to ${seconds} seconds.`);
-}
-
-const HYPERDRIVE_TRIES = 15;
-
-// Gives the database's owner a new password, and Hyperdrive that password, for every connection the
-// instance made that logs in as that owner: an app's empty previews are databases on one branch. Answers
-// how many seconds it all took, in part of which a connection held the old one. Neon has no login that
-// could migrate in the owner's place: nobody holds the ADMIN option on the owner's role, which granting it takes.
-async function changePassword(env: DeployEnv, { project, branch, at }: Database): Promise<number> {
-  const neon = env.neon!;
-  const uri = new URL(await neon.connectionUri(project, branch, at));
-  const role = decodeURIComponent(uri.username);
-  const connections: Hyperdrive[] = [];
-  for (const h of await env.cf.hyperdriveList(env.account)) if (h.origin.host === uri.hostname && h.origin.user === role && (await env.owned.has(`hyperdrive:${h.name}`))) connections.push(h);
-  const from = env.now().getTime();
-  uri.password = encodeURIComponent(await onceFree(env, () => neon.resetPassword(project, branch, role, env.sleep)));
-  const refused: string[] = [];
-  for (const { id, name, origin } of connections) {
-    uri.pathname = `/${encodeURIComponent(origin.database)}`;
-    for (let tries = 1; ; tries++) {
-      try {
-        await env.cf.saveHyperdrive(env.account, id, name, uri.href);
-        break;
-      } catch (error) {
-        if (tries === HYPERDRIVE_TRIES) {
-          refused.push(`${name} (${(error as Error).message})`);
-          break;
-        }
-        await env.sleep(2_000);
-      }
-    }
-  }
-  if (refused.length) throw new SetupError(`The database's password was changed, but Hyperdrive could not be given the new one for ${list(refused)}, so what connects through it cannot reach its database; deploy again.`);
-  return Math.ceil((env.now().getTime() - from) / 1000);
 }
 
 async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<void> {
@@ -865,18 +839,6 @@ async function emptyDatabase(env: DeployEnv, project: string, prod: Branch, bran
     await say.done(`Made the preview's empty database ${database}.`);
   }
   return { branch: shared.id, at: { database, role } };
-}
-
-// Neon refuses a change, 423, while the project is still at the one before, such as a branch just made.
-async function onceFree<T>(env: DeployEnv, change: () => Promise<T>): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await change();
-    } catch (error) {
-      if (!(error instanceof NeonFailure && error.status === 423) || tries >= 15) throw error;
-      await env.sleep(2_000);
-    }
-  }
 }
 
 // Deletes a preview's copy of prod's database, its empty one, or, as its cleanup does, whichever it has.

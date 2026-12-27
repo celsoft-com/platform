@@ -296,7 +296,7 @@
       <div class="sd-panel-head">
         <div>
           <h2 class="sd-panel-title">Reset the owner</h2>
-          <p class="sd-panel-sub">For an owner who lost their password or email, or whose account someone else got into. Makes an account the app already has its only owner, with a new password, and ends that account's sessions, API tokens and AI clients; its tokens must be made again and its clients connected again. If another account was the owner, it becomes an ordinary user and keeps its own sessions, tokens and clients at that level.</p>
+          <p class="sd-panel-sub">For an owner who lost their password or email, or whose account someone else got into, and for an app with accounts but no owner. Makes an account the app already has its only owner, with a new password, and ends that account's sessions, API tokens and AI clients; its tokens must be made again and its clients connected again. If another account was the owner, it becomes an ordinary user and keeps its own sessions, tokens and clients at that level.</p>
         </div>
       </div>
       <div class="sd-stack">

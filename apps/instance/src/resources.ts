@@ -3,9 +3,10 @@
 // and app-setup.ts puts back with the same ones whatever is missing.
 
 import { names, ownMail, previewAddress, type App, type Features, type Sender, type Target } from "./apps.ts";
-import { CloudflareFailure, momentary, SetupError } from "./cloudflare.ts";
+import { CloudflareFailure, momentary, SetupError, type Hyperdrive } from "./cloudflare.ts";
 import type { DeployEnv } from "./deploy.ts";
 import { keep } from "./emptying.ts";
+import { NeonFailure } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
 import type { Say } from "./runs.ts";
 
@@ -49,6 +50,52 @@ export async function ensureHyperdrive(env: DeployEnv, name: string, uri: string
   const saved = await env.cf.saveHyperdrive(env.account, existing?.id, name, uri);
   await say.done(`${existing ? "Updated" : "Made"} the Hyperdrive connection ${name}.`);
   return saved.id;
+}
+
+// Neon refuses a change, 423, while the project is still at the one before, such as a branch just made.
+export async function onceFree<T>(env: DeployEnv, change: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await change();
+    } catch (error) {
+      if (!(error instanceof NeonFailure && error.status === 423) || tries >= 15) throw error;
+      await env.sleep(2_000);
+    }
+  }
+}
+
+const HYPERDRIVE_TRIES = 15;
+
+// Gives the database's owner a new password, and Hyperdrive that password, for every connection the
+// instance made that logs in as that owner: an app's empty previews are databases on one branch. Answers
+// how many seconds it all took, in part of which a connection held the old one. Neon has no login that
+// could migrate in the owner's place: nobody holds the ADMIN option on the owner's role, which granting it takes.
+export async function changePassword(env: DeployEnv, { project, branch, at }: { project: string; branch: string; at?: { database: string; role: string } | undefined }): Promise<number> {
+  const neon = env.neon!;
+  const uri = new URL(await neon.connectionUri(project, branch, at));
+  const role = decodeURIComponent(uri.username);
+  const connections: Hyperdrive[] = [];
+  for (const h of await env.cf.hyperdriveList(env.account)) if (h.origin.host === uri.hostname && h.origin.user === role && (await env.owned.has(`hyperdrive:${h.name}`))) connections.push(h);
+  const from = env.now().getTime();
+  uri.password = encodeURIComponent(await onceFree(env, () => neon.resetPassword(project, branch, role, env.sleep)));
+  const refused: string[] = [];
+  for (const { id, name, origin } of connections) {
+    uri.pathname = `/${encodeURIComponent(origin.database)}`;
+    for (let tries = 1; ; tries++) {
+      try {
+        await env.cf.saveHyperdrive(env.account, id, name, uri.href);
+        break;
+      } catch (error) {
+        if (tries === HYPERDRIVE_TRIES) {
+          refused.push(`${name} (${(error as Error).message})`);
+          break;
+        }
+        await env.sleep(2_000);
+      }
+    }
+  }
+  if (refused.length) throw new SetupError(`The database's password was changed, but Hyperdrive could not be given the new one for ${list(refused)}, so what connects through it cannot reach its database; deploy again.`);
+  return Math.ceil((env.now().getTime() - from) / 1000);
 }
 
 export interface Bucket {

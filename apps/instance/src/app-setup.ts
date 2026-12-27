@@ -3,11 +3,11 @@
 // the scheduled check compares. docs/design.md section 16, Converging, is the design.
 
 import { z } from "zod";
-import { emptyPreview, firstOwner, names, ownMail, PREVIEWS_BRANCH, type App, type Target } from "./apps.ts";
+import { branchOf, emptyPreview, firstOwner, names, ownMail, PREVIEWS_BRANCH, type App, type Target } from "./apps.ts";
 import { CloudflareFailure, EXPIRY_RULE, MissingPermission, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv, Wrangler } from "./deploy.ts";
 import type { MailerProps } from "./mailer.ts";
-import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, keysOf, list, mailOwner, missingMailRecords, notOurs, type Bucket } from "./resources.ts";
+import { bucketsOf, changePassword, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, keysOf, list, mailOwner, missingMailRecords, notOurs, type Bucket } from "./resources.ts";
 import type { Say, Wait } from "./runs.ts";
 
 // What an app's last deploy learned from its config and its build, kept on the app, from which its
@@ -248,6 +248,14 @@ async function lookDatabase(env: DeployEnv, app: App, target: Target, { hyperdri
   if (!connection) problems.push({ what: `the Hyperdrive connection ${hyperdrive} is missing`, by: "deploy" });
   else if (!(await env.owned.has(`hyperdrive:${hyperdrive}`))) problems.push({ what: `the Hyperdrive connection ${hyperdrive} is not the instance's`, by: "person", todo: notOurs("Hyperdrive connection", hyperdrive) });
   else if (!connects(connection.origin, uri)) problems.push({ what: `the Hyperdrive connection ${hyperdrive} does not reach the app's database`, by: "now", fix: async () => (await ensureHyperdrive(env, hyperdrive, uri, quiet), `Pointed the Hyperdrive connection ${hyperdrive} at the app's database again.`) });
+  else if (app.unshared?.includes(branchOf(app, target))) {
+    const fix = async () => {
+      await changePassword(env, { project: id, branch: real.id, at: at && { database: at.name, role: at.owner_name } });
+      app.unshared = app.unshared!.filter((b) => b !== branchOf(app, target));
+      return `Changed the database's password again and gave the Hyperdrive connection ${hyperdrive} the new one.`;
+    };
+    problems.push({ what: `the Hyperdrive connection ${hyperdrive} may not have the database's password, which a deploy changed and was stopped before giving it`, by: "now", fix });
+  }
   return connection?.id;
 }
 

@@ -327,7 +327,8 @@ open them on the app's page. `api GET runs` lists every run you may see, without
 3. **The database's password changes** on every deploy of an app with a database, once its migrations
    end, so the address they used stops working. The app gets the new one by itself; its new database
    connections can fail for some seconds, which the run counts. A connection string saved anywhere else
-   stops working then: read a fresh one from Neon.
+   stops working then: read a fresh one from Neon. Where the app could not be given the new one, a
+   notice says so, and its button, or the next update, changes the password again.
 4. **No build machine:** `api GET state` answers `machine` with the cause and fix.
 5. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
    it and the fix.
@@ -439,7 +440,7 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
 7. **Lost access to your email later:** open the instance's address, click
    **Lost access to your sign-in email?**, and submit a fresh setup token with the new email;
    `/admin` then asks for a running token again.
-8. **An app's owner lost their password or email:** an app admin or platform admin, signed in, opens
+8. **An app's owner lost their password or email, or an app has accounts but no owner:** an app admin or platform admin, signed in, opens
    `https://<instance>/admin/apps/<name>` and under **Reset the owner** makes an account the app already has its
    owner, with a new password, on prod or a preview, and ends that account's sessions, API tokens and
    AI clients: its tokens, any a script uses included, must be made again and its clients connected
