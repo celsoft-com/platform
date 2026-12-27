@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEGACY_UNTIL, migrateCookies, withMigratedCookies } from "./cookies.js";
+import { dropDisguisedCookies, LEGACY_UNTIL, migrateCookies, withMigratedCookies } from "./cookies.js";
 
 const APP = "https://app.test";
 const before = LEGACY_UNTIL - 1000;
@@ -7,6 +7,27 @@ const migrate = (cookie: string, now = before, origin = APP) => {
   const { request, setCookies } = migrateCookies(new Request(`${APP}/api/x`, { headers: { cookie } }), origin, now);
   return { cookie: request.headers.get("cookie"), setCookies };
 };
+
+describe("disguised cookie names", () => {
+  const kept = (cookie: string) => dropDisguisedCookies(new Request(`${APP}/api/x`, { headers: { cookie } })).headers.get("cookie");
+
+  it("drops a name holding a space or anything but ASCII, wherever it stands", () => {
+    for (const name of ["\u00a0__Host-x", "__Host-x\u00a0", "\u0085__Host-x", "\u00c2\u00a0__Host-x", "a __Host-x"]) {
+      expect(kept(`${name}=planted`), name).toBeNull();
+      expect(kept(`${name}=planted; __Host-x=mine; a=1`), name).toBe("__Host-x=mine; a=1");
+    }
+  });
+
+  it("hands on a request with none untouched, whatever its cookies' values and separators hold", () => {
+    const request = new Request(APP, { headers: { cookie: "a=1;b = x y ; sidebar:state=\u00e9; flag" } });
+    expect(dropDisguisedCookies(request)).toBe(request);
+  });
+
+  it("keeps the method and body of a request it drops one from", async () => {
+    const request = dropDisguisedCookies(new Request(APP, { method: "POST", body: "sent", headers: { cookie: "\u00a0__Host-x=1" } }));
+    expect([request.method, await request.text()]).toEqual(["POST", "sent"]);
+  });
+});
 
 describe("legacy cookie names", () => {
   it("renames a session and its link cookies to __Host-, for this request and the browser's next", () => {

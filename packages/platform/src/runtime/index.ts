@@ -14,7 +14,7 @@ import { createRoutes, features, servedFiles, type Routes } from "./routes.js";
 import { createFiles, type Files, type FilesBindings, type FilesBucket } from "./files.js";
 import { CREATE_UPLOAD, createHeldUploads, receiveUpload, UPLOADS_PATH, uploadsBucket, type HeldUploadsPlace } from "./held-uploads.js";
 import { isForged, limitBody, MAX_PLATFORM_BODY, needsSession, rateLimited, sentByHtml, type RateLimiter } from "./guard.js";
-import { cookiePrefix, LINK_COOKIE, LINK_COOKIE_DAYS, migrateCookies, withMigratedCookies } from "./cookies.js";
+import { cookiePrefix, dropDisguisedCookies, LINK_COOKIE, LINK_COOKIE_DAYS, migrateCookies, parseCookies, withMigratedCookies } from "./cookies.js";
 import { callerAddress, guardTokenRoutes, methodLevel, READ_METHODS, tokenCaller, tooMany } from "./api-tokens.js";
 import type { z } from "zod";
 import { anyMessage, CLIENT_PATH, clientScript, createLive, joinRoom, LIVE_PATH, liveRoom, type Live, type LiveNamespace, type MessageCheck } from "./live.js";
@@ -303,7 +303,7 @@ export function defineApp<
       const sampled = env.TRACE === "sample" && Math.random() * SAMPLE_EVERY < 1;
       const trace = env.TRACE === "on" || sampled ? new Trace() : undefined;
       return dbSlot.run({}, async () => {
-        const migrated = migrateCookies(request, env.APP_URL ?? new URL(request.url).origin);
+        const migrated = migrateCookies(dropDisguisedCookies(request), env.APP_URL ?? new URL(request.url).origin);
         request = migrated.request;
         const response = withMigratedCookies(await conditional(request, await serve(request, env, ctx, trace)), migrated.setCookies);
         if (!sampled) return withTiming(response, trace);
@@ -563,11 +563,9 @@ function pageCache<Env extends PlatformBindings, Schema extends Record<string, u
 // The link tokens kept as cookies, one per point.
 function linkCookies(request: Request, origin: string): string[] {
   const name = `${cookiePrefix(origin)}${LINK_COOKIE}`;
-  return (request.headers.get("cookie") ?? "")
-    .split(";")
-    .map((c) => c.trim())
-    .filter((c) => c.startsWith(name))
-    .map((c) => c.slice(c.indexOf("=") + 1))
+  return parseCookies(request.headers.get("cookie"))
+    .filter((c) => c.name.startsWith(name))
+    .map((c) => c.value)
     .slice(0, MAX_LINKS);
 }
 
