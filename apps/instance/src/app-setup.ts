@@ -3,7 +3,7 @@
 // the scheduled check compares. docs/design.md section 16, Converging, is the design.
 
 import { z } from "zod";
-import { firstOwner, names, ownMail, type App, type Target } from "./apps.ts";
+import { emptyPreview, firstOwner, names, ownMail, PREVIEWS_BRANCH, type App, type Target } from "./apps.ts";
 import { CloudflareFailure, EXPIRY_RULE, MissingPermission, momentary, SetupError } from "./cloudflare.ts";
 import type { DeployEnv, Wrangler } from "./deploy.ts";
 import { bucketsOf, checkAddress, connects, ensureBucket, ensureHyperdrive, ensureMailDomain, ensureMailRecords, dropKeys, expiry, fromAddress, hostnameOf, list, mailOwner, missingMailRecords, notOurs, sendingKey, sendKeyName, type Bucket } from "./resources.ts";
@@ -50,6 +50,10 @@ const RATE_LIMITS = new Map([
   ["API_LIMIT", ":api"],
 ]);
 
+// Secrets the instance makes for a Worker itself, never one of the app's.
+const GENERATED = ["BETTER_AUTH_SECRET", "EMAIL_API_KEY"];
+export const appsOwn = (secrets: string[]) => secrets.filter((s) => !GENERATED.includes(s));
+
 // What the build said of the Worker's own settings, kept to what cannot reach beyond the app.
 export function builtFacts(w: Wrangler): Pick<Facts, "vars" | "objects" | "limits"> {
   return {
@@ -79,8 +83,9 @@ type Binding =
 export interface Setup {
   worker: string;
   hostname: string;
-  // The Hyperdrive connection, and the database branch it reaches when that is not prod's own.
-  database?: { hyperdrive: string; branch: string | undefined };
+  // The Hyperdrive connection, the database branch it reaches when that is not prod's own, and the
+  // database there when that is not the branch's first.
+  database?: { hyperdrive: string; branch: string | undefined; name: string | undefined };
   buckets: Bucket[];
   bindings: Binding[];
   // By name: the platform's own, then the app's.
@@ -95,6 +100,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
   const n = names(app.name, target);
   const hostname = hostnameOf(app, target);
   const prod = target.kind === "prod";
+  const empty = emptyPreview(app, target);
   const buckets = bucketsOf(app.name, target, facts);
   const mail = facts.mail;
   const owner = firstOwner(app);
@@ -113,7 +119,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
   return {
     worker: n.worker,
     hostname,
-    ...(facts.database ? { database: { hyperdrive: n.hyperdrive, branch: n.branch } } : {}),
+    ...(facts.database ? { database: { hyperdrive: n.hyperdrive, branch: empty ? PREVIEWS_BRANCH : n.branch, name: empty ? n.database : undefined } } : {}),
     buckets,
     bindings: [
       ...Object.entries(vars).map(([name, text]) => ({ type: "plain_text" as const, name, text })),
@@ -123,7 +129,7 @@ export async function describe(app: App, target: Target, facts: Facts): Promise<
       ...facts.objects.map((o) => ({ type: "durable_object_namespace" as const, ...o })),
       ...(await Promise.all(facts.limits.map(async ({ name, ...simple }) => ({ type: "ratelimit" as const, name, namespace_id: await namespaceId(`${n.worker}${RATE_LIMITS.get(name)}`), simple })))),
     ],
-    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(mail?.key ? ["EMAIL_API_KEY"] : []), ...facts.secrets],
+    secrets: [...(facts.auth ? ["BETTER_AUTH_SECRET"] : []), ...(mail?.key ? ["EMAIL_API_KEY"] : []), ...(empty ? [] : facts.secrets)],
     ...(mail?.key ? { sending: { key: sendKeyName(hostname, mail.from), domain: mail.from } } : {}),
     admins: prod ? app.admins : [],
   };
@@ -159,7 +165,7 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
   const problems: Problem[] = [];
   if (unfinished(app, target, facts)) problems.push({ what: `${nameOf(app.name, target)} has a deploy that did not finish`, by: "deploy" });
 
-  const database = setup.database ? await lookDatabase(env, app, setup.database, problems) : undefined;
+  const database = setup.database ? await lookDatabase(env, app, target, setup.database, problems) : undefined;
   for (const bucket of setup.buckets) await lookBucket(env, bucket, problems);
 
   const found = await cf.scriptBindings(account, worker).catch((error: unknown) => {
@@ -182,6 +188,10 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
       if (facts.secrets.includes(name) && !env.appSecrets[name]) problems.push({ what, by: "person", todo: `Set ${name} under the app's Secrets, then deploy the app.` });
       else problems.push({ what, by: "deploy" });
     }
+    if (emptyPreview(app, target)) {
+      const kept = appsOwn(found.bindings.filter((b) => b.type === "secret_text").map((b) => b.name));
+      if (kept.length) problems.push({ what: `the Worker ${worker} holds the app's secrets ${list(kept)}, which its previews do not get`, by: "deploy" });
+    }
     await lookAddress(env, app, target, worker, hostname, problems);
     // A preview emails from the domain prod does, which may have changed, and gone, since its own deploy.
     const from = app.sending ?? ownMail(app);
@@ -198,7 +208,7 @@ export async function look(env: DeployEnv, app: App, target: Target, facts: Fact
 }
 
 // Answers the id of the connection the Worker should have, when there is one to have.
-async function lookDatabase(env: DeployEnv, app: App, { hyperdrive, branch }: NonNullable<Setup["database"]>, problems: Problem[]): Promise<string | undefined> {
+async function lookDatabase(env: DeployEnv, app: App, target: Target, { hyperdrive, branch, name }: NonNullable<Setup["database"]>, problems: Problem[]): Promise<string | undefined> {
   if (!env.neon) {
     problems.push({ what: `${app.name}'s database cannot be reached, since this instance has no Neon key`, by: "person", todo: "The super admin adds one in Settings, Database." });
     return undefined;
@@ -208,12 +218,20 @@ async function lookDatabase(env: DeployEnv, app: App, { hyperdrive, branch }: No
     problems.push({ what: `${app.name}'s Neon project${id ? ` ${id}` : ""}, which holds its database, is gone`, by: "person", todo: GONE });
     return undefined;
   }
-  const real = (await env.neon.branches(id)).find((b) => (branch ? b.name === branch : b.default));
+  const branches = await env.neon.branches(id);
+  const copy = emptyPreview(app, target) ? branches.find((b) => b.name === names(app.name, target).branch) : undefined;
+  if (copy) problems.push({ what: `the preview still has ${copy.name}, its copy of the prod database`, by: "deploy" });
+  const real = branches.find((b) => (branch ? b.name === branch : b.default));
   if (!real) {
     problems.push(branch ? { what: `the preview's database branch ${branch} is missing`, by: "deploy" } : { what: `${app.name}'s Neon project has no default branch`, by: "person", todo: "Set one in the Neon console; the instance never replaces a database." });
     return undefined;
   }
-  const uri = await env.neon.connectionUri(id, real.id);
+  const at = name ? (await env.neon.databases(id, real.id)).find((d) => d.name === name) : undefined;
+  if (name && !at) {
+    problems.push({ what: `the preview's database ${name} is missing`, by: "deploy" });
+    return undefined;
+  }
+  const uri = await env.neon.connectionUri(id, real.id, at && { database: at.name, role: at.owner_name });
   const connection = (await env.cf.hyperdriveList(env.account)).find((h) => h.name === hyperdrive);
   if (!connection) problems.push({ what: `the Hyperdrive connection ${hyperdrive} is missing`, by: "deploy" });
   else if (!(await env.owned.has(`hyperdrive:${hyperdrive}`))) problems.push({ what: `the Hyperdrive connection ${hyperdrive} is not the instance's`, by: "person", todo: notOurs("Hyperdrive connection", hyperdrive) });

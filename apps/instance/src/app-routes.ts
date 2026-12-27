@@ -355,6 +355,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       admins: app.admins,
       ...(auth ? { owner: firstOwner(app) } : {}),
       ownerTargets: ownerTargets(app),
+      previewsCopyProd: app.previewsCopyProd === true,
       build: build(app.build),
       runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse().map((r) => causeFor(who, r)),
       // Write-only: only whether each is set.
@@ -398,6 +399,11 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       if (body.takeOver !== undefined && who.role !== "super") return json({ done: [], error: "Only the super admin takes an address over from a Worker outside the instance." }, 403);
       const refused = agentAdmins(who, ctx, app.name, body.admins, app.admins) ?? agentOwner(who, ctx, app.name, body.owner, firstOwner(app));
       if (refused) return refused;
+      const copyProd = body.previewsCopyProd === undefined ? undefined : body.previewsCopyProd === true;
+      if (who.agent && copyProd && !app.previewsCopyProd) {
+        const page = `https://${ctx.self.host}${ADMIN_PATH}/apps/${app.name}`;
+        return json({ done: [], error: `An agent never gives previews prod's data and secrets; a platform admin does that signed in, on ${page}.`, page }, 403);
+      }
       return attempt(async (done) => {
         const patch: Partial<App> = {};
         if (body.build !== undefined) patch.build = build(body.build);
@@ -409,6 +415,10 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
         if (owner !== firstOwner(app)) {
           if (!manages(who)) throw new SetupError("Only platform admins change an app's first owner.");
           patch.owner = owner;
+        }
+        if (copyProd !== undefined && copyProd !== (app.previewsCopyProd === true)) {
+          if (!manages(who)) throw new SetupError("Only platform admins choose whether an app's previews copy prod.");
+          patch.previewsCopyProd = copyProd ? true : undefined;
         }
         const from = body.sendFrom === undefined ? undefined : text(body.sendFrom);
         if (from !== undefined && from !== sendingChoice(app)) {
@@ -448,6 +458,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
           queued = await queueDeploy(ctx, app.name, source, who.email);
         }
         if (patch.owner) done.push(`Once deployed, only ${owner} may make ${app.name}'s first account, which becomes its owner; one it already has stays its owner.`);
+        if ("previewsCopyProd" in patch) done.push(patch.previewsCopyProd ? `${app.name}'s previews copy prod's data and get its secrets from their next deploy; anyone who can push a branch to ${source.repo.owner}/${source.repo.name} reads both.` : `${app.name}'s previews start empty and get none of its secrets from their next deploy.`);
         done.push("Saved.");
         return queued;
       });

@@ -3,7 +3,7 @@
 
 import { scryptAsync } from "@noble/hashes/scrypt.js";
 import { nameOf, targetKey, targetsOf } from "./app-setup.ts";
-import { names, type App, type Target } from "./apps.ts";
+import { emptyPreview, names, PREVIEWS_BRANCH, type App, type Target } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { query, type Neon } from "./neon.ts";
 import { EMAIL } from "./setup.ts";
@@ -41,10 +41,13 @@ export async function resetOwner(env: { neon: Neon; fetcher: typeof fetch }, app
   if (app.setups?.[targetKey(target)]?.auth === false) throw new SetupError(`${name} has no sign-in, so it has no owner.`);
   const project = app.resources.neonProject;
   if (!project) throw new SetupError(`${app.name} has no database yet; deploy it first.`);
-  const wanted = names(app.name, target).branch;
+  const empty = emptyPreview(app, target);
+  const { branch: copy, database } = names(app.name, target);
+  const wanted = empty ? PREVIEWS_BRANCH : copy;
   const branch = (await env.neon.branches(project)).find((b) => (wanted ? b.name === wanted : b.default));
-  if (!branch) throw new SetupError(`${name} has no database; deploy it again.`);
-  const uri = await env.neon.connectionUri(project, branch.id);
+  const own = empty && branch ? (await env.neon.databases(project, branch.id)).find((d) => d.name === database) : undefined;
+  if (!branch || (empty && !own)) throw new SetupError(`${name} has no database; deploy it again.`);
+  const uri = await env.neon.connectionUri(project, branch.id, own && { database: own.name, role: own.owner_name });
   const found = await query(env.fetcher, uri, RESET, [address, await hashPassword(password)]);
   if (!found.length) throw new SetupError(`No account of ${name} uses ${address}, so nothing changed. Sign up with it there first, invited by the owner or an admin if sign-up is by invitation, then reset the owner here.`);
   return address;

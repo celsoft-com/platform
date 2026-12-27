@@ -370,9 +370,13 @@ Email at `https://<instance>/admin/settings/email` chooses the default sender.
 ### Previews
 
 Each pull request from the Source's own repo gets each app on it at `https://pr-<n>.<address>`,
-with a database branch copied from prod and email captured, except to the addresses the app's
-`previews.sendEmailTo` lists. Closing the pull request deletes them; their files expire after 14
-days. Each deploy shows as a status on its commit, linking to the preview or the app.
+with an empty database, none of the app's secrets, and email captured, except to the addresses the
+app's `previews.sendEmailTo` lists on the default branch; a pull request's own list counts once it
+merges. Closing the pull request deletes them; their files expire after 14 days. For previews with
+prod's data and the app's secrets, a platform admin turns on **Copy prod's data and secrets** on the
+app's page, never an agent: anyone who can push a branch then reads both. Open previews change on
+their next deploy. A preview asks people to confirm their email, so someone it does not email signs
+up there, and an admin then resets its owner to them on the app's page. Each deploy shows as a status on its commit, linking to the preview or the app.
 
 ### Backups
 
@@ -452,7 +456,7 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | `POST apps/<name>/deploy` | Deploy it again |
 | `POST apps/<name>/stop` `{run}` | Stop a deploy that is queued or building, by its run's `id` |
 | `POST apps/<name>/repair` `{pr}` | Put it, or a preview, right: run what failed again, or put back what is missing |
-| `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it |
+| `POST apps/<name>/settings` `{address, sendFrom, build}` | Change it; its admins and `previewsCopyProd` only a person changes, on its page |
 | `POST apps/<name>/remove` `{confirm, data}` | Remove it |
 | `GET sources` | Sources, with updates waiting, and `look`, the last look for newer versions |
 | `POST look` | Look for newer versions of every Source's upstream now |

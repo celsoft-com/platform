@@ -142,7 +142,7 @@ flowchart LR
 5. **Generate:** `npx @celsoft/platform db generate` compares both sets of tables with the last migration and writes the difference to `drizzle/`; `--custom <name>` writes an empty migration for the app's own SQL, such as moving data, the one `drizzle/` file the app edits; when drizzle-kit asks whether something was renamed, it stops and lists the `--rename <old>=<new>` and `--create <new>` flags that answer it.
 6. **Apply:** deploy applies new migrations under a lock, and stops before any change if `db generate` was not run.
 7. **Platform SQL:** after migrations, every deploy and `dev` install the platform's access triggers and functions and write the app's static points, so no request ever does.
-8. **Previews:** each PR gets its own copy of the prod database, so migrations are tried there first.
+8. **Previews:** each PR gets an empty database of its own, migrated from the start, and none of the app's secrets, since anyone who can push a branch decides what its code does. A platform admin can have an app's previews copy prod's data and secrets instead, so migrations are tried on real rows first.
 
 ### API tokens
 

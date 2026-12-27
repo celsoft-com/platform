@@ -282,6 +282,21 @@ describe("an app's setup", () => {
     expect(run.done).toHaveLength(3);
     expect(world.domains.map((d) => d.hostname).sort()).toEqual(["pages.acme.dev", "pr-4.pages.acme.dev"]);
   });
+
+  test("a preview still holding prod's data and secrets once its app's previews start empty is deployed again without them", async () => {
+    const target = { kind: "preview", pr: 4 } as const;
+    const secrets = { appSecrets: { STRIPE_KEY: "sk_live" } };
+    await save({ previewsCopyProd: true });
+    expect((await drive(newRun({ target, ref: "feature", commit: "b".repeat(40) }), secrets)).state).toBe("done");
+    expect(await drive(newRun({ kind: "check", target }), secrets)).toMatchObject({ state: "done", kind: "check" });
+    delete app.previewsCopyProd;
+    const run = await drive(newRun({ kind: "check", target }), secrets);
+    expect(run).toMatchObject({ state: "done", kind: "deploy" });
+    expect(run.done[0]).toContain("the preview still has pr-4, its copy of the prod database");
+    expect(run.done[0]).toContain("holds the app's secrets STRIPE_KEY");
+    expect(world.scripts.get("pages--pr-4")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(await drive(newRun({ kind: "check", target }), secrets)).toMatchObject({ state: "done", kind: "check" });
+  });
 });
 
 describe("the end of a deploy", () => {

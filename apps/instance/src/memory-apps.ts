@@ -59,6 +59,7 @@ export class MemoryApps implements AppStore {
     const app = this.apps.get(name);
     if (!app) return undefined;
     const next = { ...app, ...patch };
+    for (const [key, value] of Object.entries(patch)) if (value === undefined) delete (next as Record<string, unknown>)[key];
     this.apps.set(name, next);
     return next;
   }

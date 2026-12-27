@@ -37,9 +37,9 @@ export async function checkAddress(env: DeployEnv, zone: { id: string }, hostnam
 export const notOurs = (what: string, name: string) =>
   `The account already has a ${what} named ${name} that this instance did not make, so it will not use or change it. Remove that ${what} if nothing needs it, or add the app under another name.`;
 
-export const connects = (origin: { host: string; user: string }, uri: string) => {
+export const connects = (origin: { host: string; user: string; database: string }, uri: string) => {
   const url = new URL(uri);
-  return origin.host === url.hostname && origin.user === decodeURIComponent(url.username);
+  return origin.host === url.hostname && origin.user === decodeURIComponent(url.username) && origin.database === decodeURIComponent(url.pathname.slice(1));
 };
 
 export async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: Say): Promise<string> {

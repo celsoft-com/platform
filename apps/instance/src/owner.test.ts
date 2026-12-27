@@ -26,16 +26,23 @@ const OLD_PASSWORD = "the-password-they-lost-1";
 // Characters that can only appear in an answer if it leaked.
 const NEW_PASSWORD = "Zq9wX3rV6uK1oP4aS7dJ";
 
+// The branch the preview's database is on: the one empty previews share, or its own copy of prod's.
+let previews = "previews";
+// The databases asked, by name.
+let asked: string[] = [];
+
 const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.host === "console.neon.tech") {
     const path = url.pathname.replace("/api/v2/projects/p1", "");
-    if (path === "/branches") return Response.json({ branches: [{ id: "b-pr-4", name: "pr-4", default: false }, { id: "b-prod", name: "main", default: true }] });
-    if (path.endsWith("/databases")) return Response.json({ databases: [{ name: "neondb", owner_name: "neondb_owner" }] });
-    if (path === "/connection_uri") return Response.json({ uri: `postgresql://neondb_owner:pw@${url.searchParams.get("branch_id")}.us-east-2.aws.neon.tech/neondb` });
+    if (path === "/branches") return Response.json({ branches: [{ id: "b-pr-4", name: previews, default: false }, { id: "b-prod", name: "main", default: true }] });
+    if (path.endsWith("/databases")) return Response.json({ databases: ["neondb", ...(path.includes("b-pr-4") && previews === "previews" ? ["pr_4"] : [])].map((name) => ({ name, owner_name: "neondb_owner" })) });
+    if (path === "/connection_uri") return Response.json({ uri: `postgresql://neondb_owner:pw@${url.searchParams.get("branch_id")}.us-east-2.aws.neon.tech/${url.searchParams.get("database_name")}` });
   }
   if (url.pathname === "/sql") {
-    const branch = new URL(new Headers(init?.headers).get("neon-connection-string")!).hostname.split(".")[0] as BranchId;
+    const uri = new URL(new Headers(init?.headers).get("neon-connection-string")!);
+    const branch = uri.hostname.split(".")[0] as BranchId;
+    asked.push(uri.pathname);
     const { query, params } = JSON.parse(String(init?.body)) as { query: string; params: string[] };
     try {
       const result = await databases[branch].pool.query({ text: query, values: params, rowMode: "array", types: { getTypeParser: () => (value: string) => value } });
@@ -95,6 +102,8 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  previews = "previews";
+  asked = [];
   apps = new MemoryApps();
   apps.apps.set("pages", structuredClone(PAGES));
   apps.sourceRecords.set("pages-deployed", { name: "pages-deployed", repo: { owner: "acme", ownerId: 2, name: "pages-deployed", id: 7, private: true, defaultBranch: "main" }, addedBy: "ann@example.com", addedAt: "" });
@@ -129,6 +138,13 @@ describe("owner recovery", () => {
     expect(await owners(PREVIEW)).toEqual([member]);
     expect((await signIn(PREVIEW, member, NEW_PASSWORD)).status).toBe(200);
     expect(await owners(PROD)).toEqual(before);
+    // An empty preview's own database; one that copies prod has its own branch instead.
+    expect(asked).toEqual(["/pr_4"]);
+    previews = "pr-4";
+    expect((await call(PLATFORM, { email: member, password: NEW_PASSWORD, pr: 4 })).body.error).toBe("pages's preview 4 has no database; deploy it again.");
+    await apps.patch("pages", { previewsCopyProd: true });
+    expect((await call(PLATFORM, { email: member, password: NEW_PASSWORD, pr: 4 })).body.error).toBeUndefined();
+    expect(asked).toEqual(["/pr_4", "/neondb"]);
   });
 
   test("a missing account is refused, saying to sign up first, and nothing changes", async () => {

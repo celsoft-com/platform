@@ -501,23 +501,68 @@ describe("steps across alarms", () => {
 });
 
 describe("previews", () => {
-  test("a pull request gets its own Worker, address and copy of the prod database, and captures email", async () => {
+  const preview = (pr = 4) => run({ target: { kind: "preview", pr }, ref: "feature", commit: PR_COMMIT });
+  const PROJECT: Placed = { ...APP, resources: { neonProject: "proj-1" } };
+  const COPYING: Placed = { ...PROJECT, previewsCopyProd: true };
+  const SECRET = { appSecrets: { STRIPE_KEY: "sk_live" } };
+  const branches = () => world.projects.get("proj-1")!.branches.map((b) => b.name);
+  beforeEach(() => {
     world.projects.set("proj-1", { branches: [{ id: "br-main", name: "main", default: true }] });
-    const r = run({ target: { kind: "preview", pr: 4 }, ref: "feature", commit: PR_COMMIT });
-    const { patch } = await deploy(env(), { ...APP, resources: { neonProject: "proj-1" } }, r, async () => {});
+    world.files["platform.jsonc"] = JSON.stringify({ ...JSON.parse(PAGES), secrets: ["STRIPE_KEY"] });
+  });
+
+  test("a pull request gets its own Worker, address and empty database, none of the app's secrets, and captures email", async () => {
+    world.neonBusy = 2;
+    const r = preview();
+    const { patch } = await deploy(env(SECRET), PROJECT, r, async () => {});
     expect(patch).toMatchObject({ previews: [4], setups: { "pr-4": { commit: PR_COMMIT, mail: { from: "pages.acme.dev" } } } });
     expect(world.domains).toEqual([expect.objectContaining({ hostname: "pr-4.pages.acme.dev", service: "pages--pr-4" })]);
-    expect(builder.received["/migrate"]).toEqual({ uri: BRANCH_URI, forgetKeys: true });
+    expect(world.projects.get("proj-1")!.branches).toContainEqual({ id: "br-previews", name: "previews", default: false, init_source: "schema-only" });
+    expect(branches()).toEqual(["main", "previews"]);
+    expect(world.databases.get("br-previews")).toEqual(["pr_4"]);
+    expect(builder.received["/migrate"]).toMatchObject({ uri: expect.stringMatching(/@ep-3\..*\/pr_4\?/) });
+    expect(world.scripts.get("pages--pr-4")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(r.done).toContain("Previews of pages do not get its secrets, so this one runs without STRIPE_KEY.");
     expect([...world.buckets]).toEqual(["pages--previews"]);
     const vars = Object.fromEntries(binding("plain_text").map((b: { name: string; text: string }) => [b.name, b.text]));
     expect(vars).toMatchObject({ EMAIL_MODE: "capture", FILES_PREFIX: "pr-4/", DEPLOY_TARGET: "preview" });
     expect(world.mailDomains).toEqual([]);
 
-    const done = await cleanup(env(), { ...APP, resources: { neonProject: "proj-1" }, previews: [4] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
-    expect(done.patch).toEqual({ previews: [] });
+    // Another shares the branch, in a database of its own.
+    await deploy(env(SECRET), PROJECT, preview(5), async () => {});
+    expect(branches()).toEqual(["main", "previews"]);
+    expect(world.hyperdrives.map((h) => h.origin.database)).toEqual(["pr_4", "pr_5"]);
+
+    const done = await cleanup(env(), { ...PROJECT, previews: [4, 5] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
+    expect(done.patch).toEqual({ previews: [5] });
     expect(world.scripts.has("pages--pr-4")).toBe(false);
+    expect(world.hyperdrives.map((h) => h.name)).toEqual(["pages--pr-5"]);
+    expect(world.databases.get("br-previews")).toEqual(["pr_5"]);
+  });
+
+  test("with previews copying prod, one gets a copy of the prod database and the app's secrets", async () => {
+    await deploy(env(SECRET), COPYING, preview(), async () => {});
+    expect(builder.received["/migrate"]).toEqual({ uri: BRANCH_URI, forgetKeys: true });
+    expect(binding("secret_text")).toContainEqual({ type: "secret_text", name: "STRIPE_KEY", text: "sk_live" });
+    expect(branches()).toEqual(["main", "pr-4"]);
+    await cleanup(env(), { ...COPYING, previews: [4] }, run({ kind: "cleanup", target: { kind: "preview", pr: 4 } }), async () => {});
     expect(world.hyperdrives).toEqual([]);
-    expect(world.projects.get("proj-1")!.branches.map((b) => b.name)).toEqual(["main"]);
+    expect(branches()).toEqual(["main"]);
+  });
+
+  test("turning the switch either way replaces the preview's database, and takes or gives the app's secrets, on its next deploy", async () => {
+    await deploy(env(SECRET), COPYING, preview(), async () => {});
+    const emptied = preview();
+    await deploy(env(SECRET), PROJECT, emptied, async () => {});
+    expect(branches()).toEqual(["main", "previews"]);
+    expect(world.databases.get("br-previews")).toEqual(["pr_4"]);
+    expect(world.hyperdrives.map((h) => h.origin.database)).toEqual(["pr_4"]);
+    expect(world.scripts.get("pages--pr-4")!.secrets).toEqual(["BETTER_AUTH_SECRET"]);
+    expect(emptied.done).toEqual(expect.arrayContaining(["Removed the app's secrets STRIPE_KEY from the preview.", "Deleted the preview's copy of the prod database, pr-4."]));
+    await deploy(env(SECRET), COPYING, preview(), async () => {});
+    expect(branches()).toEqual(["main", "previews", "pr-4"]);
+    expect(world.databases.get("br-previews")).toEqual([]);
+    expect(world.scripts.get("pages--pr-4")!.secrets).toContain("STRIPE_KEY");
   });
 });
 
@@ -534,8 +579,10 @@ test("every stretch of a deploy, and of cleaning a preview up, says what it is d
   const app = { ...APP, resources: { neonProject: "proj-1" } };
   expect((await said((save) => deploy(env(), app, run(), save))).slice(0, 11)).toEqual([...from, "Backing up the prod database", ...rest]);
   const target = { kind: "preview" as const, pr: 4 };
-  expect(await said((save) => deploy(env(), app, run({ target, ref: "feature", commit: PR_COMMIT }), save))).toContain("Copying the prod database to the preview's branch pr-4");
-  expect(await said((save) => cleanup(env(), { ...app, previews: [4] }, run({ kind: "cleanup", target }), save))).toEqual(["Deleting the Worker pages--pr-4", "Deleting the database branch pr-4", "Deleting its sending keys"]);
+  const preview = run({ target, ref: "feature", commit: PR_COMMIT });
+  expect(await said((save) => deploy(env(), app, { ...preview }, save))).toEqual(expect.arrayContaining(["Making the branch previews keep their empty databases on", "Making the preview's empty database pr_4"]));
+  expect(await said((save) => deploy(env(), { ...app, previewsCopyProd: true }, { ...preview }, save))).toEqual(expect.arrayContaining(["Copying the prod database to the preview's branch pr-4", "Deleting the preview's empty database pr_4"]));
+  expect(await said((save) => cleanup(env(), { ...app, previews: [4] }, run({ kind: "cleanup", target }), save))).toEqual(["Deleting the Worker pages--pr-4", "Deleting the preview's copy of the prod database, pr-4", "Deleting its sending keys"]);
 });
 
 describe("removing", () => {
@@ -766,6 +813,17 @@ describe("sending email", () => {
     await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT }), async () => {});
     expect(vars()).toMatchObject({ EMAIL_MODE: "capture", EMAIL_FROM: "blog <noreply@pages.acme.dev>", EMAIL_SEND_TO: "*@acme.dev" });
     expect(world.keys.map((k) => k.name)).toContain("platform pr-2.blog.acme.dev from pages.acme.dev");
+  });
+
+  test("a preview emails only the default branch's list, whatever its pull request lists", async () => {
+    await pagesSends();
+    const listing = (to: string) => ({ "platform.jsonc": JSON.stringify({ ...JSON.parse(PAGES), previews: { sendEmailTo: [to] } }) });
+    world.files = listing("*@acme.dev");
+    world.filesAt[PR_COMMIT] = listing("*@anything.example");
+    const r = run({ app: "blog", target: { kind: "preview", pr: 2 }, ref: "feature", commit: PR_COMMIT });
+    await deploy(env(), { ...BLOG, sending: "pages.acme.dev" }, r, async () => {});
+    expect(vars().EMAIL_SEND_TO).toBe("*@acme.dev");
+    expect(r.warnings).toContain("This pull request changes previews.sendEmailTo; previews email only main's list (*@acme.dev) until it merges.");
   });
 
   test("an app already sending from a domain at its address becomes the default sender over a newer one", async () => {

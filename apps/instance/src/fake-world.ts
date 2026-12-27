@@ -61,7 +61,11 @@ export class World {
   // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
   holding = new Set<string>();
   lifecycles = new Map<string, unknown[]>();
-  projects = new Map<string, { name?: string; branches: { id: string; name: string; default: boolean }[] }>();
+  projects = new Map<string, { name?: string; branches: { id: string; name: string; default: boolean; init_source?: string }[] }>();
+  // Each branch's databases besides its first, neondb.
+  databases = new Map<string, string[]>();
+  // How many more database changes Neon refuses while a new branch starts.
+  neonBusy = 0;
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
   // How many sending domains Resend's plan holds.
@@ -70,6 +74,8 @@ export class World {
   // Tokens the instance's GitHub App minted, with what each may do.
   tokens: { token: string; permissions: Record<string, string> }[] = [];
   files: Record<string, string> = { "platform.jsonc": PAGES };
+  // Files as one ref has them, where it differs from files.
+  filesAt: Record<string, Record<string, string>> = {};
   containerApps: { id: string; name: string; durable_objects: { namespace_id: string } }[] = [{ id: "c1", name: "platform-builder", durable_objects: { namespace_id: "ns-builder" } }];
 
   fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -93,6 +99,11 @@ export class World {
       if (path === "/client/v4/accounts/acct/workers/durable_objects/namespaces") return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
       if (path === "/client/v4/accounts/acct/containers/applications") return ok(this.containerApps);
       if (path === "/client/v4/accounts/acct/workers/scripts" && method === "GET") return ok([...this.scripts].map(([id, s]) => ({ id, migration_tag: s.migration_tag })));
+      if ((m = /\/workers\/scripts\/([^/]+)\/secrets\/([^/]+)$/.exec(path)) && method === "DELETE") {
+        const script = this.scripts.get(decodeURIComponent(m[1]!))!;
+        script.secrets = script.secrets.filter((s) => s !== decodeURIComponent(m![2]!));
+        return ok({});
+      }
       if ((m = /\/workers\/scripts\/([^/]+)\/secrets$/.exec(path))) {
         const script = this.scripts.get(decodeURIComponent(m[1]!));
         if (method === "PUT") return script!.secrets.push((body as { name: string }).name), ok({});
@@ -191,8 +202,8 @@ export class World {
       if ((m = /^\/api\/v2\/projects\/([^/]+)\/branches$/.exec(path))) {
         const project = this.projects.get(m[1]!)!;
         if (method === "GET") return Response.json({ branches: project.branches });
-        const b = (body as { branch: { name: string } }).branch;
-        const branch = { id: `br-${b.name}`, name: b.name, default: false };
+        const b = (body as { branch: { name: string; init_source?: string } }).branch;
+        const branch = { id: `br-${b.name}`, name: b.name, default: false, ...(b.init_source ? { init_source: b.init_source } : {}) };
         project.branches.push(branch);
         return Response.json({ branch });
       }
@@ -201,8 +212,19 @@ export class World {
         project.branches = project.branches.filter((b) => b.id !== m![2]);
         return Response.json({});
       }
-      if (path.endsWith("/databases")) return Response.json({ databases: [{ name: "neondb", owner_name: "neondb_owner" }] });
-      if (path.endsWith("/connection_uri")) return Response.json({ uri: url.searchParams.get("branch_id") === "br-main" ? DB_URI : BRANCH_URI });
+      if ((m = /\/branches\/([^/]+)\/databases(?:\/([^/]+))?$/.exec(path))) {
+        const [, branch, name] = m;
+        const extra = this.databases.get(branch!) ?? [];
+        if (method === "GET") return Response.json({ databases: ["neondb", ...extra].map((d) => ({ name: d, owner_name: "neondb_owner" })) });
+        if (this.neonBusy > 0) return this.neonBusy--, Response.json({ message: "project already has running operations" }, { status: 423 });
+        this.databases.set(branch!, name ? extra.filter((d) => d !== name) : [...extra, (body as { database: { name: string } }).database.name]);
+        return Response.json({});
+      }
+      if (path.endsWith("/connection_uri")) {
+        const branch = url.searchParams.get("branch_id");
+        if (branch === "br-previews") return Response.json({ uri: `postgresql://neondb_owner:pw@ep-3.us-east-2.aws.neon.tech/${url.searchParams.get("database_name")}?sslmode=require` });
+        return Response.json({ uri: branch === "br-main" ? DB_URI : BRANCH_URI });
+      }
     }
 
     if (host === "api.resend.com") {
@@ -242,7 +264,8 @@ export class World {
       if (path.endsWith("/installation")) return new Response(null, { status: 404 });
       if (path.includes("/commits/")) return new Response(path.endsWith("/main") ? COMMIT : PR_COMMIT);
       if (path.includes("/contents/")) {
-        const file = this.files[decodeURIComponent(path.split("/contents/")[1]!)];
+        const at = decodeURIComponent(path.split("/contents/")[1]!);
+        const file = this.filesAt[url.searchParams.get("ref") ?? ""]?.[at] ?? this.files[at];
         return file === undefined ? new Response(null, { status: 404 }) : new Response(file);
       }
       if (path.includes("/tarball/")) return new Response("tarball-bytes");

@@ -1,5 +1,6 @@
 // The Neon calls deploying an app makes: each app gets a Neon project of its own, prod on its
-// default branch, previews and backups as branches copied from it.
+// default branch, backups and prod copy previews as branches copied from it, and empty previews as
+// databases of their own on a branch holding prod's schema and none of its rows.
 
 import { SetupError } from "./cloudflare.ts";
 
@@ -91,13 +92,22 @@ export class Neon {
     return (await this.call<{ branches: Branch[] }>("list the app's database branches", "GET", `/projects/${project}/branches`)).branches;
   }
 
-  async createBranch(project: string, name: string, parent: string, endpoint: boolean): Promise<Branch> {
-    const body = { branch: { name, parent_id: parent }, ...(endpoint ? { endpoints: [{ type: "read_write" }] } : {}) };
+  // A schema-only branch copies the parent's tables and none of its rows, and needs an endpoint.
+  async createBranch(project: string, name: string, parent: string, endpoint: boolean, schemaOnly = false): Promise<Branch> {
+    const body = { branch: { name, parent_id: parent, ...(schemaOnly ? { init_source: "schema-only" } : {}) }, ...(endpoint || schemaOnly ? { endpoints: [{ type: "read_write" }] } : {}) };
     return (await this.call<{ branch: Branch }>(`make the database branch ${name}`, "POST", `/projects/${project}/branches`, body)).branch;
   }
 
   deleteBranch(project: string, id: string) {
     return this.call<unknown>("delete a database branch", "DELETE", `/projects/${project}/branches/${id}`);
+  }
+
+  createDatabase(project: string, branch: string, name: string, owner: string) {
+    return this.call<unknown>(`make the database ${name}`, "POST", `/projects/${project}/branches/${branch}/databases`, { database: { name, owner_name: owner } });
+  }
+
+  deleteDatabase(project: string, branch: string, name: string) {
+    return this.call<unknown>(`delete the database ${name}`, "DELETE", `/projects/${project}/branches/${branch}/databases/${encodeURIComponent(name)}`);
   }
 
   // The direct (unpooled) address of a branch's database: Hyperdrive pools connections itself.

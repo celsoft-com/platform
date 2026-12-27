@@ -61,7 +61,7 @@ export const configSchema = z
         sendEmailTo: z
           .array(z.string().regex(/^(\*|[a-z0-9._%+-]+)@[a-z0-9.-]+\.[a-z]{2,}$/, "must be a lowercase address such as sam@example.com, or *@example.com for a whole domain"))
           .default([])
-          .describe("Addresses previews really email, such as your team's; every other address is only logged, since a preview's database is a copy of prod"),
+          .describe("Addresses previews really email, such as your team's; every other address is only logged, since a preview's database can be a copy of prod. Read from the default branch"),
       })
       .strict()
       .default({ sendEmailTo: [] }),

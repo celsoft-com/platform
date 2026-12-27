@@ -2,13 +2,13 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
-import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
+import { appsOwn, builtFacts, describe, factsOf, GONE, LOOKS, nameOf, OLDER, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
+import { emptyPreview, readConfig, names, previewAddress, PREVIEWS_BRANCH, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
 import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
-import { Neon, placement, type Branch } from "./neon.ts";
+import { Neon, NeonFailure, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
 import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
 import { passes, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
@@ -296,10 +296,13 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   const config = readConfig(text, app.name, hostname);
   for (const w of config.warnings) await say.warn(w);
   const f = config.features;
+  if (target.kind === "preview" && f.email) f.previews = { sendEmailTo: await defaultSendTo(app, source, path, hostname, f.previews.sendEmailTo, say) };
   carry.features = f;
   carry.config = config.text;
 
-  const missingSecrets = f.secrets.filter((s) => !env.appSecrets[s]);
+  const empty = emptyPreview(app, target);
+  if (empty && f.secrets.length) await say.done(`Previews of ${app.name} do not get its secrets, so this one runs without ${list(f.secrets)}.`);
+  const missingSecrets = empty ? [] : f.secrets.filter((s) => !env.appSecrets[s]);
   if (missingSecrets.length) throw new SetupError(`The app needs ${missingSecrets.join(", ")}; set ${missingSecrets.length === 1 ? "it" : "them"} under the app's Secrets, then deploy again.`);
 
   await say.doing(`Checking that ${hostname} is free for this app`);
@@ -329,6 +332,20 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 
   // Whether it takes files too, only its build says.
   for (const bucket of bucketsOf(app.name, target, { files: f.files, uploads: false })) await prepareBucket(env, bucket, say);
+}
+
+// Whom a preview emails is the default branch's choice: a pull request's own list could name anyone.
+async function defaultSendTo(app: Placed, source: GitHubRepo, path: string, hostname: string, theirs: string[], say: Say): Promise<string[]> {
+  const branch = app.repo.defaultBranch;
+  const text = await source.file(path, branch);
+  let mine: string[] = [];
+  try {
+    if (text !== undefined) mine = readConfig(text, app.name, hostname).features.previews.sendEmailTo;
+  } catch (error) {
+    if (!(error instanceof SetupError)) throw error;
+  }
+  if ([...theirs].sort().join() !== [...mine].sort().join()) await say.warn(`This pull request changes previews.sendEmailTo; previews email only ${branch}'s list (${mine.join(", ") || "nobody"}) until it merges.`);
+  return mine;
 }
 
 async function prepareBucket(env: DeployEnv, bucket: Bucket, say: Say): Promise<void> {
@@ -399,21 +416,31 @@ async function upload({ env, app, run, say, carry, patch, n, hostname }: Step): 
   };
   carry.facts = facts;
   const setup = await describe(app, run.target, facts);
+  const empty = emptyPreview(app, run.target);
   for (const bucket of setup.buckets) await prepareBucket(env, bucket, say);
+  const existing = await cf.script(account, n.worker);
+  if (empty && existing) {
+    // Made when the app's previews copied prod; an upload alone would keep them.
+    const kept = appsOwn((await cf.secrets(account, n.worker)).map((s) => s.name));
+    if (kept.length) await say.doing("Removing the app's secrets from the preview");
+    for (const s of kept) await cf.deleteSecret(account, n.worker, s);
+    if (kept.length) await say.done(`Removed the app's secrets ${list(kept)} from the preview.`);
+  }
   await say.doing(`Uploading the Worker ${n.worker}`);
   const form = scriptForm({
     setup,
     wrangler: built.wrangler,
     bundle,
     hyperdrive: carry.database?.hyperdrive,
-    secrets: { ...env.appSecrets, ...carry.generated },
+    secrets: { ...(empty ? {} : env.appSecrets), ...carry.generated },
     assetsJwt,
-    migrationTag: (await cf.script(account, n.worker))?.migration_tag,
+    migrationTag: existing?.migration_tag,
     placement: carry.database?.placement,
   });
   await cf.uploadScript(account, n.worker, form);
   patch.setups = { ...app.setups, [targetKey(run.target)]: facts };
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
+  if (f.database && run.target.kind === "preview") await dropPreviewData(env, app, run.target, empty ? "copy" : "empty", say);
   // Only now that the Worker has its key is any before it needless.
   if (facts.mail?.key) await dropKeys(env.resend!, [hostname], facts.mail.key).catch((error: Error) => say.warn(`Could not delete the app's sending keys from before: ${error.message}`));
   await builder.destroy().catch(() => undefined);
@@ -689,8 +716,10 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
   if (target.kind === "prod") {
     // A database made just now holds nothing to back up.
     if (!made) await backup(env, project.id, prod, branches, say);
+  } else if (emptyPreview(app, target)) {
+    return { uri: await emptyDatabase(env, project.id, prod, branches, names(app.name, target).database!, say), region: project.region_id, copied: false };
   } else {
-    const name = `pr-${target.pr}`;
+    const name = names(app.name, target).branch!;
     const found = branches.find((b) => b.name === name);
     if (!found) await say.doing(`Copying the prod database to the preview's branch ${name}`);
     branch = found ?? (await neon.createBranch(project.id, name, prod.id, true));
@@ -698,6 +727,59 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
     if (copied) await say.done(`Copied the prod database to the preview's branch ${name}.`);
   }
   return { uri: await neon.connectionUri(project.id, branch.id), region: project.region_id, copied };
+}
+
+// An empty preview's database, made the first time: the preview's migrations fill it, with no row of prod's.
+async function emptyDatabase(env: DeployEnv, project: string, prod: Branch, branches: Branch[], database: string, say: Say): Promise<string> {
+  const neon = env.neon!;
+  let shared = branches.find((b) => b.name === PREVIEWS_BRANCH);
+  if (!shared) {
+    await say.doing("Making the branch previews keep their empty databases on");
+    shared = await neon.createBranch(project, PREVIEWS_BRANCH, prod.id, true, true);
+    await say.done(`Made the branch ${PREVIEWS_BRANCH} for previews' empty databases, with prod's tables and none of its rows.`);
+  }
+  const databases = await neon.databases(project, shared.id);
+  const role = databases[0]?.owner_name;
+  if (!role) throw new SetupError(`The app's Neon branch ${PREVIEWS_BRANCH} has no database to take its owner from; delete the branch in Neon, then deploy again.`);
+  if (!databases.some((d) => d.name === database)) {
+    await say.doing(`Making the preview's empty database ${database}`);
+    await onceFree(env, () => neon.createDatabase(project, shared.id, database, role));
+    await say.done(`Made the preview's empty database ${database}.`);
+  }
+  return neon.connectionUri(project, shared.id, { database, role });
+}
+
+// Neon refuses a change, 423, while the project is still at the one before, such as a branch just made.
+async function onceFree(env: DeployEnv, change: () => Promise<unknown>): Promise<void> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return void (await change());
+    } catch (error) {
+      if (!(error instanceof NeonFailure && error.status === 423) || tries >= 15) throw error;
+      await env.sleep(2_000);
+    }
+  }
+}
+
+// Deletes a preview's copy of prod's database, its empty one, or, as its cleanup does, whichever it has.
+async function dropPreviewData(env: DeployEnv, app: App, target: Target, which: "copy" | "empty" | "any", say: Say): Promise<void> {
+  const project = app.resources.neonProject;
+  if (!env.neon || !project) return;
+  const neon = env.neon;
+  const n = names(app.name, target);
+  const branches = await neon.branches(project);
+  const copy = which === "empty" ? undefined : branches.find((b) => b.name === n.branch);
+  if (copy) {
+    await say.doing(`Deleting the preview's copy of the prod database, ${copy.name}`);
+    await onceFree(env, () => neon.deleteBranch(project, copy.id));
+    await say.done(`Deleted the preview's copy of the prod database, ${copy.name}.`);
+  }
+  const shared = which === "copy" ? undefined : branches.find((b) => b.name === PREVIEWS_BRANCH);
+  if (shared && (await neon.databases(project, shared.id)).some((d) => d.name === n.database)) {
+    await say.doing(`Deleting the preview's empty database ${n.database}`);
+    await onceFree(env, () => neon.deleteDatabase(project, shared.id, n.database!));
+    await say.done(`Deleted the preview's empty database ${n.database}.`);
+  }
 }
 
 // Neon includes ten branches a project, so only the newest few backups are kept.
@@ -753,21 +835,14 @@ async function retireAddress(env: DeployEnv, app: App, old: { address: string; z
   await say.done(`${old.address} no longer serves the app.`);
 }
 
-// Removes a preview: its Worker, database branch and sending key. Its files expire on their own.
+// Removes a preview: its Worker, database and sending key. Its files expire on their own.
 export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Run) => Promise<void>): Promise<Outcome> {
   const say = new Reporter(run, save, env.now);
   if (run.target.kind !== "preview") throw new SetupError("Only a preview is cleaned up.");
   const pr = run.target.pr;
   const n = names(app.name, run.target);
   await removeWorker(env, n.worker, n.hyperdrive, say);
-  if (env.neon && app.resources.neonProject) {
-    await say.doing(`Deleting the database branch ${n.branch}`);
-    const branch = (await env.neon.branches(app.resources.neonProject)).find((b) => b.name === n.branch);
-    if (branch) {
-      await env.neon.deleteBranch(app.resources.neonProject, branch.id);
-      await say.done(`Deleted the database branch ${branch.name}.`);
-    }
-  }
+  await dropPreviewData(env, app, run.target, "any", say);
   await deleteKeys(env, [previewAddress(pr, app.address)], say);
   const key = targetKey(run.target);
   const without = <T>(kept: Record<string, T> | undefined) => kept && Object.fromEntries(Object.entries(kept).filter(([k]) => k !== key));

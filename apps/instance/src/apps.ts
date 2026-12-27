@@ -67,6 +67,9 @@ export interface App {
   // domains, such as the address the app moves to; the instance never makes or deletes it.
   mailDomain?: string;
   previews: number[];
+  // Its previews copy prod's data and get its secrets, which anyone who can push a branch then reads;
+  // without it each starts empty and gets none. Only a platform admin sets it.
+  previewsCopyProd?: boolean;
   // Set once someone removes it, until its removal is done or it is deployed again after one that failed.
   removing?: true;
   // What each of its Workers' last deploy learned, by "prod" or "pr-<n>", from which its setup is worked
@@ -185,12 +188,20 @@ export function needs(f: Features): string[] {
 export type Target = { kind: "prod" } | { kind: "preview"; pr: number };
 
 // `uploads` holds files on their way to the app's upload endpoints; previews share one apart from
-// prod's, so nothing held on one is within the other's reach.
+// prod's, so nothing held on one is within the other's reach. `branch` holds a preview's copy of prod's
+// database; an empty preview's is `database`, on PREVIEWS_BRANCH.
 export function names(app: string, target: Target) {
-  if (target.kind === "prod") return { worker: app, hyperdrive: app, branch: undefined, bucket: `${app}--files`, uploads: `${app}--uploads`, filesPrefix: "" };
+  if (target.kind === "prod") return { worker: app, hyperdrive: app, branch: undefined, database: undefined, bucket: `${app}--files`, uploads: `${app}--uploads`, filesPrefix: "" };
   const suffix = `pr-${target.pr}`;
-  return { worker: `${app}--${suffix}`, hyperdrive: `${app}--${suffix}`, branch: suffix, bucket: `${app}--previews`, uploads: `${app}--pr-uploads`, filesPrefix: `${suffix}/` };
+  return { worker: `${app}--${suffix}`, hyperdrive: `${app}--${suffix}`, branch: suffix, database: `pr_${target.pr}`, bucket: `${app}--previews`, uploads: `${app}--pr-uploads`, filesPrefix: `${suffix}/` };
 }
+
+// The database branch empty previews share, each in a database of its own: prod's tables, none of its rows.
+export const PREVIEWS_BRANCH = "previews";
+
+// A preview runs code anyone who can push a branch wrote, so it gets prod's data and the app's
+// secrets only when a platform admin chose that for the app.
+export const emptyPreview = (app: App, target: Target) => target.kind === "preview" && !app.previewsCopyProd;
 
 export const previewAddress = (pr: number, address: string) => `pr-${pr}.${address}`;
 
