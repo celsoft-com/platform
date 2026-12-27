@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { withClient } from "./adapters/database.js";
 import { DrizzleMigrator } from "./adapters/drizzle.js";
@@ -54,8 +54,16 @@ export async function dev({ appDir, config, terminal, pages, staticPoints, uploa
     uploadsBucket: uploads ? `${config.name}-dev-uploads` : undefined,
     pages,
   }) as Record<string, unknown>;
+  if (config.frontend) await ensureFrontendDir(appDir, config.frontend.dir, terminal);
   terminal.log(`• Starting the local Worker, to serve at ${appUrl}; email is captured to this terminal`);
   await new WranglerCli(appDir, config.worker).dev(local, { ...secrets, ...(config.auth && { BETTER_AUTH_SECRET: "local-development-only" }) }, uri);
+}
+
+// wrangler dev refuses to start when the assets folder is missing, as in a fresh clone.
+async function ensureFrontendDir(appDir: string, dir: string, terminal: Terminal): Promise<void> {
+  if (await exists(join(appDir, dir))) return;
+  await mkdir(join(appDir, dir), { recursive: true });
+  terminal.log(`• Made ${dir}, empty: the frontend is not built yet, so the local Worker has none of its files until it is`);
 }
 
 // The app's own secrets, from .dev.vars, wrangler's file for them.
