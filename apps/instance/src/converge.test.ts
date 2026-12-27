@@ -371,7 +371,7 @@ describe("the scheduled check", () => {
       if (run.doing && seen.at(-1) !== run.doing.what) seen.push(run.doing.what);
       done.push((await apps.instanceRuns("check")).at(-1)!.done);
     });
-    expect(seen).toEqual(["Checking the instance's sign-in", "Checking the setup of pages, 1 of 2", "Checking the setup of blog, 2 of 2"]);
+    expect(seen).toEqual(["Checking the instance's sign-in", "Checking which repos the instance's GitHub App is on", "Checking the setup of pages, 1 of 2", "Checking the setup of blog, 2 of 2"]);
     expect(done).toContainEqual(["The instance's sign-in is as it should be."]);
     expect(ended).toMatchObject({ state: "done", warnings: [expect.stringMatching(/^pages: The DNS record/), expect.stringMatching(/^blog: The DNS record/)] });
   });
@@ -387,7 +387,7 @@ describe("the scheduled check", () => {
     expect((await shown())[0]).toMatchObject({ title: "The instance cannot check its sign-in", run: { kind: "check", state: "queued" } });
     expect((await shown())[0]).not.toHaveProperty("button");
     const failed = await driveInstance(ctx(), "check");
-    expect(failed).toMatchObject({ state: "failed", error: expect.stringMatching(/^Its sign-in: .*Access application is missing/), done: ["pages has everything it needs.", "blog has everything it needs."] });
+    expect(failed).toMatchObject({ state: "failed", error: expect.stringMatching(/^Its sign-in: .*Access application is missing/), done: ["The instance's GitHub App is only on the repos it was given.", "pages has everything it needs.", "blog has everything it needs."] });
     record.aud = "aud";
     await check("ann@example.com");
     expect(await shown()).toEqual([expect.objectContaining({ title: "The instance's checks go through again", run: expect.objectContaining({ state: "done" }) })]);
