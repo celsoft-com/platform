@@ -50,6 +50,10 @@ export interface RunRecord {
   finishedAt?: string;
 }
 
+// An error as long as a page or a model is given it: a build machine's is its own code's to write.
+const ERROR_MAX = 1000;
+export const shortened = (error: string) => (error.length > ERROR_MAX ? `${error.slice(0, ERROR_MAX)}…` : error);
+
 export const active = (run: RunRecord | undefined) => run?.state === "queued" || run?.state === "running";
 
 // Where a run is: the step it is on, how many times that step was tried, and what earlier steps carry.

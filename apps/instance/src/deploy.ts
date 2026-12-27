@@ -11,7 +11,7 @@ import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, NeonFailure, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
 import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
-import { passes, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
+import { passes, Reporter, retries, shortened, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
@@ -389,7 +389,8 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
   const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, install: app.build.install, build: app.build.build }));
   // An older build machine leaves it out, which must never read as an app that takes none.
   if (typeof built.uploads !== "boolean") throw new OldMachine();
-  await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
+  const plain = (word: string) => (/^[\w.+-]{1,40}$/.test(word) ? word : "(unknown)");
+  await say.done(`Built with ${plain(built.manager)} and @celsoft/platform ${plain(built.framework)}.`);
   if (!built.upToDate) throw new SetupError(UNGENERATED);
   carry.built = built;
 }
@@ -658,10 +659,15 @@ export async function machineStep<T>(machine: Builder, run: Pick<RunRecord, "log
   const response = await machine.fetch(new Request(`http://builder${path}`, init)).catch(unanswered);
   // Cloudflare, not the machine's server, answers for a machine that is gone, never in JSON.
   const result = (await response.json().catch(() => ({ error: `the machine answered ${response.status}`, stopped: response.status >= 500 }))) as T & { error?: string; log?: string[]; stopped?: boolean };
-  if (result.stopped) throw new MachineStopped(result.error ?? "the machine is shutting down");
+  // The app's code runs on the machine, so what it says goes only in the run's error and log, which the
+  // connector gives as untrusted, never in what the run did.
+  if (result.stopped) {
+    console.error(`${what} was shut down`, result.error);
+    throw new MachineStopped("the machine is shutting down");
+  }
   if (!response.ok || result.error) {
-    run.log = result.log;
-    throw new SetupError(`${what} stopped: ${result.error ?? response.status}.`);
+    if (Array.isArray(result.log)) run.log = result.log.map(String);
+    throw new SetupError(`${what} stopped: ${shortened(String(result.error ?? response.status))}.`);
   }
   return result;
 }

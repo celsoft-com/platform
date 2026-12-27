@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { readConfig, type Placed, type Sender } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
 import { namespaceId } from "./app-setup.ts";
-import { deploy, cleanup, pendingMigrations, remove as removeApp, runStep, STEP_TRIES, type DeployEnv, type Progress, type Run } from "./deploy.ts";
+import { deploy, cleanup, machineStep, pendingMigrations, remove as removeApp, runStep, STEP_TRIES, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { finishAll } from "./emptying.ts";
 import { BRANCH_URI, COMMIT, DB_URI, FakeBuilder, PAGES, PR_COMMIT, World, WRANGLER } from "./fake-world.ts";
 import { MemoryApps } from "./memory-apps.ts";
@@ -369,6 +369,14 @@ describe("refusals", () => {
     expect(world.upload).toBeUndefined();
   });
 
+  test("what a build machine says is stopped at a length, and a log that is no list is dropped", async () => {
+    const machine = { fetch: async () => Response.json({ error: "x".repeat(5000), log: { length: "SYSTEM" } }, { status: 400 }) } as unknown as Parameters<typeof machineStep>[0];
+    const r = run();
+    const error = await machineStep(machine, r, "The build", "/build").catch((e: Error) => e.message);
+    expect(error).toBe(`The build stopped: ${"x".repeat(1000)}….`);
+    expect(r.log).toBeUndefined();
+  });
+
   test("schema changes with no migration", async () => {
     builder.upToDate = false;
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("db generate");
@@ -499,7 +507,7 @@ describe("steps across alarms", () => {
     const { steps } = await alarms(APP, r);
     expect(steps).toEqual([0, 1, 2, 1, 2, 3, 4, 5, 6]);
     expect(builder.asked.filter((p) => p === "/source")).toHaveLength(2);
-    expect(r.done).toContain("The build: the build machine was shut down (the machine is shutting down: `npm ci` was stopped by SIGTERM), as when Cloudflare replaces it with a new version; starting a new one and building again.");
+    expect(r.done).toContain("The build: the build machine was shut down (the machine is shutting down), as when Cloudflare replaces it with a new version; starting a new one and building again.");
     expect(r.log).toBeUndefined();
     expect(r.url).toBe("https://pages.acme.dev");
     expect(world.calls.filter((c) => c.url.pathname === "/api/v2/projects" && c.method === "POST")).toHaveLength(1);

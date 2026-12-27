@@ -536,7 +536,8 @@ GitHub's errors are written by others.
 | `retire` `{worker}` | `POST retire` | super admin |
 
 Platform admins' tools are the super admin's too. `app` and `source` leave out a stopped
-build's log; `app_log` gives an app's, wrapped as untrusted text. Removing an app, retiring a Worker and taking an
+build's log; `app_log` gives an app's, wrapped as untrusted text, and every
+run's `error` comes shortened and wrapped the same way, each `<` in them written `&lt;`. Removing an app, retiring a Worker and taking an
 address over are the person's alone, so no tool does them: each answers `confirm`, the app's page
 with that step ready for the person to confirm. `app_remove` deletes nothing and links the page's
 Remove dialog, where the person types the name and chooses whether the database and files go;
