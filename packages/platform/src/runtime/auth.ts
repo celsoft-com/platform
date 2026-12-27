@@ -11,7 +11,7 @@ import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { sql } from "drizzle-orm";
 import { APIError } from "better-auth/api";
 import { generateId } from "better-auth";
-import { INVITE_FIELD, INVITE_ONLY, signupWay, useInvite } from "./invites.js";
+import { INVITE_FIELD, INVITE_ONLY, sendInviteOnlyNotice, signupWay, useInvite } from "./invites.js";
 import { readJsonBody } from "./shared.js";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { authSchema } from "../schema.js";
@@ -131,7 +131,7 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
             if (ctx?.path === "/sign-up/email") {
               const way = await signupWay(db, user.email, (ctx.body as Record<string, unknown> | undefined)?.[INVITE_FIELD], { open: signup === "open", owner });
               if (!way) {
-                await email.send({ to: user.email, subject: `${appName} is invite-only`, text: `Someone tried to create an account on ${appName} with this address. ${INVITE_ONLY}.\n\nIf it was not you, ignore this email.` });
+                await sendInviteOnlyNotice(db, email, user.email, appName);
                 throw APIError.from("FORBIDDEN", { message: INVITE_ONLY, code: "INVITE_ONLY" });
               }
               verified = way === "invited";

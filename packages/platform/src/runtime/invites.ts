@@ -15,6 +15,9 @@ export const INVITE_DAYS = 14;
 export const INVITE_ONLY = "This app is invite-only; ask an admin for an invitation";
 // The sign-up body's field, and the sign-up link's parameter, that carries an invitation's token.
 export const INVITE_FIELD = "invite";
+const NOTICE = "invite-only-notice:";
+const NOTICE_DAYS = 30;
+export const NOTICES_A_DAY = 10;
 const INVITER_ROLES = ["owner", "admin"];
 
 export interface Invite {
@@ -50,6 +53,29 @@ export async function signupWay(db: Db, email: string, token: unknown, rules: { 
   ).rows as { owned: boolean; invited: boolean; allowed: boolean }[];
   if (rules.owner && !row!.owned) return address === rules.owner ? "allowed" : null;
   return row!.invited ? "invited" : row!.allowed || rules.open ? "allowed" : null;
+}
+
+// Tells an uninvited address that the app is invite-only. Anyone can make the app send this, so an
+// address is told once in NOTICE_DAYS and the app sends at most NOTICES_A_DAY, which leaves the email
+// quota for mail people asked for. Who was told is kept in Better Auth's verification table, which
+// drops its expired rows. A failure is only logged, so the answer never tells who is invited.
+export async function sendInviteOnlyNotice(db: Db, email: Email, to: string, appName: string): Promise<void> {
+  const address = to.trim().toLowerCase();
+  try {
+    const due = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('@celsoft/platform invite-only notices'))`);
+      const added = await tx.execute(sql`
+        insert into verification (identifier, value, expires_at)
+        select ${NOTICE + address}, 'sent', now() + make_interval(days => ${NOTICE_DAYS})
+        where not exists (select 1 from verification where identifier = ${NOTICE + address} and expires_at > now())
+          and (select count(*) from verification where starts_with(identifier, ${NOTICE}) and created_at > now() - interval '1 day') < ${NOTICES_A_DAY}`);
+      return added.rowCount === 1;
+    });
+    if (!due) return;
+    await email.send({ to: address, subject: `${appName} is invite-only`, text: `Someone tried to create an account on ${appName} with this address. ${INVITE_ONLY}.\n\nIf it was not you, ignore this email.` });
+  } catch (error) {
+    console.error("the invite-only notice was not sent", error);
+  }
 }
 
 // Called once an address has signed up, so its invitation cannot be used again.

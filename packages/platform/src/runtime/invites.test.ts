@@ -3,7 +3,7 @@ import { Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { freshDatabase } from "../../test/database.js";
 import { defineApp } from "./index.js";
-import { INVITE_ONLY } from "./invites.js";
+import { INVITE_ONLY, NOTICES_A_DAY } from "./invites.js";
 
 // Invite-only sign-up through the Worker, with Better Auth and Postgres: see docs/design.md, Auth,
 // Signup. The file's database starts empty, so its first sign-up is the app's first account.
@@ -177,6 +177,40 @@ describe("Invite-only sign-up", () => {
       expect(made.body.user.emailVerified).toBe(true);
       expect(sentByResend).toEqual([]);
       expect((await signIn(invited, "a-long-password-1")).status).toBe(200);
+    });
+
+    describe("what an uninvited sign-up mails", () => {
+      const notices = () => sentByResend.filter((m) => m.subject === "test is invite-only");
+      const shape = (a: { status: number; body: { token: unknown; user: Record<string, unknown> } }) => [a.status, a.body.token, Object.keys(a.body.user).sort()];
+      beforeEach(() => pool.query("delete from verification"));
+
+      it("I12: an address is told once, however often it is tried and however it is spelled", async () => {
+        const stranger = address();
+        const first = await signUp(stranger, sending);
+        const again = await Promise.all([signUp(stranger, sending), signUp(stranger.toUpperCase(), sending)]);
+        for (const a of again) expect(shape(a)).toEqual(shape(first));
+        expect(notices().map((m) => m.to)).toEqual([stranger]);
+        await pool.query("update verification set expires_at = now() - interval '1 second', created_at = now() - interval '31 days'");
+        await signUp(stranger, sending);
+        expect(notices()).toHaveLength(2);
+      });
+
+      it("I13: past the day's ceiling no stranger is mailed, the answer is the same, and a password reset is still sent", async () => {
+        const answers = await Promise.all(Array.from({ length: NOTICES_A_DAY + 5 }, () => signUp(address(), sending)));
+        for (const a of answers) expect(shape(a)).toEqual(shape(answers[0]!));
+        expect(answers[0]!.status).toBe(200);
+        expect(notices()).toHaveLength(NOTICES_A_DAY);
+        const member = (await pool.query(`select email from "user" where role = 'owner'`)).rows[0].email;
+        expect((await send("/api/auth/request-password-reset", { body: { email: member }, env: sending })).status).toBe(200);
+        expect(sentByResend.filter((m) => m.to === member).map((m) => m.subject)).toEqual(["Reset your password"]);
+      });
+
+      it("I14: a notice that fails to send answers the same", async () => {
+        const sent = await signUp(address(), sending);
+        vi.mocked(globalThis.fetch).mockImplementation(async () => new Response("quota", { status: 429 }));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        expect(shape(await signUp(address(), sending))).toEqual(shape(sent));
+      });
     });
   });
 
