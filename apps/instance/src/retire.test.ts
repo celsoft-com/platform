@@ -11,7 +11,7 @@ import { notices } from "./notices.ts";
 import { Resend } from "./resend.ts";
 import { retirable, retire as run, type RetireEnv } from "./retire.ts";
 import { handle } from "./routes.ts";
-import { advance, Reporter, type RunRecord } from "./runs.ts";
+import { advance, Pulse, Reporter, type RunRecord } from "./runs.ts";
 import type { InstanceRecord } from "./setup.ts";
 
 // The account after pages took pages.acme.dev over from the old site's Worker, pages-old: the old
@@ -302,7 +302,7 @@ describe("retiring an old site", () => {
     const step = async (r: Run, during: (r: Run) => void = () => {}) => {
       const storage = new MemoryStorage();
       await storage.put("runs", [r]);
-      await advance<Run, Progress>(storage, { now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (run, progress, save) => appStep(ctx, record, "platform.acme.dev", run, async (x) => (during(x), save(x)), progress) });
+      await advance<Run, Progress>(storage, { pulse: new Pulse(), now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (run, progress, save) => appStep(ctx, record, "platform.acme.dev", run, async (x) => (during(x), save(x)), progress) });
       return (await storage.get<Run[]>("runs"))![0]!;
     };
     const record = { state: "claimed", email: "ann@example.com", account: "acct", script: "platform", authDomain: "t", aud: "a" } as InstanceRecord;

@@ -8,7 +8,8 @@ import { BRANCH_URI, COMMIT, DB_URI, FakeBuilder, PAGES, PR_COMMIT, World, WRANG
 import { MemoryApps } from "./memory-apps.ts";
 import { Neon } from "./neon.ts";
 import { Resend } from "./resend.ts";
-import { Reporter } from "./runs.ts";
+import { MemoryStorage } from "./memory-runs.ts";
+import { advance, Pulse, Reporter, runs, WATCH_MS } from "./runs.ts";
 
 let world: World;
 // Removes an app at once, `done` holding what it says.
@@ -342,7 +343,7 @@ describe("steps across alarms", () => {
 
   test(`a step cut off ${STEP_TRIES} times stops the run, saying so, and destroys the machine`, async () => {
     const r = run({ commit: COMMIT });
-    await expect(runStep(env(), APP, r, async () => {}, { step: 2, tries: STEP_TRIES + 1, carry: {}, patch: {} })).rejects.toThrow(`The build was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
+    await expect(runStep(env(), APP, r, async () => {}, { step: 2, tries: STEP_TRIES + 1, carry: {}, patch: {} })).rejects.toThrow(`The build was cut off ${STEP_TRIES} times, by new versions of the instance or at the 15 minutes a step may run; deploy again.`);
     expect(builder.asked).toEqual([]);
     expect(builder.destroyed).toBe(true);
   });
@@ -414,6 +415,61 @@ describe("steps across alarms", () => {
     const reset = Object.assign(new Error("reset"), { durableObjectReset: true });
     await expect(runStep(env({ machine: async () => Promise.reject(reset) }), APP, run({ commit: COMMIT }), async () => {}, { step: 1, tries: 1, carry: {}, patch: {} })).rejects.toBe(reset);
     expect(world.calls.filter((c) => c.url.pathname.includes("/statuses/") && JSON.stringify(c).includes("failure"))).toEqual([]);
+  });
+
+  test("a deploy whose build a new version of the instance cuts off goes on within seconds, on the same machine, and never waits long", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-27T16:01:49Z") });
+    try {
+      const storage = new MemoryStorage();
+      await storage.put("runs", [run({ state: "queued" })]);
+      const alarm = (pulse: Pulse) => advance<Run, Progress>(storage, { pulse, now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (r, progress, save) => runStep(env(), APP, r, save, progress) });
+      const before = new Pulse();
+      await alarm(before);
+      await alarm(before);
+      builder.hangAt = "/build";
+      void alarm(before);
+      await vi.advanceTimersByTimeAsync(78_000);
+      expect(storage.alarm! - Date.now()).toBeLessThanOrEqual(WATCH_MS);
+
+      // The new version: the step under way and its beats are gone, and so is what memory held.
+      const cut = Date.now();
+      vi.clearAllTimers();
+      vi.setSystemTime(cut);
+      builder.hangAt = undefined;
+      const after = new Pulse();
+      let latest = 0;
+      while (storage.alarm !== null) {
+        vi.setSystemTime(Math.max(Date.now(), storage.alarm));
+        latest = Date.now();
+        await alarm(after);
+      }
+      expect(latest - cut).toBeLessThanOrEqual(WATCH_MS);
+      const [done] = await runs<Run>(storage);
+      expect(done).toMatchObject({ state: "done", url: "https://pages.acme.dev" });
+      expect(builder.asked.filter((p) => p === "/start")).toHaveLength(1);
+      expect(builder.asked.filter((p) => p === "/source")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("what carries requests to the machine restarting mid-build asks the same machine again, rather than starting over", async () => {
+    const storage = new MemoryStorage();
+    await storage.put("runs", [run({ state: "queued" })]);
+    const pulse = new Pulse();
+    let resets = 2;
+    const machine = {
+      fetch: async (request: Request) => {
+        if (new URL(request.url).pathname === "/build" && resets-- > 0) throw Object.assign(new Error("Durable Object reset because its code was updated."), { durableObjectReset: true });
+        return builder.fetch(request);
+      },
+      destroy: () => builder.destroy(),
+    };
+    for (storage.alarm = 0; storage.alarm !== null; ) await advance<Run, Progress>(storage, { pulse, now: () => Date.now(), start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }), step: (r, progress, save) => runStep(env({ builder: () => machine }), APP, r, save, progress) });
+    const [done] = await runs<Run>(storage);
+    expect(done).toMatchObject({ state: "done", url: "https://pages.acme.dev" });
+    expect(builder.asked.filter((p) => p === "/start")).toHaveLength(1);
+    expect(builder.asked.filter((p) => p === "/source")).toHaveLength(1);
   });
 
   test("a run whose instance is updated midway starts over on the new version's machine", async () => {

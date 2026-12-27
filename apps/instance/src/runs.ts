@@ -1,16 +1,18 @@
 // Runs: work that takes more than a moment, shown step by step where a person started it. A run is
-// queued with others of its kind and runs one at a time, one step to a Durable Object alarm. Before
-// each step an alarm is set for after the 15 minutes an alarm may run, so a step cut off at that
-// limit, or by a new version of the instance, is tried again from where its run had got to.
+// queued with others of its kind and runs one at a time, one step to a Durable Object alarm. While a
+// step runs it keeps pushing the next alarm a few seconds ahead, so one cut off, by a new version of the
+// instance or at the 15 minutes an alarm may run, is tried again within seconds from where its run had got to.
 // A run says only what is true: what it is doing now and since when, what it finished, what it could
 // not see, and what stopped it.
 
 import { SetupError } from "./cloudflare.ts";
 
 export const RUNS_KEPT = 30;
-export const STEP_WATCH_MS = 16 * 60_000;
-// A step that waits only looks again, in seconds, so one cut off is tried again soon.
-export const LOOK_WATCH_MS = 60_000;
+// How often a step under way pushes its alarm ahead, and how far.
+export const BEAT_MS = 3_000;
+export const WATCH_MS = 10_000;
+// How long without a beat before a step this same Durable Object started counts as cut off.
+export const SILENT_MS = 30_000;
 // Tries in a row that may fail before the run does, as while the instance restarts onto a new version.
 export const MISSES = 20;
 
@@ -95,7 +97,36 @@ export interface RunStorage {
 // Whether the step that threw this is tried again, so nothing it needs is to be cleaned up.
 export const retries = (error: unknown, { waiting, missed = 0 }: Place) => !(error instanceof SetupError) && Boolean(waiting || passes(error)) && missed + 1 < MISSES;
 
+// Whether a step runs right now. Each Durable Object holds one in memory, so a restart, which ends the
+// step, forgets it, and an alarm that comes while a step still runs never starts it a second time.
+export class Pulse {
+  private last?: number | undefined;
+
+  alive(now: number): boolean {
+    return this.last !== undefined && now - this.last < SILENT_MS;
+  }
+
+  // Beats until the function it answers with is called.
+  async start(storage: RunStorage, now: () => number): Promise<() => void> {
+    const beat = () => storage.setAlarm((this.last = now()) + WATCH_MS);
+    // A beat fails only as the Durable Object restarts, when the alarm set before it goes on.
+    const timer = setInterval(() => void beat().catch(() => undefined), BEAT_MS);
+    const stop = () => {
+      clearInterval(timer);
+      this.last = undefined;
+    };
+    try {
+      await beat();
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    return stop;
+  }
+}
+
 export interface Runner<R extends RunRecord, P extends Place> {
+  pulse: Pulse;
   // Where a run starts.
   start(): P;
   // Runs a run's step, by its progress; true when steps remain, false after the last.
@@ -127,6 +158,20 @@ export async function join<R extends RunRecord>(storage: RunStorage, run: R, wit
 
 // One alarm's work: the next step of the run under way, else the first step of the next queued run.
 export async function advance<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<void> {
+  if (runner.pulse.alive(runner.now())) return storage.setAlarm(runner.now() + WATCH_MS);
+  const stop = await runner.pulse.start(storage, () => runner.now());
+  let next: number | undefined;
+  try {
+    next = await turn(storage, runner);
+  } finally {
+    stop();
+  }
+  if (next === undefined) await storage.deleteAlarm();
+  else await storage.setAlarm(next);
+}
+
+// Answers with when the next alarm is due, if any is.
+async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<number | undefined> {
   let list = await runs<R>(storage);
   let kept = await storage.get<P & { run: string }>("progress");
   const stamp = () => new Date(runner.now()).toISOString();
@@ -137,7 +182,8 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
     run = list.find((r) => r.state === "queued");
     if (!run) {
       await storage.delete("progress");
-      return saveRuns(storage, list);
+      await saveRuns(storage, list);
+      return undefined;
     }
     Object.assign(run, { state: "running", startedAt: stamp() });
     kept = { ...runner.start(), run: run.id };
@@ -146,7 +192,6 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
   progress.tries++;
   await storage.put("progress", progress);
   await saveRuns(storage, list);
-  await storage.setAlarm(runner.now() + (progress.waiting ? LOOK_WATCH_MS : STEP_WATCH_MS));
 
   const current = run;
   const write = async (changed: R) => {
@@ -165,7 +210,7 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
       // Tries count what was cut off, which this was not.
       progress.tries--;
       await write(current);
-      return storage.setAlarm(runner.now() + 5_000);
+      return runner.now() + 5_000;
     }
     Object.assign(current, { state: "failed", error: error instanceof Error ? error.message : String(error), ...(current.doing ? { stopped: current.doing.what } : {}) });
   }
@@ -176,7 +221,7 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
       delete progress.waiting;
     } else progress.waiting = true;
     await write(current);
-    return storage.setAlarm(runner.now() + (more === true ? 0 : more.wait));
+    return runner.now() + (more === true ? 0 : more.wait);
   }
   if (current.state === "running") current.state = "done";
   delete current.doing;
@@ -184,6 +229,5 @@ export async function advance<R extends RunRecord, P extends Place>(storage: Run
   current.finishedAt = stamp();
   await write(current);
   await storage.delete("progress");
-  if (list.some((r) => r.state === "queued")) await storage.setAlarm(runner.now());
-  else await storage.deleteAlarm();
+  return list.some((r) => r.state === "queued") ? runner.now() : undefined;
 }

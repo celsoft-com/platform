@@ -11,7 +11,7 @@ import { MemoryStorage } from "./memory-runs.ts";
 import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
 import type { Release } from "./release.ts";
-import { active, advance, runs } from "./runs.ts";
+import { active, advance, Pulse, runs } from "./runs.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
 import { sourceRoute } from "./source-routes.ts";
 import { testApp } from "./test-keys.ts";
@@ -174,6 +174,7 @@ async function drive(name: string, alarms = Infinity): Promise<Update> {
     if (!active((await runs<Update>(storage)).findLast((u) => active(u)))) break;
     clock = Math.max(clock, storage.alarm ?? 0);
     await advance<Update, UpdateProgress>(storage, {
+      pulse: new Pulse(),
       now: () => clock,
       start: startUpdate,
       step: async (run, progress, save) => {

@@ -7,7 +7,7 @@ import type { AppContext } from "./app-routes.ts";
 import { instanceStep, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import { KEY_RUNS, type Held, type KeyCarry } from "./keys.ts";
 import { MemoryStorage } from "./memory-runs.ts";
-import { active, advance, join, runs, type Place } from "./runs.ts";
+import { active, advance, join, Pulse, runs, type Place } from "./runs.ts";
 import type { Update } from "./updates.ts";
 
 export class MemoryApps implements AppStore {
@@ -134,6 +134,7 @@ export async function driveInstance(ctx: AppContext, kind: InstanceRunKind, duri
     // Time passes as its waits do.
     const now = Math.max(Date.now(), storage.alarm ?? 0);
     await advance<InstanceRun, Place<KeyCarry>>(storage, {
+      pulse: new Pulse(),
       now: () => now,
       start: () => ({ step: 0, tries: 0, carry: {} }),
       step: (run, progress, save) => instanceStep(ctx, run, async (r) => (await save(r), void (await during?.(structuredClone(r)))), progress, apps.secretsHeld.get(run.id), now),

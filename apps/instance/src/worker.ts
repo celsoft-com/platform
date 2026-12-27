@@ -11,7 +11,7 @@ import type { Emptying } from "./emptying.ts";
 import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type InstanceRunKind } from "./instance-runs.ts";
 import type { Held, KeyCarry } from "./keys.ts";
 import { readRelease } from "./release.ts";
-import { advance, enqueue, join, runs, type Place } from "./runs.ts";
+import { advance, enqueue, join, Pulse, runs, type Place } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -144,6 +144,8 @@ export class InstanceState extends DurableObject<Env> {
 
 // One app's runs, run one at a time, one step to an alarm, as runs.ts says.
 export class AppRuns extends DurableObject<Env> {
+  private pulse = new Pulse();
+
   async list(): Promise<Run[]> {
     return runs(this.ctx.storage);
   }
@@ -156,6 +158,7 @@ export class AppRuns extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const state = stateStub(this.env);
     await advance<Run, Progress>(this.ctx.storage, {
+      pulse: this.pulse,
       now: () => Date.now(),
       start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
       // What the run made is kept even when it failed part way, such as the app's Neon project.
@@ -173,6 +176,8 @@ export class AppRuns extends DurableObject<Env> {
 // One Source's updates, the instance's own included, run as an app's runs are; an update of the
 // instance goes on here in the version it brought.
 export class SourceUpdates extends DurableObject<Env> {
+  private pulse = new Pulse();
+
   async list(): Promise<Update[]> {
     return runs(this.ctx.storage);
   }
@@ -189,6 +194,7 @@ export class SourceUpdates extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await advance<Update, UpdateProgress>(this.ctx.storage, {
+      pulse: this.pulse,
       now: () => Date.now(),
       start: startUpdate,
       step: async (run, progress, save) => {
@@ -204,6 +210,7 @@ export class SourceUpdates extends DurableObject<Env> {
 
 // The instance's own runs of one kind, run as an app's runs are.
 export class InstanceRuns extends DurableObject<Env> {
+  private pulse = new Pulse();
   // The secrets runs save, by run, in memory only, so a restart before one is saved loses it.
   private held = new Map<string, Held>();
 
@@ -222,6 +229,7 @@ export class InstanceRuns extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await advance<InstanceRun, Place<KeyCarry>>(this.ctx.storage, {
+      pulse: this.pulse,
       now: () => Date.now(),
       start: () => ({ step: 0, tries: 0, carry: {} }),
       step: async (run, progress, save) => instanceStep(context(this.env, (await this.ctx.storage.get<string>("host")) ?? ""), run, save, progress, this.held.get(run.id)),

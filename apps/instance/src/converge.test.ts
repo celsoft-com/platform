@@ -11,7 +11,7 @@ import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { MemoryStorage } from "./memory-runs.ts";
 import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
-import { active, advance } from "./runs.ts";
+import { active, advance, Pulse } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
 import { queueUpdate, startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
 
@@ -64,6 +64,7 @@ async function settle(limit = 3_000) {
       if (!((await storage(app.name).get<Run[]>("runs")) ?? []).some(active)) continue;
       busy = true;
       await advance<Run, Progress>(storage(app.name), {
+        pulse: new Pulse(),
         now: () => clock,
         start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
         ended: async (run, { patch }) => void (await apps.patch(run.app, patch)),
@@ -75,6 +76,7 @@ async function settle(limit = 3_000) {
     if ((await apps.updates(NAME)).some(active)) {
       busy = true;
       await advance<Update, UpdateProgress>(storage(NAME), {
+        pulse: new Pulse(),
         now: () => clock,
         start: startUpdate,
         step: async (run, progress, save) => updateStep({ ctx: ctx(), record, env: await env(""), release: async () => ({ commit: version, machine: "new" }) }, run, save, progress),

@@ -10,6 +10,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, extname, join, relative, sep } from "node:path";
+import { pipeline } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 const WORK = process.env.BUILDER_WORK ?? "/work";
@@ -81,7 +82,8 @@ const json = (input) => (input ? JSON.parse(input) : {});
 function receive(request) {
   return new Promise((resolve, reject) => {
     const child = spawn("tar", ["-xz", "--strip-components=1", "-C", REPO]);
-    request.pipe(child.stdin);
+    // A request cut off part way ends tar too, whose exit says so, rather than holding up every step after it.
+    pipeline(request, child.stdin, () => undefined);
     child.on("error", reject);
     child.on("exit", (code) => (code === 0 ? resolve() : reject(new Failed("the source archive could not be unpacked"))));
   });
@@ -117,6 +119,8 @@ async function files(dir) {
 }
 
 async function build(input) {
+  // Started in place of the machine that was sent the source.
+  if (!(await readdir(REPO)).length) throw new Stopped("this machine holds no source");
   const appDir = join(REPO, input.dir || ".");
   // The instance's reading of platform.jsonc, with the name and address it gave the app.
   await writeFile(join(appDir, "platform.jsonc"), input.config);

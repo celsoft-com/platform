@@ -11,7 +11,7 @@ import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import type { Resend } from "./resend.ts";
 import { type Bucket, bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
-import { Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { passes, Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
@@ -81,7 +81,8 @@ export interface Outcome {
 // A deploy runs as steps, each in a Durable Object alarm of its own: an alarm may run only 15
 // minutes, which a cold machine and a slow build together can come near. A step cut off at that
 // limit is tried again, up to STEP_TRIES times, and each step is safe to run again: the machine
-// answers a step it was already asked for with the answer it has, or will have.
+// answers a step it was already asked for with the answer it has, or will have. A new version of the
+// instance cuts off the step under way too, which goes on within seconds, as runs.ts says.
 export const STEP_TRIES = 3;
 
 // What a step learns for those after it. It holds the generated secrets and the database's address,
@@ -153,7 +154,7 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
   const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
   const step = STEPS[progress.step]!;
   try {
-    if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
+    if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, by new versions of the instance or at the 15 minutes a step may run; deploy again.`);
     if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
     if (older(progress)) {
       await env.builder(run.id).destroy().catch(() => undefined);
@@ -473,9 +474,7 @@ const MACHINE_LOOK_MS = 15_000;
 // Cloudflare deploys a new version's Worker first and its build machine some time after, so a machine
 // started in between is the old one, whose answers mean something else.
 async function current(env: Pick<DeployEnv, "machine">, machine: Builder): Promise<boolean> {
-  const answer = await machine.fetch(new Request("http://builder/")).catch((error: unknown) => {
-    throw new MachineStopped(`the machine stopped answering: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  const answer = await machine.fetch(new Request("http://builder/")).catch(unanswered);
   const { version } = (await answer.json().catch(() => ({}))) as { version?: string };
   return version === (await env.machine());
 }
@@ -504,6 +503,13 @@ export async function readyMachine(env: DeployEnv, machine: Builder, say: Say, c
 // The machine a step ran on was shut down, or is gone, so the run starts over on a new one.
 export class MachineStopped extends SetupError {}
 
+// What carries requests to the machine restarts with the instance's new version while the machine itself
+// goes on, so that is thrown as it is and the step asked for again, of the same machine.
+function unanswered(error: unknown): never {
+  if (passes(error)) throw error;
+  throw new MachineStopped(`the machine stopped answering: ${error instanceof Error ? error.message : String(error)}`);
+}
+
 class OldMachine extends MachineStopped {
   constructor() {
     super("the instance was updated while this ran, and its build machine is from the version before");
@@ -514,9 +520,7 @@ class OldMachine extends MachineStopped {
 export async function machineStep<T>(machine: Builder, run: Pick<RunRecord, "log">, what: string, path: string, body?: BodyInit): Promise<T> {
   // A streamed body must say it is sent before the answer starts.
   const init = { method: "POST", ...(body === undefined ? {} : { body }), ...(body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit;
-  const response = await machine.fetch(new Request(`http://builder${path}`, init)).catch((error: unknown) => {
-    throw new MachineStopped(`the machine stopped answering: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  const response = await machine.fetch(new Request(`http://builder${path}`, init)).catch(unanswered);
   // Cloudflare, not the machine's server, answers for a machine that is gone, never in JSON.
   const result = (await response.json().catch(() => ({ error: `the machine answered ${response.status}`, stopped: response.status >= 500 }))) as T & { error?: string; log?: string[]; stopped?: boolean };
   if (result.stopped) throw new MachineStopped(result.error ?? "the machine is shutting down");

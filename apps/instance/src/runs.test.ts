@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { App } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import { MemoryStorage } from "./memory-runs.ts";
-import { advance, enqueue as queue, LOOK_WATCH_MS, MISSES, runs, STEP_WATCH_MS, type Runner, type Wait } from "./runs.ts";
+import { advance, BEAT_MS, enqueue as queue, MISSES, Pulse, runs, SILENT_MS, WATCH_MS, type Runner, type Wait } from "./runs.ts";
 
 const NOW = 1_000_000;
 const run = (id: string, over: Partial<Run> = {}): Run => ({ id, app: "pages", kind: "deploy", target: { kind: "prod" }, ref: "main", by: "ann@example.com", state: "queued", done: [], warnings: [], queuedAt: "", ...over });
@@ -16,7 +16,9 @@ let kept: Partial<App>[];
 let asked: { run: string; step: number; tries: number; resources?: unknown }[];
 let step: (run: Run, progress: Progress, save: (run: Run) => Promise<void>) => Promise<boolean | Wait>;
 
-const runner = (): Runner<Run, Progress> => ({
+// One with a pulse of its own is a Durable Object started anew.
+const runner = (over: Partial<Runner<Run, Progress>> = {}): Runner<Run, Progress> => ({
+  pulse: new Pulse(),
   start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
   now: () => NOW,
   ended: async (_run, { patch }) => void kept.push(patch),
@@ -24,6 +26,7 @@ const runner = (): Runner<Run, Progress> => ({
     asked.push({ run: r.id, step: progress.step, tries: progress.tries, resources: progress.patch.resources });
     return step(r, progress, save);
   },
+  ...over,
 });
 
 // Three steps, the first making the app's Neon project.
@@ -43,12 +46,12 @@ beforeEach(async () => {
 });
 
 describe("runs, one step to an alarm", () => {
-  test("each step has an alarm of its own: one set for after the alarm limit before it, and one for now after it", async () => {
+  test("each step has an alarm of its own: one a few seconds ahead before it, and one for now after it", async () => {
     expect(storage.alarm).toBe(NOW);
     let watched: number | null = null;
     step = async (r, progress, save) => ((watched = storage.alarm), threeSteps(r, progress, save));
     await advance(storage, runner());
-    expect(watched).toBe(NOW + STEP_WATCH_MS);
+    expect(watched).toBe(NOW + WATCH_MS);
     expect(storage.alarm).toBe(NOW);
     expect((await runs(storage))[0]).toMatchObject({ state: "running", done: ["step 0"] });
 
@@ -107,11 +110,11 @@ describe("runs, one step to an alarm", () => {
 
   test("a deploy queued again while one is queued replaces it, and adds no alarm while a step runs", async () => {
     await advance(storage, runner());
-    storage.alarm = NOW + STEP_WATCH_MS;
+    storage.alarm = NOW + WATCH_MS;
     await enqueue(storage, run("r2"), storage.alarm, NOW);
     await enqueue(storage, run("r3"), storage.alarm, NOW);
     expect((await runs(storage)).map((r) => r.id)).toEqual(["r1", "r3"]);
-    expect(storage.alarm).toBe(NOW + STEP_WATCH_MS);
+    expect(storage.alarm).toBe(NOW + WATCH_MS);
   });
 
   test("a step that waits is looked at again after its wait, on the same step, watched closely, its tries never adding up", async () => {
@@ -119,10 +122,10 @@ describe("runs, one step to an alarm", () => {
     let looks = 0;
     step = async () => ((watched = storage.alarm), ++looks < 5 ? { wait: 3_000 } : false);
     await advance(storage, runner());
-    expect(watched).toBe(NOW + STEP_WATCH_MS);
+    expect(watched).toBe(NOW + WATCH_MS);
     expect(storage.alarm).toBe(NOW + 3_000);
     for (let i = 0; i < 4; i++) await advance(storage, runner());
-    expect(watched).toBe(NOW + LOOK_WATCH_MS);
+    expect(watched).toBe(NOW + WATCH_MS);
     expect(asked.map(({ step, tries }) => [step, tries])).toEqual(Array.from({ length: 5 }, () => [0, 1]));
     expect((await runs(storage))[0]!.state).toBe("done");
   });
@@ -172,5 +175,77 @@ describe("runs, one step to an alarm", () => {
     const [failed] = await runs(storage);
     expect(failed).toMatchObject({ state: "failed", stopped: "Building the app" });
     expect(failed).not.toHaveProperty("doing");
+  });
+});
+
+describe("a step under way", () => {
+  let object: Runner<Run, Progress>;
+  let finish: (more: boolean) => void;
+  const alarm = (on = object) => advance(storage, on);
+  // Ends the beats of the step under way; clearing timers also turns the clock back.
+  const cutOff = () => {
+    const now = Date.now();
+    vi.clearAllTimers();
+    vi.setSystemTime(now);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+    object = runner({ now: () => Date.now() });
+    step = () => new Promise<boolean>((done) => (finish = done));
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  test("keeps its alarm seconds ahead however long it takes, and leaves only the next one once done", async () => {
+    const under = alarm();
+    for (let i = 0; i < 200; i++) {
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      expect(storage.alarm).toBeGreaterThan(Date.now());
+      expect(storage.alarm! - Date.now()).toBeLessThanOrEqual(WATCH_MS);
+    }
+    finish(true);
+    await under;
+    const next = Date.now();
+    expect(storage.alarm).toBe(next);
+    await vi.advanceTimersByTimeAsync(WATCH_MS * 3);
+    expect(storage.alarm).toBe(next);
+  });
+
+  test("is never run a second time by an alarm that comes while it runs, and the run goes on once it ends", async () => {
+    const under = alarm();
+    await vi.advanceTimersByTimeAsync(BEAT_MS);
+    await alarm();
+    await alarm();
+    expect(asked).toHaveLength(1);
+    expect(storage.alarm).toBe(Date.now() + WATCH_MS);
+    finish(true);
+    await under;
+    void alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked.map(({ step, tries }) => [step, tries])).toEqual([[0, 1], [1, 1]]);
+  });
+
+  test("cut off by a new version is taken up by the alarm already set, seconds later", async () => {
+    void alarm();
+    await vi.advanceTimersByTimeAsync(60_000);
+    cutOff();
+    expect(storage.alarm! - Date.now()).toBeLessThanOrEqual(WATCH_MS);
+    vi.setSystemTime(storage.alarm!);
+    void alarm(runner({ now: () => Date.now() }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked.map(({ step, tries }) => [step, tries])).toEqual([[0, 1], [0, 2]]);
+  });
+
+  test("cut off at the 15 minutes an alarm may run, with the instance as it was, is taken up once it has been silent a while", async () => {
+    void alarm();
+    await vi.advanceTimersByTimeAsync(60_000);
+    cutOff();
+    const cut = Date.now();
+    while (asked.length < 2) {
+      vi.setSystemTime(storage.alarm!);
+      void alarm();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(Date.now() - cut).toBeLessThanOrEqual(SILENT_MS + WATCH_MS);
   });
 });

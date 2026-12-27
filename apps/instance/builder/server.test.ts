@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,7 +24,7 @@ beforeEach(async () => {
   base = `http://127.0.0.1:${port}`;
   machine = spawn(process.execPath, [join(import.meta.dirname, "server.mjs")], { env: { ...process.env, PORT: String(port), BUILDER_WORK: work }, stdio: "ignore" });
   for (let i = 0; i < 100; i++) {
-    if (await fetch(base).then((r) => r.ok, () => false)) return;
+    if (await fetch(base).then((r) => r.ok, () => false)) return void (await writeFile(join(work, "repo", "README.md"), "an app"));
     await new Promise((done) => setTimeout(done, 50));
   }
   throw new Error("the builder did not start");
@@ -52,6 +52,24 @@ test("a build step asked for again while it runs, as after its alarm was cut off
   expect(await ran("sleep 0.3")).toBe(1);
   await post("/build", { ...BUILD, install: "sleep 0.1" });
   expect(await ran("sleep 0.1")).toBe(1);
+});
+
+test("a machine never sent the source, as one started in place of the one that was, says so rather than failing the build", async () => {
+  await rm(join(work, "repo", "README.md"));
+  expect(await post("/build", BUILD)).toEqual({ status: 503, body: expect.objectContaining({ error: "this machine holds no source", stopped: true }) });
+});
+
+test("a source cut off part way holds up nothing: sent again, it is unpacked", async () => {
+  const tar = execFileSync("tar", ["-cz", "-C", work, "repo"]);
+  const cut = new AbortController();
+  const body = new ReadableStream({ start: (c) => c.enqueue(tar.subarray(0, 20)) });
+  const first = fetch(`${base}/source`, { method: "POST", body, duplex: "half", signal: cut.signal } as RequestInit).catch(() => "cut off");
+  await new Promise((done) => setTimeout(done, 200));
+  cut.abort();
+  expect(await first).toBe("cut off");
+  const again = await fetch(`${base}/source`, { method: "POST", body: tar });
+  expect(again.status).toBe(200);
+  expect(await readFile(join(work, "repo", "README.md"), "utf8")).toBe("an app");
 });
 
 test("another step asked for while one runs waits its turn instead of being refused", async () => {
