@@ -24,6 +24,7 @@
     "./schema": "./dist/schema.js",
     "./live": "./dist/runtime/live-client.js",
     "./client": "./dist/runtime/client.js",
+    "./size": "./dist/runtime/size.js",
     "./vite": "./dist/vite.js",
     "./worker-entry": "./dist/runtime/worker-entry.js",
     "./testing": "./dist/testing.js"

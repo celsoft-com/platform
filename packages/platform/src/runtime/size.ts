@@ -1,4 +1,5 @@
 // File sizes as people read them, 1024 bytes to a KB, as the limits themselves are counted.
+// Exported as @celsoft/platform/size, for browsers too, so it imports nothing.
 
 const UNITS = ["KB", "MB", "GB"];
 const rounded = (n: number) => Number(n.toFixed(2));
