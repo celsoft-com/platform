@@ -18,4 +18,17 @@ describe("pools", () => {
     await Promise.all([pool.end(), other.end()]);
     logged.mockRestore();
   });
+
+  it("log an open pool's lost connection, but not one closing because the pool was ended", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const closed = new Error("This socket has been closed.");
+    const pool = quietOnTermination(new Pool({ connectionString: url, max: 1 }));
+    pool.emit("error", closed, undefined as never);
+    expect(logged).toHaveBeenCalledExactlyOnceWith("database connection lost: This socket has been closed.");
+    const ended = pool.end();
+    pool.emit("error", closed, undefined as never);
+    await ended;
+    expect(logged).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
 });
