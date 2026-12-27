@@ -86,24 +86,34 @@ function consentBody(client: ConsentClient | null): { intro: string; fields: str
   };
 }
 
-// What a new password ends and what it leaves, naming only what the app has turned on.
-function resetIntro({ mcp, apiTokens }: { mcp?: boolean; apiTokens?: boolean }): string {
-  const ends = `A new password signs you out everywhere within a minute${mcp ? " and disconnects every AI client you connected" : ""}.`;
-  return apiTokens ? `${ends} Your API tokens keep working; once signed in, revoke any you don't trust at <a href="${TOKENS_PATH}">API tokens</a>.` : ends;
+// What the reset screen is told: whether the app has AI clients on, and how many working API tokens
+// the person its link is for has.
+export interface ResetFacts {
+  mcp?: boolean;
+  apiTokens?: number;
 }
 
-// `client` is the client the consent screen asks about, or null when it is unknown; `on` is what the
-// app has turned on, for the reset screen.
-export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined, client: ConsentClient | null = null, on: { mcp?: boolean; apiTokens?: boolean } = {}): Response {
+// What a new password always ends, naming only what the app has turned on.
+function resetIntro({ mcp }: ResetFacts): string {
+  return `A new password signs you out everywhere within a minute${mcp ? " and disconnects every AI client you connected" : ""}.`;
+}
+
+function endTokensBox(count: number): string {
+  return `<label class="platform-check"><input name="endApiTokens" type="checkbox" checked><span>Also end my ${count === 1 ? "API token" : `${count} API tokens`}` +
+    `<small>Scripts and tools using ${count === 1 ? "it stop working at once and need a new one" : "them stop working at once and need new ones"}. Untick only if nobody else could have known your password.</small></span></label>`;
+}
+
+// `client` is the client the consent screen asks about, or null when it is unknown.
+export function renderScreen(path: ScreenPath, appName: string, stylesheet: string | undefined, client: ConsentClient | null = null, reset: ResetFacts = {}): Response {
   const screen = SCREENS[path];
   const consent = path === "/consent" ? consentBody(client) : undefined;
-  const intro = consent?.intro ?? (path === "/reset" ? resetIntro(on) : screen.intro);
+  const intro = consent?.intro ?? (path === "/reset" ? resetIntro(reset) : screen.intro);
   const fields = (consent?.fields ?? "") + screen.fields
     .map(
       (f) => `<label class="platform-field"><span class="platform-label">${f.label}</span>` +
         `<input class="platform-input" id="${f.name}" name="${f.name}" type="${f.type}" autocomplete="${f.autocomplete}" required${f.type === "password" ? ' minlength="8"' : ""}></label>`,
     )
-    .join("");
+    .join("") + (path === "/reset" && reset.apiTokens ? endTokensBox(reset.apiTokens) : "");
   // A link to another screen carries the query along; an in-page action such as #deny is no link to carry.
   const links = screen.links.map(([href, text]) => (href.startsWith("#") ? `<a href="${href}" data-action="${href.slice(1)}">${text}</a>` : `<a href="${href}" data-carry>${text}</a>`)).join("");
   return platformPage({
@@ -138,8 +148,11 @@ body.platform-screen{margin:0;min-height:100vh;display:grid;place-items:center;p
 .platform-intro{margin:0;color:var(--platform-muted)}
 .platform-form{display:flex;flex-direction:column;gap:14px}
 .platform-field{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600}
+.platform-check{display:flex;align-items:flex-start;gap:10px;font-size:14px;font-weight:600}
+.platform-check input{flex:none;width:18px;height:18px;margin:2px 0 0;accent-color:var(--platform-accent)}
+.platform-check small{display:block;font-size:13px;font-weight:400;color:var(--platform-muted)}
 .platform-input{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--platform-line);border-radius:8px;background:var(--platform-bg);color:inherit}
-.platform-input:focus-visible,.platform-button:focus-visible,.platform-links a:focus-visible{outline:2px solid var(--platform-accent);outline-offset:2px}
+.platform-input:focus-visible,.platform-check input:focus-visible,.platform-button:focus-visible,.platform-links a:focus-visible{outline:2px solid var(--platform-accent);outline-offset:2px}
 .platform-button{font:inherit;font-weight:600;padding:11px 14px;border:0;border-radius:8px;background:var(--platform-accent);color:var(--platform-on-accent);cursor:pointer}
 .platform-button[disabled]{opacity:.6;cursor:progress}
 .platform-error{margin:0;color:var(--platform-error);font-size:14px}
@@ -230,9 +243,12 @@ const actions = {
   },
   forgot: async v => { await post("/api/auth/request-password-reset", { email: v.email, redirectTo: "/reset?email=" + encodeURIComponent(v.email) }); say("If that address has an account, a reset link is on its way."); },
   reset: async v => {
-    await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token") });
+    const box = form.querySelector('[name="endApiTokens"]');
+    const { apiTokens } = await post("/api/auth/reset-password", { newPassword: v.password, token: params.get("token"), endApiTokens: box ? box.checked : undefined });
     if (params.has("confirmed")) return actions.login({ email: params.get("email"), password: v.password });
-    say("Your password is changed. Sign in with it now.");
+    const tokens = n => n === 1 ? "Your API token" : "Your " + n + " API tokens";
+    const became = apiTokens?.ended ? " " + tokens(apiTokens.ended) + " ended." : apiTokens?.kept ? " " + tokens(apiTokens.kept) + (apiTokens.kept === 1 ? " still works." : " still work.") : "";
+    say("Your password is changed." + became + " Sign in with it now.");
   },
   consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, password: v.password, oauth_query: oauthQuery })); },
 };

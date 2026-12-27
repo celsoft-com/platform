@@ -1,5 +1,6 @@
 import { readJsonBody, UUID, type Db } from "./shared.js";
 import { and, eq, sql as drizzleSql } from "drizzle-orm";
+import { tokenWorks } from "./person-tokens.js";
 import { apikey, user } from "../schema.js";
 import { hashToken, LEVELS, type Level } from "./access.js";
 import { AUTH_PATH } from "./auth.js";
@@ -82,9 +83,7 @@ async function tokenHolder(db: Db, token: string): Promise<{ session: Session; c
     .where(
       and(
         eq(apikey.key, hashed),
-        drizzleSql`${apikey.enabled} is not false`,
-        drizzleSql`(${apikey.expiresAt} is null or ${apikey.expiresAt} > now())`,
-        drizzleSql`(${apikey.remaining} is null or ${apikey.remaining} > 0)`,
+        tokenWorks,
         drizzleSql`(${user.banned} is not true or (${user.banExpires} is not null and ${user.banExpires} <= now()))`,
       ),
     );

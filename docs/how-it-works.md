@@ -111,8 +111,8 @@ flowchart LR
 
 1. **Paths:** `/login`, `/signup`, `/forgot` and `/reset`, rendered by the platform when `auth` is on.
 2. **Restyling:** `defineApp(handler, { screens: { stylesheet: "/auth.css" } })` loads the app's own CSS after the platform's.
-3. **Replacing:** an app can build its own pages that call `/api/auth/*` directly instead.
-4. **Invite-only:** the first account is saved as the owner (under a Platform Instance, only the address named when the app was added may make it, and it becomes owner once that address is confirmed; an app that already had accounts but no owner keeps its own rule, and gets an owner under **Reset the owner**), and after it only invited addresses may sign up; the owner and admins invite at `/invites`, and an organization invitation or a share to an address also lets it in. `"auth": { "signup": "open" }` lets anyone sign up. An invitation's emailed link carries a token the sign-up needs; on every other way in, the password chosen at sign-up is replaced by one chosen after confirming the address, so someone who signed up first with another person's address never keeps a working password. An owner who lost their password or email is replaced on the app's page on the instance, under **Reset the owner**, by one of the app's admins, which also ends that account's sessions, API tokens and AI clients. A password reset at `/reset` ends the person's sessions and AI clients, and leaves their API tokens.
+3. **Replacing:** an app can build its own pages that call `/api/auth/*` directly instead; a reset page of its own offers to keep API tokens with `endApiTokens` (see API tokens).
+4. **Invite-only:** the first account is saved as the owner (under a Platform Instance, only the address named when the app was added may make it, and it becomes owner once that address is confirmed; an app that already had accounts but no owner keeps its own rule, and gets an owner under **Reset the owner**), and after it only invited addresses may sign up; the owner and admins invite at `/invites`, and an organization invitation or a share to an address also lets it in. `"auth": { "signup": "open" }` lets anyone sign up. An invitation's emailed link carries a token the sign-up needs; on every other way in, the password chosen at sign-up is replaced by one chosen after confirming the address, so someone who signed up first with another person's address never keeps a working password. An owner who lost their password or email is replaced on the app's page on the instance, under **Reset the owner**, by one of the app's admins, which also ends that account's sessions, API tokens and AI clients. A password reset at `/reset` ends the person's sessions and AI clients, and their API tokens too unless they untick the box that says so.
 
 ### The app's API
 
@@ -153,7 +153,8 @@ flowchart LR
 2. **Making:** people make, list and revoke their own at `/tokens`, choosing a name, a lifetime of up to 365 days (90 by default) and a level cap, and entering their password, which making one always needs.
 3. **Using:** scripts send `Authorization: Bearer <token>` to `/api/`; the request runs as the token's owner, with every access check capped at the token's level, an endpoint declared `{ level }` refusing a token capped below it, and a `read` token only reads.
 4. **Never on auth:** tokens are ignored on `/api/auth/*` and refused on `/mcp`.
-5. **Limits:** each token has its own allowance of `rateLimit` requests a minute, spent before it is looked up; a bad token also spends from its sender's address, so fake tokens cannot each get a fresh allowance.
+5. **New password:** a reset ends the person's tokens unless `/api/auth/reset-password` is sent `endApiTokens: false`, which the reset screen's box does when unticked; a signed-in `/api/auth/change-password` keeps them unless sent `endApiTokens: true`. Both answer `apiTokens: { ended, kept }`, how many working tokens ended or still work.
+6. **Limits:** each token has its own allowance of `rateLimit` requests a minute, spent before it is looked up; a bad token also spends from its sender's address, so fake tokens cannot each get a fresh allowance.
 
 ### MCP
 

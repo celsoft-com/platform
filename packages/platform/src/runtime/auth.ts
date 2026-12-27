@@ -9,7 +9,8 @@ import type {} from "@better-auth/core/db/internal";
 import { admin, jwt } from "better-auth/plugins";
 import { adminAc, userAc } from "better-auth/plugins/admin/access";
 import { sql } from "drizzle-orm";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
+import { defineRequestState } from "@better-auth/core/context";
 import { generateId } from "better-auth";
 import { INVITE_FIELD, INVITE_ONLY, sendInviteOnlyNotice, signupWay, useInvite } from "./invites.js";
 import { readJsonBody } from "./shared.js";
@@ -18,6 +19,7 @@ import { authSchema } from "../schema.js";
 import type { Email } from "./email.js";
 import { AUTH_COOKIES, cookiePrefix } from "./cookies.js";
 import { endConnections } from "./connections.js";
+import { countTokens, endOrKeepTokens } from "./person-tokens.js";
 
 export const AUTH_PATH = "/api/auth";
 export const TOKEN_DAYS = 90;
@@ -25,6 +27,8 @@ export const MAX_TOKEN_DAYS = 365;
 export const TOKEN_PREFIX = "pat_";
 export const OWNER_ROLE = "owner";
 const RESET_SECONDS = 60 * 60;
+// The body field of a reset or a password change that says whether the person's API tokens end.
+const END_TOKENS_FIELD = "endApiTokens";
 
 export interface AuthSettings {
   db: NodePgDatabase<Record<string, unknown>>;
@@ -46,6 +50,9 @@ async function becomesOwner(db: NodePgDatabase<Record<string, unknown>>, user: {
   const [row] = (await db.execute(sql`select not exists (select 1 from "user" where ${id}::uuid is null or id <> ${id}::uuid) as alone`)).rows as { alone: boolean }[];
   return row!.alone;
 }
+
+// Whose password a reset changed, which its answer does not say.
+const resetPerson = defineRequestState<string | null>(() => null);
 
 export function createAuth({ db, secret, baseURL, email, requireVerification, signup, appName, owner }: AuthSettings) {
   const auth = betterAuth({
@@ -75,7 +82,10 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
       enabled: true,
       revokeSessionsOnPasswordReset: true,
       // An MCP client's tokens outlive the session they were issued in, so they end here.
-      onPasswordReset: async ({ user }) => endConnections(db, user.id),
+      onPasswordReset: async ({ user }) => {
+        await resetPerson.set(user.id);
+        await endConnections(db, user.id);
+      },
       requireEmailVerification: requireVerification,
       // A refused sign-up answers like a sign-up that worked, as Better Auth already does for an
       // address with an account, so the answer never tells who is invited; the admin plugin's
@@ -84,6 +94,20 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
       sendResetPassword: async ({ user, url }) => {
         await email.send({ to: user.email, subject: "Reset your password", text: `Reset your password:\n\n${url}\n\nIf you did not ask for this, ignore this email.` });
       },
+    },
+    hooks: {
+      // Whoever knew the old password may have made API tokens, so a reset ends them unless told to
+      // keep them; a signed-in change ends them only when asked, as it does the other sessions. Both
+      // answer what became of them. Only a hook sees the choice: Better Auth drops it from the body.
+      after: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== "/reset-password" && ctx.path !== "/change-password") return;
+        const answer = ctx.context.returned as { user?: { id: string } };
+        if (isAPIError(answer)) return;
+        const choice = (ctx.body as Record<string, unknown>)[END_TOKENS_FIELD];
+        const reset = await resetPerson.get();
+        const apiTokens = reset ? await endOrKeepTokens(db, reset, choice !== false) : await endOrKeepTokens(db, answer.user!.id, choice === true);
+        return ctx.json({ ...answer, apiTokens });
+      }),
     },
     emailVerification: {
       sendOnSignUp: true,
@@ -187,6 +211,12 @@ export function createAuth({ db, secret, baseURL, email, requireVerification, si
 export type Auth = ReturnType<typeof createAuth>;
 
 export const RESET_SCREEN = "/reset";
+
+// How many working API tokens the person a reset link is for has; none when the link is no good.
+export async function tokensBehindReset(auth: Auth, db: NodePgDatabase<Record<string, unknown>>, token: string): Promise<number> {
+  const link = await (await auth.$context).internalAdapter.findVerificationValue(`reset-password:${token}`);
+  return link && link.expiresAt > new Date() ? countTokens(db, link.value) : 0;
+}
 
 // The reset link always leads to the reset screen, so it can never carry its token anywhere else.
 export async function pinResetRedirect(request: Request): Promise<Request> {

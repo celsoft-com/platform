@@ -4,7 +4,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { createAccess, hashToken, LEVELS, LINK_HEADER, linkTarget, MAX_LINKS, requireCap, type Access, type Level, type StaticPoint } from "./access.js";
 import { LINK_EXCHANGE_PATH } from "./link-header.js";
-import { AUTH_PATH, createAuth, passwordRefusal, pinResetRedirect, type Auth } from "./auth.js";
+import { AUTH_PATH, createAuth, passwordRefusal, pinResetRedirect, RESET_SCREEN, tokensBehindReset, type Auth } from "./auth.js";
 import { cappedEmail, createEmail, deployed, type Email, type EmailBindings, type Mail } from "./email.js";
 import { quietOnTermination } from "./pool.js";
 import { createRedirects, findRedirect, type Redirects } from "./redirects.js";
@@ -647,7 +647,11 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
     const client = clientId ? await consentClient(app.db as unknown as Db, clientId) : null;
     return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, client);
   }
-  if (request.method === "GET" && isScreen(path)) return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, null, { mcp: env.MCP === "on", apiTokens: env.AUTH_API_TOKENS === "on" });
+  if (request.method === "GET" && isScreen(path)) {
+    const link = path === RESET_SCREEN && env.AUTH_API_TOKENS === "on" ? url.searchParams.get("token") : null;
+    const apiTokens = link ? await tokensBehindReset(app.auth, app.db as unknown as Db, link) : 0;
+    return renderScreen(path, env.APP_NAME ?? url.hostname, options.screens?.stylesheet, null, { mcp: env.MCP === "on", apiTokens });
+  }
   if (request.method === "GET" && path === CONNECTED_APPS_PATH && env.MCP === "on") return renderConnectedAppsScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === TOKENS_PATH && env.AUTH_API_TOKENS === "on") return renderTokensScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === INVITES_PATH) return renderInvitesScreen(env.APP_NAME ?? url.hostname, options.screens?.stylesheet);

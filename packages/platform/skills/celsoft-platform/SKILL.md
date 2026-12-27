@@ -273,6 +273,7 @@ With `"auth": { "apiTokens": true }`, people make personal tokens for scripts:
 4. **Who:** `GET /api/platform/caller` answers `{ user: { id, email, name, role }, cap }`, `cap` null for a session, so a script can tell a token capped too low from a resource that is not there.
 5. **Lifetime:** 90 days unless chosen, at most 365.
 6. **Never:** on `/api/auth/*` or `/mcp`.
+7. **New password:** `/reset` shows a ticked box to end the person's tokens with the reset. A page of the app's own that posts `/api/auth/reset-password` ends them unless it sends `endApiTokens: false`, so offer that choice and say what it stops. One that posts `/api/auth/change-password` keeps them unless it sends `endApiTokens: true`; offer the same choice there. Both answer `apiTokens: { ended, kept }`; show the person what became of them.
 
 ## Tables and migrations
 
