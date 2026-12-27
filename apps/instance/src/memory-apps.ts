@@ -23,6 +23,7 @@ export class MemoryApps implements AppStore {
   private turn: Promise<InstanceRun> = Promise.resolve({} as InstanceRun);
   held = new Map<string, unknown>();
   owned = new Set<string>();
+  keptResources = new Map<string, App["resources"]>();
   emptyingBuckets = new Map<string, Emptying>();
 
   async sources() {
@@ -61,9 +62,14 @@ export class MemoryApps implements AppStore {
     this.apps.set(name, next);
     return next;
   }
-  async delete(name: string) {
+  async delete(name: string, kept?: App["resources"]) {
     this.apps.delete(name);
     this.secretValues.delete(name);
+    if (kept) this.keptResources.set(name, structuredClone(kept));
+    else this.keptResources.delete(name);
+  }
+  async kept(name: string) {
+    return this.keptResources.get(name);
   }
   async secrets(name: string) {
     return { ...this.secretValues.get(name) };

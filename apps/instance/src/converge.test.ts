@@ -434,4 +434,65 @@ describe("removing an app", () => {
     expect(await list()).toBeUndefined();
     expect(await shown()).toEqual([]);
   });
+
+  describe("and adding it back", () => {
+    const addBack = async () => {
+      const added = await post("add", { name: "blog", source: "pages", address: "blog.acme.dev" });
+      expect(added.error).toBeUndefined();
+      await settle();
+      return added;
+    };
+    const removed = async (data: boolean) => {
+      await post("blog/remove", { confirm: "blog", data });
+      await settle();
+      expect(await apps.get("blog")).toBeUndefined();
+      return (await page("blog")).removed as Run;
+    };
+
+    test("puts it on the Neon project kept for it, saying so", async () => {
+      const { resources } = (await apps.get("blog"))!;
+      expect((await removed(false)).done).toContain("Kept the app's database and files; adding it back with the same name finds them.");
+      expect((await addBack()).done).toContain("Found the Neon project proj-blog, kept when blog was removed; blog goes back on it.");
+      expect(await last("blog")).toMatchObject({ kind: "deploy", state: "done" });
+      expect((await apps.get("blog"))!.resources).toEqual(resources);
+      expect([...world.projects.keys()].sort()).toEqual(["proj-1", "proj-blog"]);
+    });
+
+    test("starts with a new one after its data was deleted, whatever was kept before", async () => {
+      await removed(false);
+      await addBack();
+      await removed(true);
+      expect((await addBack()).done.join(" ")).not.toContain("Neon project");
+      expect(await last("blog")).toMatchObject({ state: "done", done: expect.arrayContaining([expect.stringContaining("Made the app's own Neon project")]) });
+    });
+
+    test("reports a kept project that is gone and makes none, until the app is removed and added again", async () => {
+      await removed(false);
+      world.projects.delete("proj-blog");
+      await addBack();
+      expect(await last("blog")).toMatchObject({ state: "failed", error: expect.stringContaining("blog's Neon project proj-blog, which holds its database, is gone.") });
+      expect([...world.projects.keys()]).toEqual(["proj-1"]);
+
+      const run = await removed(false);
+      expect(run.warnings).toContain("The app's Neon project proj-blog is gone, so no database is kept; adding the app back starts an empty one.");
+      expect(run.done).toContain("Kept the app's files; adding it back with the same name finds them.");
+      await addBack();
+      expect(await last("blog")).toMatchObject({ state: "done" });
+      expect(world.projects.has("proj-blog")).toBe(true);
+    });
+
+    test("an app whose project is gone is removed with its data too", async () => {
+      world.projects.delete("proj-blog");
+      expect((await removed(true)).done).toContain("The app's Neon project proj-blog was gone already.");
+    });
+
+    test("names a Neon project by its name that the instance does not know, and neither uses it nor makes another", async () => {
+      await removed(true);
+      world.projects.set("proj-theirs", { name: "blog", branches: [{ id: "br-main", name: "main", default: true }] });
+      await addBack();
+      expect(await last("blog")).toMatchObject({ state: "failed", error: expect.stringContaining("Neon already has a project named blog (proj-theirs) that this instance does not know as blog's") });
+      expect([...world.projects.keys()].sort()).toEqual(["proj-1", "proj-theirs"]);
+      expect((await apps.get("blog"))!.resources).toEqual({});
+    });
+  });
 });

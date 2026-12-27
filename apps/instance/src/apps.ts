@@ -204,7 +204,9 @@ export interface AppStore extends EmptyingStore {
   get(name: string): Promise<App | undefined>;
   put(app: App): Promise<void>;
   patch(name: string, patch: Partial<App>): Promise<App | undefined>;
-  delete(name: string): Promise<void>;
+  // `kept` is what removing it left of its data, for an app added by its name again.
+  delete(name: string, kept?: App["resources"]): Promise<void>;
+  kept(name: string): Promise<App["resources"] | undefined>;
   // An app's own secrets: set by its admins, handed to its Workers, never sent back.
   secrets(name: string): Promise<Record<string, string>>;
   setSecret(name: string, key: string, value: string | undefined): Promise<void>;

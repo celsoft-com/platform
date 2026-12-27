@@ -59,7 +59,7 @@ export class World {
   // Buckets still holding files, which R2 refuses to delete, and each bucket's lifecycle rules.
   holding = new Set<string>();
   lifecycles = new Map<string, unknown[]>();
-  projects = new Map<string, { branches: { id: string; name: string; default: boolean }[] }>();
+  projects = new Map<string, { name?: string; branches: { id: string; name: string; default: boolean }[] }>();
   mailDomains: { id: string; name: string; status: string; records: unknown[] }[] = [];
   keys: { id: string; name: string }[] = [];
   // How many sending domains Resend's plan holds.
@@ -173,12 +173,14 @@ export class World {
       let m: RegExpExecArray | null;
       if (path === "/api/v2/projects" && method === "POST") {
         const { name } = (JSON.parse(String(init!.body)) as { project: { name: string } }).project;
-        const id = name === "blog" ? "proj-blog" : "proj-1";
-        this.projects.set(id, { branches: [{ id: "br-main", name: "main", default: true }] });
+        const first = name === "blog" ? "proj-blog" : "proj-1";
+        const id = this.projects.has(first) ? `${first}-again` : first;
+        this.projects.set(id, { name, branches: [{ id: "br-main", name: "main", default: true }] });
         return Response.json({ project: { id, region_id: "aws-us-east-2", pg_version: 18 } });
       }
+      if (path === "/api/v2/projects") return Response.json({ projects: [...this.projects].map(([id, p]) => ({ id, name: p.name ?? id })) });
       if ((m = /^\/api\/v2\/projects\/([^/]+)$/.exec(path))) {
-        if (method === "DELETE") return this.projects.delete(m[1]!), Response.json({});
+        if (method === "DELETE" && this.projects.has(m[1]!)) return this.projects.delete(m[1]!), Response.json({});
         return this.projects.has(m[1]!) ? Response.json({ project: { id: m[1], region_id: "aws-us-east-2", pg_version: 18 } }) : Response.json({ message: "not found" }, { status: 404 });
       }
       if ((m = /^\/api\/v2\/projects\/([^/]+)\/branches$/.exec(path))) {

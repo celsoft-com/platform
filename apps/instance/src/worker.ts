@@ -72,8 +72,15 @@ export class InstanceState extends DurableObject<Env> {
     return next;
   }
 
-  async deleteApp(name: string): Promise<void> {
-    await this.ctx.storage.delete([`app:${name}`, `secrets:${name}`]);
+  async deleteApp(name: string, kept?: App["resources"]): Promise<void> {
+    await this.ctx.storage.transaction(async (storage) => {
+      await storage.delete([`app:${name}`, `secrets:${name}`, `kept:${name}`]);
+      if (kept) await storage.put(`kept:${name}`, kept);
+    });
+  }
+
+  async kept(name: string): Promise<App["resources"] | undefined> {
+    return this.ctx.storage.get<App["resources"]>(`kept:${name}`);
   }
 
   async sources(): Promise<Source[]> {
@@ -294,7 +301,8 @@ function apps(env: Env): AppStore {
     get: (name) => stub.app(name),
     put: (app) => stub.putApp(app),
     patch: (name, patch) => stub.patchApp(name, patch),
-    delete: (name) => stub.deleteApp(name),
+    delete: (name, kept) => stub.deleteApp(name, kept),
+    kept: (name) => stub.kept(name),
     secrets: (name) => stub.appSecrets(name),
     setSecret: (name, key, value) => stub.setAppSecret(name, key, value),
     runs: (name) => runs(name).list(),

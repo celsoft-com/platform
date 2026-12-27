@@ -673,6 +673,8 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
   if (known && !project) throw new SetupError(`${app.name}'s Neon project ${known}, which holds its database, is gone. ${GONE}`);
   const made = !project;
   if (!project) {
+    const other = (await neon.projects()).find((p) => p.name === app.name);
+    if (other) throw new SetupError(`Neon already has a project named ${app.name} (${other.id}) that this instance does not know as ${app.name}'s, such as one kept from an app removed before the instance remembered them. It is left as it is, and no empty database is started beside it: rename or delete it in the Neon console (https://console.neon.tech), then deploy again.`);
     await say.doing("Making the app's own Neon project");
     project = await neon.createProject(app.name);
     patch.resources = { ...app.resources, neonProject: project.id, region: project.region_id };
@@ -794,7 +796,8 @@ async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, 
 // Removes an app: every Worker, address, connection, sending domain and record the instance made
 // for it. With `data`, its database and files too; without, they stay for adding it back. The
 // default sender stays while other apps send email, until another is chosen. Safe to run again.
-export async function remove(env: DeployEnv, app: App, data: boolean, say: Say): Promise<void> {
+// Answers what it kept of the app's data, for the app to have again when added back.
+export async function remove(env: DeployEnv, app: App, data: boolean, say: Say): Promise<App["resources"] | undefined> {
   if (await isSender(env, app)) await env.sender.set(undefined);
   for (const pr of app.previews) {
     const n = names(app.name, { kind: "preview", pr });
@@ -810,16 +813,21 @@ export async function remove(env: DeployEnv, app: App, data: boolean, say: Say):
   const previews = names(app.name, { kind: "preview", pr: 0 });
   // Held uploads are never the app's data, so they go either way.
   for (const bucket of [prod.uploads, previews.uploads]) await removeBucket(env, app.name, bucket, say);
+  const id = app.resources.neonProject;
+  const gone = !!id && !!env.neon && !(await env.neon.project(id));
   if (!data) {
-    await say.done("Kept the app's database and files; adding it back with the same name finds them.");
-    return;
+    if (gone) await say.warn(`The app's Neon project ${id} is gone, so no database is kept; adding the app back starts an empty one.`);
+    await say.done(`Kept the app's ${gone ? "" : "database and "}files; adding it back with the same name finds them.`);
+    return gone ? undefined : app.resources;
   }
-  if (env.neon && app.resources.neonProject) {
+  if (gone) await say.done(`The app's Neon project ${id} was gone already.`);
+  else if (env.neon && id) {
     await say.doing("Deleting the app's Neon project");
-    await env.neon.deleteProject(app.resources.neonProject);
+    await env.neon.deleteProject(id);
     await say.done("Deleted the app's Neon project and every backup in it.");
-  } else if (app.resources.neonProject) await say.warn(`This instance has no Neon key, so the app's Neon project ${app.resources.neonProject} stays, with its database and backups; delete it in Neon.`);
+  } else if (id) await say.warn(`This instance has no Neon key, so the app's Neon project ${id} stays, with its database and backups; delete it in Neon.`);
   for (const bucket of [prod.bucket, previews.bucket]) await removeBucket(env, app.name, bucket, say);
+  return undefined;
 }
 
 // Whether it is the default sender; refused while other apps send from its domain.

@@ -366,7 +366,9 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
 
 1. **An app:** after the person agrees, `api POST apps/<name>/remove '{"confirm":"<name>"}'` deletes
    its Workers, previews, connections, keys and DNS records, and its sending domain once no app sends
-   from it; its Neon project and files stay, and adding the app back by the same name finds them.
+   from it; its Neon project and files stay, and adding the app back by the same name finds them,
+   naming the project in `done`. Should Neon hold a project by the app's name that the instance does
+   not know as its own, the deploy's `error` names it; the person renames or deletes it in Neon.
    `"data":true` deletes those too, for good. The default sender cannot be removed while other apps
    send email, until another is chosen. It answers `run`, followed with `api GET apps/<name>`, which
    once the app is gone answers `removed`, that run with all it did. Nothing else runs for the app

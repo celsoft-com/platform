@@ -110,14 +110,14 @@ export async function appStopped(ctx: AppContext, record: InstanceRecord, host: 
 }
 
 async function removeApp(ctx: AppContext, record: InstanceRecord, host: string, app: App, data: boolean, say: Say): Promise<void> {
-  await remove(deployEnv(ctx, record, host, {}), app, data, say);
+  const kept = await remove(deployEnv(ctx, record, host, {}), app, data, say);
   if (app.admins.length) {
     await say.doing("Updating who Cloudflare Access lets in to this instance");
     await syncAccess(ctx, record, undefined, app.name);
     await say.done(`Cloudflare Access lets nobody in as ${app.name}'s admin now.`);
   }
   // Last, so a removal that stops before finds the app again.
-  await ctx.apps.delete(app.name);
+  await ctx.apps.delete(app.name, kept);
 }
 
 export function retireEnv(ctx: AppContext, record: InstanceRecord, host: string): RetireEnv {
@@ -606,7 +606,10 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
   const email = await sendFrom(ctx, record, text(body.sendFrom));
   if (email.mailDomain) done.push(`${name} sends email from ${email.mailDomain}, which Resend holds and has verified.`);
 
-  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, build: build(body.build), resources: {}, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
+  const resources = (await ctx.apps.kept(name)) ?? {};
+  if (resources.neonProject) done.push(`Found the Neon project ${resources.neonProject}, kept when ${name} was removed; ${name} goes back on it.`);
+
+  await ctx.apps.put({ name, source: source.name, dir, address, zone: { id: zone.id, name: zone.name }, ...email, admins, build: build(body.build), resources, previews: [], addedBy: who.email, addedAt: new Date().toISOString() });
   if (admins.length) {
     await syncAccess(ctx, record);
     done.push(`Cloudflare Access lets in ${admins.join(", ")} as ${name}'s admins.`);
