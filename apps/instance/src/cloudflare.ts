@@ -5,10 +5,14 @@ export const PERMISSIONS = {
   scripts: "Workers Scripts Edit",
   settings: "Account Settings Read",
   apps: "Access: Apps and Policies Edit",
+} as const;
+
+// What only reserving uses; the token the instance runs with after does without it.
+export const SETUP_PERMISSIONS = {
   organizations: "Access: Organizations, Identity Providers, and Groups Edit",
 } as const;
 
-// What deploying apps adds; the one token holds both sets.
+// What deploying apps adds; both tokens hold it.
 export const APP_PERMISSIONS = {
   hyperdrive: "Hyperdrive Edit",
   r2: "Workers R2 Storage Edit",
@@ -18,7 +22,7 @@ export const APP_PERMISSIONS = {
   containers: "Workers Containers Read",
 } as const;
 
-type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS] | (typeof APP_PERMISSIONS)[keyof typeof APP_PERMISSIONS];
+type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS] | (typeof SETUP_PERMISSIONS)[keyof typeof SETUP_PERMISSIONS] | (typeof APP_PERMISSIONS)[keyof typeof APP_PERMISSIONS];
 
 export class SetupError extends Error {}
 
@@ -51,7 +55,7 @@ export function momentary(error: unknown): boolean {
   return status === 429 || (status !== undefined && status >= 500);
 }
 
-export const REVOKED = "This instance's Cloudflare token no longer works: it was revoked, expired or deleted. Create a new one on the Wider token step.";
+export const REVOKED = "This instance's Cloudflare token no longer works: it was revoked, expired or deleted. The super admin creates a new one at /admin.";
 
 // The instance's own token stopped working, as opposed to a pasted one being wrong.
 export class TokenRevoked extends SetupError {
@@ -184,7 +188,7 @@ export class Cloudflare {
 
   async organization(account: string): Promise<Organization | undefined> {
     try {
-      const org = await this.call<Organization | null>(PERMISSIONS.organizations, "GET", `/accounts/${account}/access/organizations`);
+      const org = await this.call<Organization | null>(SETUP_PERMISSIONS.organizations, "GET", `/accounts/${account}/access/organizations`);
       return org?.auth_domain ? org : undefined;
     } catch (error) {
       if (error instanceof CloudflareFailure || error instanceof AccessNotEnabled) return undefined;
@@ -194,7 +198,7 @@ export class Cloudflare {
 
   async createOrganization(account: string): Promise<Organization> {
     try {
-      return await this.call<Organization>(PERMISSIONS.organizations, "POST", `/accounts/${account}/access/organizations`, {});
+      return await this.call<Organization>(SETUP_PERMISSIONS.organizations, "POST", `/accounts/${account}/access/organizations`, {});
     } catch (error) {
       if (error instanceof CloudflareFailure || error instanceof AccessNotEnabled) throw new ZeroTrustOnboarding();
       throw error;
@@ -202,11 +206,11 @@ export class Cloudflare {
   }
 
   identityProviders(account: string) {
-    return this.call<IdentityProvider[]>(PERMISSIONS.organizations, "GET", `/accounts/${account}/access/identity_providers`);
+    return this.call<IdentityProvider[]>(SETUP_PERMISSIONS.organizations, "GET", `/accounts/${account}/access/identity_providers`);
   }
 
   createOneTimePin(account: string) {
-    return this.call<IdentityProvider>(PERMISSIONS.organizations, "POST", `/accounts/${account}/access/identity_providers`, { name: "One-time PIN", type: "onetimepin", config: {} });
+    return this.call<IdentityProvider>(SETUP_PERMISSIONS.organizations, "POST", `/accounts/${account}/access/identity_providers`, { name: "One-time PIN", type: "onetimepin", config: {} });
   }
 
   policies(account: string) {

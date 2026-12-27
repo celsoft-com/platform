@@ -24,6 +24,8 @@ export interface Notice {
   app?: string;
   // What its button asks the admin API, for a viewer who may.
   button?: { label: string; route: string; body: Record<string, unknown> };
+  // Where a person puts it right, outside the instance.
+  link?: { label: string; url: string };
 }
 
 // How long what was put right from here still shows that it was.
@@ -125,6 +127,7 @@ async function ofSource(ctx: AppContext, who: Viewer, { name, instance, cloning 
 const DOING: Record<string, string> = {
   updates: "The instance cannot check for new versions",
   access: "The instance cannot check its sign-in",
+  github: "The instance cannot check which repos its GitHub App is on",
   buckets: "The instance cannot finish deleting the files of what was removed",
   apps: "The instance cannot check its apps' setup",
 };
@@ -139,6 +142,11 @@ async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice
       return { id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], ...(going ? { run: going } : { button }) };
     });
   const check = checks.find(active);
+  if (record.widened) {
+    const needed = [record.repo, ...(await ctx.apps.sources()).map((s) => s.repo)].flatMap((r) => (r ? [`${r.owner}/${r.name}`] : []));
+    const problems = [`Nothing deploys until it is only on the repos it needs. In its installation settings, choose Only select repositories, pick ${needed.join(", ") || "this instance's repo"}, and save.`];
+    found.push({ id: "github/all", title: "The instance's GitHub App is on all repositories", problems, link: { label: "Installation settings", url: record.widened }, ...(check ? { run: check } : { button: { label: "Check again", route: "check", body: {} } }) });
+  }
   for (const entry of await ctx.apps.emptying()) {
     const by = emptyBy(entry);
     if (Date.now() < Date.parse(by) + 86_400_000) continue;

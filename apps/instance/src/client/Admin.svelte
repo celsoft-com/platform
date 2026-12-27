@@ -1,4 +1,4 @@
-<!-- Signed in: the super admin's two setup steps, then the admin interface; a platform admin sees Apps only. -->
+<!-- Signed in: the super admin's three setup steps, then the admin interface; a platform admin sees Apps only. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
@@ -21,7 +21,7 @@
     build: Build;
     notices: Notice[];
     viewer: { email: string; role: 'super' | 'platform' | 'app' };
-    setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
+    setup?: { tokenWorks: boolean; setupToken: boolean; github?: { slug: string; owner: string } };
     settings?: InstanceSettings;
     configured?: Record<string, boolean>;
     // How saving each key last went, and making another app the default sender.
@@ -212,8 +212,9 @@
   }
   returned();
 
-  // The token given when claiming does everything; this asks again only once it stops working.
-  const needsToken = $derived(state?.setup && !state.setup.tokenWorks);
+  const CLOUDFLARE_TOKENS = 'https://dash.cloudflare.com/?to=/:account/api-tokens';
+  // Asked for once claimed, in place of the setup token, and again once it stops working.
+  const needsToken = $derived(state?.setup && (!state.setup.tokenWorks || state.setup.setupToken));
   const needsGithub = $derived(state?.setup && !needsToken && !state.setup.github);
   const needsInstall = $derived(state?.setup && !needsToken && !needsGithub && state.instance && !state.instance.repo);
 
@@ -351,9 +352,14 @@
 {:else if needsToken}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Cloudflare token</p>
-      <h1 class="display">Replace the token</h1>
-      <p class="body intro">The instance's Cloudflare token stopped working: it was revoked, expired or deleted. Create a new one with these permissions, the zone ones on all zones, and paste it here.</p>
+      <p class="label step">{state.setup?.setupToken && !state.setup.github ? 'Setup, step 1 of 3' : 'Cloudflare token'}</p>
+      {#if state.setup?.tokenWorks}
+        <h1 class="display">Create the running token</h1>
+        <p class="body intro">The setup token could also change who signs in anywhere on your Cloudflare account, which the instance never needs again. Create the token it runs with from now on, with these permissions, the zone ones only on the zones apps will use, and paste it here. The instance then forgets the setup token.</p>
+      {:else}
+        <h1 class="display">Replace the token</h1>
+        <p class="body intro">The instance's Cloudflare token stopped working: it was revoked, expired or deleted. Create a new one with these permissions, the zone ones only on the zones apps use, and paste it here.</p>
+      {/if}
       <ul class="body-sm permissions">{#each state.permissions ?? [] as p}<li>{p}</li>{/each}</ul>
       <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
       <Field label="Token" bind:value={token} mono autocomplete="off" hint="If Cloudflare's page says it could not add a permission, add it there by hand." />
@@ -365,7 +371,7 @@
 {:else if (needsGithub || needsInstall) && (going(state.runs?.app) || going(state.runs?.install))}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step {needsGithub && !state.runs?.install ? 1 : 2} of 2</p>
+      <p class="label step">Setup, step {needsGithub && !state.runs?.install ? 2 : 3} of 3</p>
       <h1 class="display">Setting up the GitHub App</h1>
       <p class="body intro">Cloudflare restarts the instance with the App's credentials, which takes a moment; this page goes on by itself.</p>
       {#if state.runs?.app}<RunSteps run={state.runs.app} />{/if}
@@ -376,8 +382,12 @@
 {:else if needsGithub}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 1 of 2</p>
+      <p class="label step">Setup, step 2 of 3</p>
       <h1 class="display">Create the GitHub App</h1>
+      {#if state.runs?.token?.kind === 'token' && state.runs.token.state === 'done'}
+        <p class="body intro">The instance runs with its new token. Delete the setup token, platform-setup, in Cloudflare: nothing uses it any more.</p>
+        <Button variant="secondary" icon="link" onclick={() => open(CLOUDFLARE_TOKENS)}>Cloudflare's tokens</Button>
+      {/if}
       <p class="body intro">The instance gets its own private GitHub App, which manages each Source's repo, merges updates into it, and hears its pushes and pull requests. A private app can only be installed where it belongs, so name the org your app repos live in, or leave it empty if they are in your own account.</p>
       <Field label="GitHub org where your app repos live" bind:value={owner} mono autocomplete="off" placeholder="celsoft-com" />
       {#if state.runs?.app?.state === 'failed'}<RunSteps run={state.runs.app} />{/if}
@@ -389,7 +399,7 @@
 {:else if needsInstall}
   <main class="page">
     <section class="sd-panel card">
-      <p class="label step">Setup, step 2 of 2</p>
+      <p class="label step">Setup, step 3 of 3</p>
       <h1 class="display">Install the GitHub App</h1>
       <p class="body intro">Install {state.setup?.github?.slug} on this instance's own repo, the one Deploy to Cloudflare made, likely <span class="mono">{state.instance?.suggested}</span>. On GitHub, choose Only select repositories and pick that repo; the instance learns it from there. Each Source's repo is added to the same installation when you adopt it.</p>
       {#if state.runs?.install?.state === 'failed'}<RunSteps run={state.runs.install} />{/if}
@@ -498,6 +508,7 @@
       <div class="sd-setting-control key">
         <span class="mono">{set ? '•••••••• set' : 'Not set'}</span>
         <Button size="sm" variant="quiet" icon="link" onclick={() => open(makers[s.key]?.url())}>{makers[s.key]?.label}</Button>
+        {#if s.key === 'token'}<Button size="sm" variant="quiet" icon="link" onclick={() => open(CLOUDFLARE_TOKENS)}>All tokens</Button>{/if}
         <Button size="sm" disabled={going(state?.runs?.[RUN_OF[s.key]!])} onclick={() => replace(page, s.key, s.title)}>{set ? 'Replace' : 'Add'}</Button>
       </div>
       {#if page.errors[s.key]}<span class="sd-field-error">{page.errors[s.key]}</span>{/if}

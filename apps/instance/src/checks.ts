@@ -6,7 +6,7 @@ import { compare, nameOf, targetKey, targetsOf } from "./app-setup.ts";
 import { deployEnv, type AppContext } from "./app-routes.ts";
 import type { Target } from "./apps.ts";
 import { momentary, SetupError } from "./cloudflare.ts";
-import { claimed, secureAccessApp } from "./complete.ts";
+import { claimed, secureAccessApp, watchGitHubApp } from "./complete.ts";
 import { finishAll } from "./emptying.ts";
 import { active, passes, type Say } from "./runs.ts";
 import type { InstanceRecord } from "./setup.ts";
@@ -17,7 +17,7 @@ export const CHECKS_MISSED = 3;
 
 export const said = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-const PARTS = { access: "Its sign-in", buckets: "Deleting the files of what was removed", apps: "Its apps" };
+const PARTS = { access: "Its sign-in", github: "Its GitHub App", buckets: "Deleting the files of what was removed", apps: "Its apps" };
 
 // Answers what does not go through, each with its reason; the rest is checked all the same.
 export async function runChecks(ctx: AppContext, say: Say): Promise<string[]> {
@@ -29,6 +29,12 @@ export async function runChecks(ctx: AppContext, say: Say): Promise<string[]> {
       await say.doing("Checking the instance's sign-in");
       await secureAccessApp(cf, record);
       await say.done("The instance's sign-in is as it should be.");
+    },
+    github: async () => {
+      if (!ctx.secrets.GITHUB_APP) return;
+      await say.doing("Checking which repos the instance's GitHub App is on");
+      if (await watchGitHubApp(ctx)) await say.warn("The instance's GitHub App is on all of its owner's repos, so nothing deploys until it is only on those it needs.");
+      else await say.done("The instance's GitHub App is only on the repos it was given.");
     },
     buckets: async () => {
       if (!(await ctx.apps.emptying()).length) return;

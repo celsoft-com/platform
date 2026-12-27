@@ -3,7 +3,7 @@
 
 import { appAdmins, type AppStore } from "./apps.ts";
 import { ACCESS_COOKIE, Cloudflare, SetupError } from "./cloudflare.ts";
-import { manifest, manifestAction } from "./github.ts";
+import { manifest, manifestAction, widenedAt, type GitHubApp } from "./github.ts";
 import { EMAIL, policyName, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
 
 export const SECRETS = { github: "GITHUB_APP", neon: "NEON_API_KEY", resend: "RESEND_API_KEY" } as const;
@@ -45,6 +45,14 @@ export async function tokenWorks(ctx: Context): Promise<boolean> {
     if (error instanceof SetupError) return false;
     throw error;
   }
+}
+
+// Asks GitHub whether the instance's App is on all its owner's repos, and keeps the answer for the pages.
+export async function watchGitHubApp(ctx: Context): Promise<string | undefined> {
+  if (!ctx.secrets.GITHUB_APP) return undefined;
+  const widened = await widenedAt(JSON.parse(ctx.secrets.GITHUB_APP) as GitHubApp, ctx.fetcher);
+  if ((await ctx.store.get())?.widened !== widened) await ctx.store.change({ kind: "set", fields: { widened } });
+  return widened;
 }
 
 async function progress(ctx: Context, change: Partial<Progress>, fields: Partial<InstanceRecord> = {}): Promise<void> {

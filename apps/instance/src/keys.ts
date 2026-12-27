@@ -33,6 +33,8 @@ export interface KeyCarry {
   // Set right before it is sent to Cloudflare, which may restart the instance before it answers.
   sent?: true;
   github?: Progress["github"];
+  // It takes the place of another token, which nothing uses after.
+  replaces?: true;
   waitingSince?: number;
 }
 
@@ -76,7 +78,10 @@ async function prepare(step: KeyStep): Promise<boolean> {
   progress.carry.github = held.github;
   if (run.kind === "token") {
     const record = await claimed(ctx);
-    await checkToken(new Cloudflare(held.value, ctx.fetcher), record.account, record.script, say);
+    const zones = (await ctx.apps.list()).flatMap((a) => [a.zone, ...(a.moved ?? []).map((m) => m.zone)]);
+    await checkToken(new Cloudflare(held.value, ctx.fetcher), record.account, record.script, say, { used: [...new Map(zones.map((z) => [z.id, z])).values()] });
+    // One edited in Cloudflare and pasted again keeps its value, and is still in use.
+    if (ctx.secrets.CLOUDFLARE_API_TOKEN && ctx.secrets.CLOUDFLARE_API_TOKEN !== held.value) progress.carry.replaces = true;
   }
   if (held.claim) await reserve(ctx.store, ctx.self.host, new Cloudflare(held.value, ctx.fetcher), held.claim, say);
   return true;
@@ -110,13 +115,15 @@ async function send(step: KeyStep): Promise<boolean | Wait> {
 }
 
 async function restart(step: KeyStep): Promise<boolean | Wait> {
-  const { ctx, say, progress, now } = step;
+  const { ctx, run, say, progress, now } = step;
   const { carry } = progress;
   const { secret, what, again } = kept(step);
   const { salt, hash } = carry.mark!;
   if ((await digest(salt, ctx.secrets[secret] ?? "")) === hash) {
     if (carry.github) await saved(ctx, await ctx.store.change({ kind: "set", fields: {}, progress: { github: carry.github } }), ["setup"]);
+    if (run.kind === "token") await saved(ctx, await ctx.store.change({ kind: "set", fields: {}, progress: { setupToken: undefined } }), ["setup"]);
     await say.done(`This instance runs with ${what} now.`);
+    if (carry.replaces) await say.done("Nothing here uses the token before it any more; delete that one in Cloudflare, under Manage Account, Account API Tokens.");
     return false;
   }
   carry.waitingSince ??= now;

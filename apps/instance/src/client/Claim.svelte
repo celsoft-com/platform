@@ -104,14 +104,14 @@
         <p class="body intro">
           {resetting
             ? 'For a super admin who lost their email: a token for this Cloudflare account and a new email reserve the instance again for that email.'
-            : 'Paste a token for this Cloudflare account and your email. You become the super admin once you sign in with the code Cloudflare emails you.'}
+            : 'Paste a setup token for this Cloudflare account and your email. You become the super admin once you sign in with the code Cloudflare emails you, and then replace this token with one that can do less.'}
         </p>
         <div class="body-sm permissions">
-          <p class="label">The token needs, the zone ones on all zones</p>
+          <p class="label">The setup token needs, the zone ones only on the zones apps will use</p>
           <ul>{#each state.permissions as p}<li>{p}</li>{/each}</ul>
         </div>
         <Button variant="secondary" icon="key-round" onclick={() => void window.open(state!.tokenUrl, '_blank', 'noopener')}>Create token</Button>
-        <Field label="Token" bind:value={token} mono autocomplete="off" hint="The token named platform, not the build token Cloudflare made for this Worker. If Cloudflare's page says it could not add a permission, add it there by hand." />
+        <Field label="Token" bind:value={token} mono autocomplete="off" hint="The token named platform-setup, not the build token Cloudflare made for this Worker. If Cloudflare's page says it could not add a permission, add it there by hand." />
         <Field label="Your email" type="email" bind:value={email} autocomplete="email" />
         {#if run?.state === 'failed' && !error}<RunSteps {run} />{/if}
         <Report {done} {error} />

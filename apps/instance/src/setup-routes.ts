@@ -38,6 +38,7 @@ export async function replaceToken(ctx: AppContext, who: Viewer, input: string, 
   const record = await claimed(ctx);
   const token = input.trim();
   if (!token) throw new SetupError("Paste the token you created.");
+  if (record.setup?.setupToken && token === ctx.secrets.CLOUDFLARE_API_TOKEN) throw new SetupError("This is the setup token, which the instance runs with now. Create the running token with Create token, and paste that one.");
   if (!(await new Cloudflare(token, ctx.fetcher).accounts()).some((a) => a.id === record.account)) throw new SetupError("This token does not reach the Cloudflare account running this instance; create it in that account.");
   done.push("Reaches the account running this instance.");
   return start(ctx, "token", who.email, done, { value: token });

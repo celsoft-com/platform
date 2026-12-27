@@ -2,7 +2,7 @@
 // email signs in through Cloudflare Access. docs/design.md section 16 is the design.
 
 import { accessEmail } from "./access.ts";
-import { APP_PERMISSIONS, Cloudflare, MissingPermission, SetupError, type Zone } from "./cloudflare.ts";
+import { APP_PERMISSIONS, Cloudflare, MissingPermission, momentary, SetupError, type Zone } from "./cloudflare.ts";
 import type { Agent, AgentRequest } from "./agents.ts";
 import type { Sender } from "./apps.ts";
 import type { Change } from "./record.ts";
@@ -35,6 +35,9 @@ export interface InstanceRecord {
   trouble?: Record<string, Trouble>;
   // The domains apps may have addresses under, as the super admin lists them; none means any of the account's.
   appDomains?: string[];
+  // Set while the instance's GitHub App is on all of its owner's repos: where the owner changes that.
+  // Deploys are refused meanwhile.
+  widened?: string;
 }
 
 export interface Trouble {
@@ -53,6 +56,8 @@ export interface Progress {
   githubState?: string;
   // ownerId aims the install link at the app's owner; instances made before it was kept have none.
   github?: { slug: string; owner: string; ownerId?: number };
+  // The instance still runs with the token that reserved it, which can do more than running takes.
+  setupToken?: true;
 }
 
 // Never a whole record written back: each change is applied to the record as stored, in one step.
@@ -86,7 +91,7 @@ export interface Reservation {
 
 // Reserves the instance for an email with the token that will become its own, which the caller saves after.
 export async function reserve(store: Store, host: string, cf: Cloudflare, { email, account, script, appAdmins, resetting }: Reservation, say: Say): Promise<void> {
-  await checkToken(cf, account, script, say, false);
+  await checkToken(cf, account, script, say, { access: false });
 
   await say.doing("Switching Cloudflare Access on for the account");
   const org = (await cf.organization(account)) ?? (await cf.createOrganization(account));
@@ -111,16 +116,17 @@ export async function reserve(store: Store, host: string, cf: Cloudflare, { emai
   // Someone reserved before may have signed in meanwhile, and only a reset replaces them.
   if (!resetting && (await store.get())?.state === "claimed") throw new SetupError("This instance was claimed meanwhile; sign in, or reset it at /reset.");
   // Saved before the token: saving the token deploys a new version of this Worker, which restarts its storage.
-  await store.change({ kind: "set", fields: { state: "reserved", email, account, script, authDomain: org.auth_domain, aud: app.aud } });
+  await store.change({ kind: "set", fields: { state: "reserved", email, account, script, authDomain: org.auth_domain, aud: app.aud }, progress: { setupToken: true } });
   const record = await store.get();
   if (record?.email !== email) throw new SetupError("The reservation could not be saved in this instance's storage; submit again.");
   await say.done(`Reserved for ${email}.`);
 }
 
-// The token must hold every permission the instance uses, from claiming to deploying apps; every
-// one is checked, so one edit of the token can fix all that is missing. Claiming skips Access: an
-// account that never used it refuses every Access call until claiming switches it on.
-export async function checkToken(cf: Cloudflare, account: string, script: string, say: Say, access = true): Promise<void> {
+// The token must hold every permission the running instance uses; every one is checked, so one edit
+// of the token can fix all that is missing. Reserving skips Access, and uses what more it needs
+// right after: an account that never used Access refuses every Access call until it is switched on.
+// `used`: the zones apps have addresses in, which the token must reach.
+export async function checkToken(cf: Cloudflare, account: string, script: string, say: Say, { access = true, used = [] }: { access?: boolean; used?: Zone[] } = {}): Promise<void> {
   const missing = new Set<string>();
   const check = async (label: string, run: () => Promise<unknown>): Promise<boolean> => {
     try {
@@ -135,29 +141,36 @@ export async function checkToken(cf: Cloudflare, account: string, script: string
     }
   };
   await check("Workers", () => cf.servingVersions(account, script));
-  if (access) await check("Cloudflare Access", async () => {
-    await cf.identityProviders(account);
-    await cf.apps(account);
-  });
+  if (access) await check("Cloudflare Access", () => cf.apps(account));
   await check("Hyperdrive", () => cf.hyperdrives(account));
   await check("R2 storage", () => cf.buckets(account));
   await check("Containers", () => cf.containerApplications(account));
   let zones: Zone[] = [];
   await say.doing("Checking the token: the account's domains");
   if (await check("", async () => (zones = await cf.zones(account)))) {
-    if (!zones.length) throw new SetupError("The token reaches none of this account's domains; edit it in Cloudflare so its zone permissions cover all zones, then paste it again.");
+    if (!zones.length) throw new SetupError("The token reaches none of this account's domains; edit it in Cloudflare so its zone permissions cover the zones apps use, then paste it again.");
     let reached = true;
     for (const [i, zone] of zones.entries()) {
       await say.doing(`Checking the token on ${zone.name}, domain ${i + 1} of ${zones.length}`);
       reached = (await check("", () => cf.dnsRecords(zone.id))) && reached;
       reached = (await check("", () => cf.routes(zone.id))) && reached;
     }
-    if (reached) await say.done(`DNS and Worker routes: reachable on all ${zones.length} domains (${zones.map((z) => z.name).join(", ")}).`);
+    if (reached) await say.done(`DNS and Worker routes: reachable on ${zones.map((z) => z.name).join(", ")}.`);
+    const beyond: string[] = [];
+    for (const zone of used.filter((u) => !zones.some((z) => z.id === u.id))) {
+      await say.doing(`Checking the token on ${zone.name}, which apps use`);
+      // The list above holds an account's first 50 zones, so one not in it is asked for itself.
+      await cf.dnsRecords(zone.id).catch((error: unknown) => {
+        if (momentary(error)) throw error;
+        beyond.push(zone.name);
+      });
+    }
+    if (beyond.length) throw new SetupError(`The token does not reach ${beyond.join(", ")}, where apps here have their addresses. In Cloudflare, open Manage Account, then Account API Tokens, edit this token so its zone permissions include ${beyond.length === 1 ? "that zone" : "those zones"}, save, and paste the same token here again; editing keeps its value.`);
   }
   if (missing.size) {
     const unchecked = missing.has(APP_PERMISSIONS.zones) ? ` Without ${APP_PERMISSIONS.zones}, ${APP_PERMISSIONS.dns} and ${APP_PERMISSIONS.routes} could not be checked; make sure it has those too.` : "";
     throw new SetupError(
-      `The token is missing ${[...missing].join(", ")}.${unchecked} In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${missing.size === 1 ? "that permission" : "those permissions"} (zone ones on all zones), save, and paste the same token here again; editing keeps its value.`,
+      `The token is missing ${[...missing].join(", ")}.${unchecked} In Cloudflare, open Manage Account, then Account API Tokens, edit this token, add ${missing.size === 1 ? "that permission" : "those permissions"} (zone ones on every zone apps use), save, and paste the same token here again; editing keeps its value.`,
     );
   }
 }

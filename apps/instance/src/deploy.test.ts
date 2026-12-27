@@ -247,6 +247,15 @@ describe("the database's address", () => {
 });
 
 describe("refusals", () => {
+  test("nothing deploys while the instance's GitHub App is on all repositories, and the run says where to narrow it", async () => {
+    const settings = "https://github.com/organizations/acme/settings/installations/12";
+    await expect(deploy(env({ widened: async () => settings }), APP, run(), async () => {})).rejects.toThrow(settings);
+    expect(world.upload).toBeUndefined();
+    expect(world.projects.size).toBe(0);
+    await deploy(env({ widened: async () => undefined }), APP, run(), async () => {});
+    expect(world.upload).toBeDefined();
+  });
+
   test("an address another Worker serves", async () => {
     world.domains.push({ id: "d0", hostname: "pages.acme.dev", service: "blog", zone_id: "z1" });
     await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("pages.acme.dev already serves the Worker blog");

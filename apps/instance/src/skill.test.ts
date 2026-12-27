@@ -9,14 +9,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { SKILL_SOURCES, skillAssets } from "../skill-assets.ts";
-import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
+import { APP_PERMISSIONS, PERMISSIONS, SETUP_PERMISSIONS } from "./cloudflare.ts";
 import { InstanceSettings } from "./client/settings.ts";
 import { INSTANCE_RUNS } from "./instance-runs.ts";
 import { TOOLS } from "./mcp.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { handle, type Context } from "./routes.ts";
 import { SKILL_ASSETS } from "./skill.ts";
-import { TOKEN_URL } from "./token-links.ts";
+import { SETUP_TOKEN_URL, TOKEN_URL } from "./token-links.ts";
 
 const root = new URL("../../../", import.meta.url);
 const read = (path: string | URL) => readFileSync(typeof path === "string" ? new URL(path, root) : path, "utf8");
@@ -104,9 +104,9 @@ describe("in step with the instance", () => {
     expect(skill).toContain(`/plugin install ${plugin.name}@${market.name}`);
   });
 
-  test("its Create token link is the one the instance's form opens, and it names every permission", () => {
-    expect(skill).toContain(`(${TOKEN_URL})`);
-    for (const permission of [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)]) expect(skill.replace(/\s+/g, " ")).toContain(permission);
+  test("its Create token links are the ones the instance's pages open, and it names every permission", () => {
+    for (const link of [SETUP_TOKEN_URL, TOKEN_URL]) expect(skill).toContain(`(${link})`);
+    for (const permission of [...Object.values(PERMISSIONS), ...Object.values(SETUP_PERMISSIONS), ...Object.values(APP_PERMISSIONS)]) expect(skill.replace(/\s+/g, " ")).toContain(permission);
   });
 
   test("every plan and price SETUP.md names is in it", () => {

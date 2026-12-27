@@ -103,6 +103,7 @@ export interface Notice {
   // The run that failed, or that is putting it right, or that just did.
   run?: AnyRun;
   button?: { label: string; route: string; body: Record<string, unknown> };
+  link?: { label: string; url: string };
 }
 
 // A Source: a repo the instance's GitHub App manages, which apps, or the instance itself, deploy.

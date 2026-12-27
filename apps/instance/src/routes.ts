@@ -3,7 +3,7 @@
 
 import { appDomains, appRoute, githubEvent, nominate, random, retireRoute, senders, type AppContext } from "./app-routes.ts";
 import { appAdmins } from "./apps.ts";
-import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
+import { APP_PERMISSIONS, Cloudflare, PERMISSIONS, SETUP_PERMISSIONS, SetupError, TokenRevoked } from "./cloudflare.ts";
 import * as complete from "./complete.ts";
 import { webhookSigned, type GitHubApp } from "./github.ts";
 import { machineProblem } from "./machine.ts";
@@ -20,7 +20,7 @@ import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { githubCreated, githubInstalled, keyRuns, neon, replaceToken, resend, submitReservation } from "./setup-routes.ts";
 import { roleOf, viewer, type InstanceRecord, type Viewer } from "./setup.ts";
 import { skillRoute } from "./skill.ts";
-import { TOKEN_URL } from "./token-links.ts";
+import { SETUP_TOKEN_URL, TOKEN_URL } from "./token-links.ts";
 
 export interface Context extends AppContext {
   // The built pages; absent in tests.
@@ -36,7 +36,8 @@ export interface StepResult {
 // How old the last look for newer versions may be for a page that opens to go by it.
 const RECENT_MS = 60_000;
 
-const ALL_PERMISSIONS = [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)];
+const RUNNING_PERMISSIONS = [...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)];
+const ALL_PERMISSIONS = [...RUNNING_PERMISSIONS, ...Object.values(SETUP_PERMISSIONS)];
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -79,7 +80,7 @@ async function route(request: Request, ctx: Context): Promise<Response> {
   // Open to anyone: the reserved email is told only to whoever reserved, by their run below, and
   // the build only until the instance is claimed, when its admins see it signed in.
   if (pathname === "/api/state") {
-    return json({ ...(stage !== "claimed" ? { build: build(ctx) } : {}), stage, tokenUrl: TOKEN_URL, permissions: ALL_PERMISSIONS });
+    return json({ ...(stage !== "claimed" ? { build: build(ctx) } : {}), stage, tokenUrl: SETUP_TOKEN_URL, permissions: ALL_PERMISSIONS });
   }
   if ((pathname === "/api/reserve" || pathname === "/api/reset") && post) {
     // Reserving belongs before the claim and resetting after it.
@@ -266,16 +267,23 @@ async function connectorRoute(request: Request, pathname: string, ctx: Context):
 }
 
 async function admin(request: Request, route: string, who: Viewer, ctx: Context): Promise<Response> {
-  const record = (await ctx.store.get()) as InstanceRecord;
+  let record = (await ctx.store.get()) as InstanceRecord;
 
   if (route === "state") {
-    const base = { build: build(ctx), viewer: who, notices: await notices(ctx, record, who), ...(who.role !== "app" ? { agents: listed(record, who), waiting: waitingCount(record), ...(await machine(ctx, record)) } : {}) };
+    const manages = who.role !== "app";
+    const [builder] = await Promise.all([
+      manages ? machine(ctx, record) : {},
+      // GitHub not answering stops no page; Settings, GitHub says why it does not.
+      manages && complete.watchGitHubApp(ctx).catch((error: unknown) => console.error("looking at the GitHub App", error)),
+    ]);
+    record = (await ctx.store.get()) as InstanceRecord;
+    const base = { build: build(ctx), viewer: who, notices: await notices(ctx, record, who), ...(manages ? { agents: listed(record, who), waiting: waitingCount(record), ...builder } : {}) };
     if (who.role !== "super") return json(base);
     const setup = record.setup ?? {};
     const github = setup.github ? { slug: setup.github.slug, owner: setup.github.owner } : undefined;
     return json({
       ...base,
-      setup: { tokenWorks: await complete.tokenWorks(ctx), github },
+      setup: { tokenWorks: await complete.tokenWorks(ctx), setupToken: setup.setupToken === true, github },
       // Secrets are write-only: no part of one ever leaves the Worker, only whether it is set.
       settings: {
         cloudflare: { token: "" },
@@ -293,7 +301,7 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
       runs: await keyRuns(ctx, record),
       now: new Date().toISOString(),
       tokenUrl: TOKEN_URL,
-      permissions: ALL_PERMISSIONS,
+      permissions: RUNNING_PERMISSIONS,
       ...(record.state === "claimed" && setup.github ? { instance: await instanceView(ctx, record), sources: await sourceRows(ctx, record) } : {}),
     });
   }

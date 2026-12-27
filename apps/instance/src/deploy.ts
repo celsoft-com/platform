@@ -50,6 +50,8 @@ export interface DeployEnv {
   neon?: Neon;
   resend?: Resend;
   github?: GitHubApp;
+  // Where to narrow the GitHub App while it is on all its owner's repos, which no deploy goes on with.
+  widened?: () => Promise<string | undefined>;
   builder: (run: string) => Builder;
   // The version of the build machine that belongs to this version of the instance.
   machine: () => Promise<string>;
@@ -300,6 +302,9 @@ export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: 
 async function prepare({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
+  if (env.widened) await say.doing("Checking which repos the instance's GitHub App is on");
+  const widened = await env.widened?.();
+  if (widened) throw new SetupError(`The instance's GitHub App is on all of its owner's repos, and nothing deploys until it is only on those it needs. In its installation settings, ${widened}, choose Only select repositories, save, and deploy again.`);
   await say.doing(`Reading ${app.repo.owner}/${app.repo.name} from GitHub`);
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;

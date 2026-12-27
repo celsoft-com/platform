@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { APP_PERMISSIONS, PERMISSIONS } from "./cloudflare.ts";
+import { APP_PERMISSIONS, PERMISSIONS, SETUP_PERMISSIONS } from "./cloudflare.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import type { InstanceRun } from "./instance-runs.ts";
 import { KEY_RUNS } from "./keys.ts";
 import { driveInstance, MemoryApps } from "./memory-apps.ts";
 import { applyChange, type Change } from "./record.ts";
+import type { Notice } from "./notices.ts";
 import { CONTENT_SECURITY_POLICY, handle } from "./routes.ts";
+import { testApp } from "./test-keys.ts";
 import { ADMIN_PATH, TOKEN_SECRET, type InstanceRecord, type Self, type Store } from "./setup.ts";
 
 // Tokens with every permission the instance uses.
@@ -17,6 +19,8 @@ const TOKEN_LIKE = "Tq8wE3rY6uI1oP4aS7dF";
 const WIDE = "wide-token";
 // A token with only what claiming once needed, lacking what deploying apps adds.
 const NARROW = "narrow-token";
+// Cloudflare's id for Access: Organizations, Identity Providers, and Groups Write.
+const ORGANIZATIONS_KEY = "bfe0d8686a584fa680f4c53b5eb0de6d";
 const VERSION = "0f1e2d3c-4b5a-4687-9a1b-2c3d4e5f6071";
 const HOST = "platform.acme.workers.dev";
 const TEAM = "acme.cloudflareaccess.com";
@@ -32,6 +36,8 @@ class FakeCloudflare {
   apps: { id: string; domain: string; aud: string; policies: unknown }[] = [];
   secrets: Secrets & Record<string, string> = {};
   tokens = new Set<string>();
+  // Zones no token here reaches.
+  beyond = new Set<string>();
   zones = [
     { id: "z1", name: "acme.dev" },
     { id: "z2", name: "acme.app" },
@@ -62,7 +68,7 @@ class FakeCloudflare {
 
     if (path === "/accounts") return deny(PERMISSIONS.settings) || ok([{ id: "other" }, { id: "acct" }]);
     if (path === "/zones") return deny(APP_PERMISSIONS.zones) || ok(url.searchParams.get("account.id") === "acct" ? this.zones : []);
-    if (path.match(/^\/zones\/z\d\/dns_records$/)) return deny(APP_PERMISSIONS.dns) || ok([]);
+    if (path.match(/^\/zones\/z\d\/dns_records$/)) return deny(APP_PERMISSIONS.dns) || (this.beyond.has(path.split("/")[2]!) ? Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 }) : ok([]));
     if (path.match(/^\/zones\/z\d\/workers\/routes$/)) return deny(APP_PERMISSIONS.routes) || ok([]);
     const match = path.match(/^\/accounts\/(\w+)(\/.*)$/);
     if (!match) return new Response(null, { status: 404 });
@@ -75,7 +81,7 @@ class FakeCloudflare {
     if (rest.endsWith("/deployments")) return ok({ deployments: [{ versions: [{ version_id: rest.includes("/platform/") ? VERSION : "other-version" }] }] });
     if (rest === "/workers/scripts/platform/secrets") return deny(PERMISSIONS.scripts) || (method === "PUT" ? ((this.secrets[body.name] = body.text), ok({ name: body.name })) : ok(Object.keys(this.secrets).map((name) => ({ name }))));
     if (rest === "/access/organizations") {
-      if (deny(PERMISSIONS.organizations)) return deny(PERMISSIONS.organizations) as Response;
+      if (deny(SETUP_PERMISSIONS.organizations)) return deny(SETUP_PERMISSIONS.organizations) as Response;
       // Cloudflare answers every Access call with this 403 until Access is switched on.
       const notEnabled = Response.json({ success: false, errors: [{ code: 9999, message: "access.api.error.not_enabled: Access is not enabled." }] }, { status: 403 });
       if (method === "GET") return this.organization ? ok(this.organization) : this.accessOn ? Response.json({ success: false, errors: [{ code: 12130, message: "access.api.error.not_found" }] }, { status: 404 }) : notEnabled;
@@ -83,7 +89,7 @@ class FakeCloudflare {
       this.accessOn = true;
       return ok((this.organization = { auth_domain: TEAM }));
     }
-    if (rest === "/access/identity_providers") return deny(PERMISSIONS.organizations) || (method === "GET" ? ok(this.idps) : ok(this.idps[this.idps.push({ id: id(), type: body.type }) - 1]));
+    if (rest === "/access/identity_providers") return deny(SETUP_PERMISSIONS.organizations) || (method === "GET" ? ok(this.idps) : ok(this.idps[this.idps.push({ id: id(), type: body.type }) - 1]));
     if (rest.startsWith("/access/policies")) {
       if (deny(PERMISSIONS.apps)) return deny(PERMISSIONS.apps) as Response;
       const existing = this.policies.find((p) => rest.endsWith(`/${p.id}`));
@@ -192,8 +198,9 @@ describe("unclaimed", () => {
     expect(state.stage).toBe("unclaimed");
     expect(state.build.version).toBe(VERSION);
     expect(state.tokenUrl).toContain("permissionGroupKeys");
-    expect(state.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)]);
+    expect(state.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS), ...Object.values(SETUP_PERMISSIONS)]);
     expect(state.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
+    expect(state.tokenUrl).toContain(ORGANIZATIONS_KEY);
   });
 
   test("a valid token and email reserve it and set up Access for that email alone", async () => {
@@ -201,7 +208,7 @@ describe("unclaimed", () => {
     expect(response.status).toBe(200);
     const { done } = await answer(response);
     for (const step of ["Token accepted", "Cloudflare Access is on", "Sign-in with an emailed code is on", "Only ann@example.com may sign in", "Cloudflare Access protects", "Reserved for ann@example.com", "Saved the token", "This instance runs with the token now"]) expect(done.join("\n")).toContain(step);
-    expect(store.record).toEqual({ state: "reserved", email: "ann@example.com", account: "acct", script: "platform", authDomain: TEAM, aud: "aud-1" });
+    expect(store.record).toEqual({ state: "reserved", email: "ann@example.com", account: "acct", script: "platform", authDomain: TEAM, aud: "aud-1", setup: { setupToken: true } });
     expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(cf.idps).toEqual([{ id: expect.any(String), type: "onetimepin" }]);
     expect(cf.policies).toEqual([expect.objectContaining({ include: [{ email: { email: "ann@example.com" } }], decision: "allow" })]);
@@ -268,7 +275,7 @@ describe("refused tokens", () => {
     expect(store.record).toBeUndefined();
   });
 
-  test.each(Object.values(PERMISSIONS))("a token missing %s names it", async (permission) => {
+  test.each([...Object.values(PERMISSIONS), ...Object.values(SETUP_PERMISSIONS)])("a token missing %s names it", async (permission) => {
     cf.denied.add(permission);
     expect((await answer(submit("ann@example.com"))).error).toContain(`missing the ${permission} permission`);
     expect(store.record).toBeUndefined();
@@ -413,10 +420,12 @@ async function hmac(secret: string, body: string): Promise<string> {
 
 interface AdminState {
   viewer: { email: string; role: string };
-  setup?: { tokenWorks: boolean; github?: { slug: string; owner: string } };
+  setup?: { tokenWorks: boolean; setupToken: boolean; github?: { slug: string; owner: string } };
   settings?: Record<string, Record<string, unknown>>;
   tokenUrl?: string;
+  permissions?: string[];
   machine?: string;
+  notices: Notice[];
 }
 
 describe("setup and settings", () => {
@@ -430,11 +439,46 @@ describe("setup and settings", () => {
     await admin("state");
   });
 
-  test("the token given when claiming does everything: setup starts at the GitHub App, with no token step", async () => {
+  test("once claimed, the setup token is replaced by one without the Access organization permission", async () => {
     const s = await state();
-    expect(s.setup).toEqual({ tokenWorks: true, github: undefined });
-    expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
+    expect(s.setup).toEqual({ tokenWorks: true, setupToken: true, github: undefined });
     expect(s.tokenUrl).toContain("721b2f51fba74871bd361de65aeb7e03");
+    expect(s.tokenUrl).not.toContain(ORGANIZATIONS_KEY);
+    expect(s.permissions).toEqual([...Object.values(PERMISSIONS), ...Object.values(APP_PERMISSIONS)]);
+    expect((await answer(admin("token", { token: TOKEN }))).error).toContain("This is the setup token");
+
+    cf.denied.add(SETUP_PERMISSIONS.organizations);
+    const { done, error } = await answer(admin("token", { token: WIDE }));
+    expect(error).toBeUndefined();
+    expect(done).toContain("Cloudflare Access: reachable.");
+    expect(done.at(-1)).toContain("Nothing here uses the token before it any more");
+    expect(cf.secrets[TOKEN_SECRET]).toBe(WIDE);
+    expect((await state()).setup).toEqual({ tokenWorks: true, setupToken: false, github: undefined });
+    // What the running instance does with Access goes on without it.
+    expect((await answer(admin("settings", { category: "admins", changes: { emails: ["bob@example.com"] } }))).error).toBeUndefined();
+  });
+
+  test("an instance that runs already keeps its token until another is saved", async () => {
+    store.record = { ...store.record!, setup: {} };
+    expect((await state()).setup).toEqual({ tokenWorks: true, setupToken: false, github: undefined });
+    // One edited in Cloudflare and pasted again is still in use, so nothing says to delete it.
+    const { done, error } = await answer(admin("token", { token: TOKEN }));
+    expect(error).toBeUndefined();
+    expect(done.at(-1)).toBe("This instance runs with the token now.");
+  });
+
+  test("a token that does not reach a zone an app has its address in is refused, naming the zone", async () => {
+    await apps.put({ name: "blog", source: "s", dir: "", address: "blog.acme.org", zone: { id: "z3", name: "acme.org" }, admins: [], build: {}, resources: {}, previews: [], addedBy: "ann@example.com", addedAt: "" });
+    cf.beyond.add("z3");
+    expect((await answer(admin("token", { token: WIDE }))).error).toContain("The token does not reach acme.org, where apps here have their addresses");
+    expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
+    cf.beyond.clear();
+    expect((await answer(admin("token", { token: WIDE }))).error).toBeUndefined();
+  });
+
+  test("the state says which keys are set, never what they are", async () => {
+    const s = await state();
+    expect(cf.secrets[TOKEN_SECRET]).toBe(TOKEN);
     expect(s.settings?.cloudflare).toEqual({ token: "" });
     expect(s).toMatchObject({ configured: { token: true, neonKey: false, resendKey: false } });
     expect((await answer(admin("github/start", { owner: "acme" }))).error).toBeUndefined();
@@ -494,7 +538,7 @@ describe("setup and settings", () => {
   });
 
   test("a replacement is checked on every domain and replaces the token, also from Settings", async () => {
-    expect((await answer(admin("token", { token: WIDE }))).done.join("\n")).toContain("reachable on all 2 domains (acme.dev, acme.app)");
+    expect((await answer(admin("token", { token: WIDE }))).done.join("\n")).toContain("DNS and Worker routes: reachable on acme.dev, acme.app.");
     expect(cf.secrets[TOKEN_SECRET]).toBe(WIDE);
     expect((await answer(admin("settings", { category: "cloudflare", changes: { token: NARROW } }))).error).toContain(`missing ${APP_PERMISSIONS.hyperdrive}`);
   });
@@ -580,6 +624,32 @@ describe("setup and settings", () => {
     const event = JSON.stringify({ zen: "hi" });
     expect((await request("/github/webhook", { method: "POST", body: event, headers: { "x-hub-signature-256": `sha256=${await hmac("hook", event)}` } })).status).toBe(202);
     expect((await request("/github/webhook", { method: "POST", body: event, headers: { "x-hub-signature-256": `sha256=${await hmac("wrong", event)}` } })).status).toBe(401);
+  });
+
+  test("an App put on all repositories is flagged on every admin page with a link to fix it, until it is narrowed again", async () => {
+    let selection = "selected";
+    const gh = await testApp("acme");
+    cf.secrets.GITHUB_APP = JSON.stringify(gh);
+    store.record = { ...store.record!, setup: { github: { slug: gh.slug, owner: "acme" } }, repo: { owner: "acme", name: "platform-deployed", branch: "main" } };
+    elsewhere = async (url) => (url.pathname === "/users/acme/installation" ? Response.json({ id: 12, repository_selection: selection, account: { login: "acme", type: "Organization" } }) : undefined);
+    const flagged = async () => (await state()).notices.find((n) => n.id === "github/all");
+    expect(await flagged()).toBeUndefined();
+
+    const event = async () => {
+      const body = JSON.stringify({ action: "added", repository_selection: selection });
+      return request("/github/webhook", { method: "POST", body, headers: { "x-github-event": "installation_repositories", "x-hub-signature-256": `sha256=${await hmac(gh.webhook_secret, body)}` } });
+    };
+    selection = "all";
+    // GitHub's word of the change is enough for the pages, which ask only the instance's own storage.
+    expect((await event()).status).toBe(202);
+    const notices = (await answer<{ notices: Notice[] }>(admin("notices"))).notices;
+    expect(notices).toEqual([expect.objectContaining({ id: "github/all", link: { label: "Installation settings", url: "https://github.com/organizations/acme/settings/installations/12" } })]);
+    expect(notices[0]!.problems[0]).toContain("pick acme/platform-deployed");
+    expect(await flagged()).toBeDefined();
+
+    selection = "selected";
+    expect(await flagged()).toBeUndefined();
+    expect(store.record).not.toHaveProperty("widened");
   });
 
   test("Neon and Resend keys are checked before they are kept, and only their last characters come back", async () => {
@@ -1167,7 +1237,7 @@ describe("saving a key, step by step", () => {
     const run = await driveInstance(context(), "token", async (r) => void (seen.at(-1) !== r.doing?.what && seen.push(r.doing?.what ?? "")));
     expect(seen).toEqual(expect.arrayContaining(["Checking the token: Workers", "Checking the token on acme.dev, domain 1 of 2", "Checking the token on acme.app, domain 2 of 2", "Saving the token as this instance's secret CLOUDFLARE_API_TOKEN"]));
     expect(run.done[0]).toBe("Reaches the account running this instance.");
-    expect(run.done.at(-1)).toBe("This instance runs with the token now.");
+    expect(run.done).toContain("This instance runs with the token now.");
   });
 
   test("only the super admin sees them, an agent of theirs too, and no agent starts one", async () => {

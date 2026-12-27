@@ -83,6 +83,10 @@ export interface Installed {
   repos: { owner: string; name: string; defaultBranch: string; wrangler?: string }[];
 }
 
+// Where an installation's owner changes which repos the app is on.
+const installationSettings = ({ login, type }: { login: string; type: string }, id: number) =>
+  type === "Organization" ? `https://github.com/organizations/${encodeURIComponent(login)}/settings/installations/${id}` : `https://github.com/settings/installations/${id}`;
+
 // One of the app's installations, the repos it was given, and each one's root wrangler.jsonc.
 export async function installationRepos(app: GitHubApp, id: number, fetcher: typeof fetch = fetch, now = Date.now()): Promise<Installed> {
   const jwt = `Bearer ${await appJwt(app, now)}`;
@@ -90,8 +94,7 @@ export async function installationRepos(app: GitHubApp, id: number, fetcher: typ
   if (found.status === 404) throw new SetupError("That installation is not this instance's GitHub App's; install it from this page again.");
   if (!found.ok) throw new SetupError(`GitHub refused to say where the instance's app is installed (${await why(found)}).`);
   const installation = (await found.json()) as { repository_selection: string; account: { login: string; type: string } };
-  const { login, type } = installation.account;
-  const settings = type === "Organization" ? `https://github.com/organizations/${encodeURIComponent(login)}/settings/installations/${id}` : `https://github.com/settings/installations/${id}`;
+  const settings = installationSettings(installation.account, id);
   if (installation.repository_selection !== "selected") return { selection: installation.repository_selection, settings, repos: [] };
   const token = `token ${(await github<{ token: string }>(fetcher, "get a token for the installation", "POST", `/app/installations/${id}/access_tokens`, jwt, { permissions: { contents: "read", metadata: "read" } })).token}`;
   const repos: Installed["repos"] = [];
@@ -105,12 +108,23 @@ export async function installationRepos(app: GitHubApp, id: number, fetcher: typ
   }
 }
 
+// The app's installation on an account, when it is there.
+async function installationOn(app: GitHubApp, owner: string, fetcher: typeof fetch, now: number) {
+  const found = await fetcher(`${API}/users/${encodeURIComponent(owner)}/installation`, { headers: { ...HEADERS, authorization: `Bearer ${await appJwt(app, now)}` } });
+  if (found.status === 404) return undefined;
+  if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${await why(found)}).`);
+  return (await found.json()) as { id: number; repository_selection: "all" | "selected"; account: { login: string; type: string } };
+}
+
 // Whether the app is installed on an account, so a repo it makes as the admin lands on that installation.
 export async function installedOn(app: GitHubApp, owner: string, fetcher: typeof fetch = fetch, now = Date.now()): Promise<boolean> {
-  const found = await fetcher(`${API}/users/${encodeURIComponent(owner)}/installation`, { headers: { ...HEADERS, authorization: `Bearer ${await appJwt(app, now)}` } });
-  if (found.status === 404) return false;
-  if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${owner} (${await why(found)}).`);
-  return true;
+  return (await installationOn(app, owner, fetcher, now)) !== undefined;
+}
+
+// The settings of the app's installation on its owner while it covers all the owner's repos.
+export async function widenedAt(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<string | undefined> {
+  const found = await installationOn(app, app.owner, fetcher, now);
+  return found?.repository_selection === "all" ? installationSettings(found.account, found.id) : undefined;
 }
 
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");

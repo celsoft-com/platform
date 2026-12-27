@@ -59,6 +59,7 @@
           <div class="sd-setting-control">
             <div class="row">
               <Badge tone={tone(n)} dot>{word(n)}</Badge>
+              {#if n.link}<Button size="sm" icon="link" onclick={() => void window.open(n.link!.url, '_blank', 'noopener')}>{n.link.label}</Button>{/if}
               {#if n.button}<Button size="sm" variant="primary" icon="rotate-ccw" onclick={() => press(n)}>{n.button.label}</Button>{/if}
             </div>
           </div>

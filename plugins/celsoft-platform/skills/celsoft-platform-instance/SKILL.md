@@ -81,30 +81,37 @@ the page of whoever reserved shows.
    [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages); ask the person for
    it and check `/api/state` says `unclaimed`.
 4. **Reserve:** the person opens `https://<instance>/`, clicks **Create token** (the
-   [Create token](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c1fde68c7bcc44588cbb6ddbc16d6480%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22721b2f51fba74871bd361de65aeb7e03%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%5D&name=platform)
-   page, with the permissions filled in, the zone ones on all zones), adds **Workers Containers**
-   Read on the account by hand, since the link cannot fill that one in yet, creates the token,
-   copies it, and pastes it into the form with their email. This one token does everything the
-   instance does; it needs Workers Scripts Edit, Account Settings Read, Access: Apps and Policies Edit, Access:
-   Organizations, Identity Providers, and Groups Edit, Hyperdrive Edit, Workers R2 Storage Edit and
-   Workers Containers Read on the account, and Zone Read, DNS Edit and Workers Routes Edit on all
-   zones. A token missing any is refused, naming every one missing. The page shows each step as it
+   [Create setup token](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c1fde68c7bcc44588cbb6ddbc16d6480%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22721b2f51fba74871bd361de65aeb7e03%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bfe0d8686a584fa680f4c53b5eb0de6d%22%2C%22type%22%3A%22edit%22%7D%5D&name=platform-setup)
+   page, with the permissions filled in), picks the zones apps will use, since the link cannot,
+   adds **Workers Containers** Read on the account by hand, since the link cannot fill that one in
+   yet, creates the token, copies it, and pastes it into the form with their email. This setup token
+   needs what the running one does (step 6) and, to switch Cloudflare Access on, Access:
+   Organizations, Identity Providers, and Groups Edit. A token missing any is refused, naming what
+   is missing. The page shows each step as it
    happens, the last being the instance running with the token; only the browser that submitted it
    sees them. `/api/state` then says `reserved`.
 5. **Claim:** the person clicks **Sign in as** their email and enters the code Cloudflare emails
    them. They are the **super admin**; `/api/state` says `claimed`.
-6. **GitHub App:** at `https://<instance>/admin` the person names the GitHub org the app repos live
+6. **Running token:** `https://<instance>/admin` asks for the token the instance runs with from now
+   on, which cannot change the account's sign-in: **Create token** (the
+   [Create running token](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22e086da7e2179491d91ee5f35b3ca210a%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c1fde68c7bcc44588cbb6ddbc16d6480%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%221e13c5124ca64b72b1969a67e8829049%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22721b2f51fba74871bd361de65aeb7e03%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22bf7481a1826f439697cb59a20b22293e%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22c8fed203ed3043cba015a93ad1616f1f%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%224755a26eedb94da69e1066d98aa820be%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%2228f4b596e7d643029c524985477ae49a%22%2C%22type%22%3A%22edit%22%7D%5D&name=platform-running)
+   page), with the same zones picked and **Workers Containers** Read added by hand. It needs Workers
+   Scripts Edit, Account Settings Read, Access: Apps and Policies Edit, Hyperdrive Edit, Workers R2
+   Storage Edit and Workers Containers Read on the account, and Zone Read, DNS Edit and Workers Routes
+   Edit on every zone apps use. Once it is saved, the person deletes the setup token, `platform-setup`, in
+   [Account API Tokens](https://dash.cloudflare.com/?to=/:account/api-tokens).
+7. **GitHub App:** on the next page the person names the GitHub org the app repos live
    in, or leaves it empty for their own account, and creates the app on GitHub.
-7. **Install it:** GitHub's install page opens next. The person chooses **Only select repositories**,
+8. **Install it:** GitHub's install page opens next. The person chooses **Only select repositories**,
    picks `platform-deployed`, and installs. The instance learns its own repo from that, once it
    runs with the App's credentials; the page shows both, step by step.
-8. **Neon and Resend keys**, when an app needs a database or email: the person makes a Neon
+9. **Neon and Resend keys**, when an app needs a database or email: the person makes a Neon
    organization API key in the [Neon console](https://console.neon.tech) and pastes it at
    `https://<instance>/admin/settings/database`; and a Resend key with **Full access** at
    [Resend API keys](https://resend.com/api-keys), pasted at `https://<instance>/admin/settings/email`.
    Each is checked when saved and is write-only from then on. Saving one restarts the instance; the
    key's row shows each step until the instance runs with it, and so does `api GET keys`.
-9. **Connect Claude:** section 2.
+10. **Connect Claude:** section 2.
 
 ### Roles
 
@@ -338,6 +345,13 @@ open them on the app's page. `api GET runs` lists every run you may see, without
    Resend. A new sending domain can take minutes to be verified; the run waits up to 30, saying so.
 10. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
    makes a new one with **Create token** and pastes it there.
+10. **Token from before setup and running tokens were apart:** it keeps working, but can also change the
+    account's sign-in. The person replaces it at `https://<instance>/admin/settings/cloudflare`:
+    **Create token**, the zones apps use, **Replace**, then deletes the old one in Cloudflare. One that
+    misses a zone an app has its address in is refused, naming it.
+11. **GitHub App on all repositories:** a notice says so and every deploy is refused. The person opens
+    its **Installation settings**, chooses **Only select repositories**, picks the repos it names and
+    saves; then deploy again what was refused.
 
 ### Updates
 
@@ -415,7 +429,8 @@ Restoring one is done in the [Neon console](https://console.neon.tech), in the a
 6. **Access not switched on:** if the form says so, open **Zero Trust** in the dashboard, click
    **Enable Access**, choose the Free plan, and submit again.
 7. **Lost access to your email later:** open the instance's address, click
-   **Lost access to your sign-in email?**, and submit a fresh token with the new email.
+   **Lost access to your sign-in email?**, and submit a fresh setup token with the new email;
+   `/admin` then asks for a running token again.
 8. **An app's owner lost their password or email:** an app admin or platform admin, signed in, opens
    `https://<instance>/admin/apps/<name>` and under **Reset the owner** makes an account the app already has its
    owner, with a new password, on prod or a preview. Only a person does it: never ask for the

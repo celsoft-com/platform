@@ -36,20 +36,23 @@ tests check it.
    deploy**. The build runs on Cloudflare and takes about two minutes.
 4. **Open it:** visit the Worker's address, which shows the setup form.
 5. **Reserve it:** click **Create token**. The Cloudflare dashboard opens with every permission the
-   instance needs filled in, the zone ones on all zones; create it, copy it, paste it into the form
-   with your email, and submit. This one token does everything, deploying apps included. The page
-   shows each step as it happens, up to the instance running with the token.
+   instance needs to set itself up filled in; pick only the zones apps will use, create it, copy it,
+   paste it into the form with your email, and submit. This setup token is replaced right after you
+   sign in. The page shows each step as it happens, up to the instance running with the token.
 6. **Claim it:** the page lists what setup did and says one step is left. Click **Sign in as**
    your email, enter the code Cloudflare emails to that same address, and you are the super admin.
 
 ## After you sign in
 
-Setup has two steps; each checks its own work and says what it confirmed, or what stopped it.
-The token you claimed with already does everything, so there is no token step.
+Setup has three steps; each checks its own work and says what it confirmed, or what stopped it.
 
-1. **GitHub App:** name the GitHub org your app repos live in, or leave it empty for your own
+1. **Running token:** click **Create token** for the token the instance runs with from now on, which
+   cannot change your account's sign-in as the setup token can; pick the same zones, create it, and
+   paste it. Then delete the setup token, `platform-setup`, in Cloudflare, under **Manage Account**,
+   **Account API Tokens**.
+2. **GitHub App:** name the GitHub org your app repos live in, or leave it empty for your own
    account, then create the app on GitHub.
-2. **Install it:** GitHub's install page opens next. Choose **Only select repositories**, pick the
+3. **Install it:** GitHub's install page opens next. Choose **Only select repositories**, pick the
    repo Deploy to Cloudflare made, and install. The instance learns its own repo from that, once it
    runs with the app's credentials, each step shown on the page; each Source's repo joins the same installation when you adopt it.
 
@@ -132,6 +135,18 @@ An instance whose GitHub App was made before Sources were cloned needs two chang
 Settings, GitHub lists with links: give it Administration, Contents and Workflows read and write, set its
 Callback URL to the address shown, then accept the new permissions where it is installed. Give it Checks,
 read only, there too: it only lets an update show how Cloudflare's build of the instance goes.
+
+## Narrowing an older instance's token
+
+An instance set up before the setup and running tokens were apart keeps working with its one token. To
+narrow it, open **Settings**, **Cloudflare**: **Create token**, pick only the zones apps use, create it,
+paste it with **Replace**, and delete the old one in Cloudflare. A token that misses a zone an app has its
+address in is refused, naming it.
+
+## If the GitHub App is put on all repositories
+
+Every admin page says so, with a link to the App's installation settings, and nothing deploys until you
+choose **Only select repositories** there, pick the repos the page names, and save.
 
 ## Getting back in
 

@@ -6,7 +6,7 @@ const secret = (title: string, description: string, placeholder: string) => z.st
 
 export const InstanceSettings = z.object({
   cloudflare: z
-    .object({ token: secret("API token", "The instance's Cloudflare token. A new one is checked for every permission on every domain before it replaces this one.", "Paste a new token") })
+    .object({ token: secret("API token", "The instance's Cloudflare token. Create token fills in only what the running instance uses; on Cloudflare's page, pick only the zones apps use. The new one is checked before it replaces this one, which you then delete in Cloudflare.", "Paste a new token") })
     .meta({ title: "Cloudflare", icon: "cloud", description: "The token the instance uses for your account." }),
   github: z
     .object({

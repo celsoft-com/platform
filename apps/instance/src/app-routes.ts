@@ -4,7 +4,7 @@
 import { factsOf, nameOf, targetKey } from "./app-setup.ts";
 import { APP_NAME, CONFIG_FILE, firstOwner, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source, type Target } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
-import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
+import { admitted, claimed, stored, syncAccess, watchGitHubApp, type Context } from "./complete.ts";
 import { isSender, remove, runStep, STEP_TRIES, stopped, type Builder, type DeployEnv, type Progress, type Run } from "./deploy.ts";
 import { emptyBy } from "./emptying.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
@@ -38,7 +38,7 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     cf: new Cloudflare(secrets.CLOUDFLARE_API_TOKEN, fetcher, true),
     ...(secrets.NEON_API_KEY ? { neon: new Neon(secrets.NEON_API_KEY, fetcher) } : {}),
     ...(secrets.RESEND_API_KEY ? { resend: new Resend(secrets.RESEND_API_KEY, fetcher) } : {}),
-    ...(github(ctx) ? { github: github(ctx)! } : {}),
+    ...(github(ctx) ? { github: github(ctx)!, widened: () => watchGitHubApp(ctx) } : {}),
     builder: ctx.builder ?? (() => ({ fetch: async () => Response.json({ error: "no build machine" }, { status: 500 }), destroy: async () => {} })),
     machine: async () => {
       if (!ctx.release) throw new SetupError("This version of the instance does not say which build machine is its own.");
@@ -700,8 +700,10 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
 }
 
 // GitHub's events for Sources' repos: a push to the default branch deploys every app on it, unless a
-// run already has that commit; a pull request from the same repo gets a preview of each.
+// run already has that commit; a pull request from the same repo gets a preview of each. GitHub also tells
+// every App when the repos it is on change.
 export async function githubEvent(ctx: AppContext, event: string | null, payload: Record<string, any>): Promise<void> {
+  if (event === "installation_repositories") return void (await watchGitHubApp(ctx));
   const repoId = payload.repository?.id as number | undefined;
   if (!repoId) return;
   const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);
