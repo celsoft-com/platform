@@ -124,10 +124,14 @@
 </main>
 
 <style>
-  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
-  .card { box-sizing: border-box; width: 100%; max-width: 490px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
+  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4) var(--space-8); box-sizing: border-box; }
+  .card { box-sizing: border-box; width: 100%; max-width: 490px; overflow-wrap: anywhere; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
   h1, .intro { margin: 0; }
   .intro { color: var(--ink-200); }
   .permissions p { margin: 0 0 var(--space-1); color: var(--ink-300); }
   .permissions ul { margin: 0; padding-left: var(--space-4); color: var(--ink-200); }
+  @media (max-width: 600px) {
+    .page { padding: var(--space-4) var(--space-2) var(--space-8); }
+    .card { padding: var(--space-4); }
+  }
 </style>

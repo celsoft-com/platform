@@ -242,6 +242,13 @@
     await load();
   }
 
+  // Settings' Save bar keeps an error on one line, so a long one goes above, where it wraps.
+  async function saveCategory(change: { category: string; changes: Record<string, unknown> }) {
+    const error = await save(change);
+    report = { done: [], error };
+    if (error) return 'Not saved: see above.';
+  }
+
   // Where each key is made: Cloudflare's token page with every permission filled in, and the other services' key pages.
   const makers: Record<string, { label: string; url: () => string | undefined; note?: () => string[] | undefined }> = {
     token: { label: 'Create token', url: () => state?.tokenUrl, note: () => state?.permissions },
@@ -330,7 +337,7 @@
       {:else if connect}
         <h1 class="display">{connect.client} asks to act as you</h1>
         <p class="body intro">Approve only if you just added this instance as a connector in {connect.client}. It can then do what you can here as {state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}, but never change this instance's keys, admins or agents, or see any secret. It works until revoked in Settings, Agents, or until it goes unused for 30 days.</p>
-        <p class="body intro">Approving sends you, and your access, to <span class="mono address">{connect.redirect}</span></p>
+        <p class="body intro">Approving sends you, and your access, to <span class="mono">{connect.redirect}</span></p>
         {#if connect.existing.length}
           <p class="body intro">You already have a connector named {connect.client}, approved {connect.existing.map((at) => new Date(at).toLocaleString()).join(', ')}. Approving adds this one beside it, marked New in Settings, Agents.</p>
         {/if}
@@ -445,7 +452,7 @@
               bind:value={settings}
               bind:category
               label="Instance settings"
-              onsave={save}
+              onsave={saveCategory}
               pages={{ cloudflare: keyPage, github: githubPage, database: keyPage, email: emailPage, agents: agentsPage }}
             />
           </div>
@@ -583,9 +590,9 @@
         <div class="sd-setting-text">
           <span class="sd-setting-label">What the app may do</span>
           {#if check.app.length || check.installation.length}
-            <span class="sd-setting-desc">The app lacks some of what the instance uses it for: making each Source's repo, merging updates{[...check.app, ...check.installation].includes('checks: read') ? ", and Checks, which only reads how Cloudflare's build of this instance goes, so an update can show it" : ''}. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono address">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
+            <span class="sd-setting-desc">The app lacks some of what the instance uses it for: making each Source's repo, merging updates{[...check.app, ...check.installation].includes('checks: read') ? ", and Checks, which only reads how Cloudflare's build of this instance goes, so an update can show it" : ''}. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
           {:else}
-            <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono address">{inst.github.callback}</span>.</span>
+            <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono">{inst.github.callback}</span>.</span>
           {/if}
         </div>
         <div class="sd-setting-control key"><Button size="sm" variant="quiet" icon="link" onclick={() => open(check.settings)}>App settings</Button></div>
@@ -616,27 +623,28 @@
 
 <style>
   .run { grid-column: 1 / -1; padding-top: var(--space-2); }
-  .address { overflow-wrap: anywhere; }
-  .key { display: flex; align-items: center; gap: var(--space-3); }
-  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4); box-sizing: border-box; }
-  .card { box-sizing: border-box; width: 100%; max-width: 530px; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
+  .key { flex-flow: row wrap; align-items: center; gap: var(--space-3); }
+  .page { min-height: 100vh; display: grid; place-items: center; padding: var(--space-6) var(--space-4) var(--space-8); box-sizing: border-box; }
+  .card { box-sizing: border-box; width: 100%; max-width: 530px; overflow-wrap: anywhere; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-4); box-shadow: var(--shadow-pop); }
   h1, .intro, .step { margin: 0; }
   .intro { color: var(--ink-200); }
   .step { color: var(--ink-300); }
   .permissions { margin: 0; padding-left: var(--space-4); color: var(--ink-200); }
   .shell { display: flex; height: 100vh; height: 100dvh; }
-  .content { background: var(--bg-100); }
+  .content { box-sizing: border-box; padding-bottom: var(--space-8); background: var(--bg-100); }
   .topbar { flex: none; min-height: var(--topbar-height); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-4); padding: 0 var(--space-6); border-bottom: 1px solid var(--line-100); }
   .topbar h1 { margin: 0; }
   .who { min-width: 0; overflow-wrap: anywhere; color: var(--ink-300); }
   .body-area { flex: 1; min-height: 0; overflow: auto; padding: var(--space-6); display: flex; flex-direction: column; gap: var(--space-6); max-width: 1080px; width: 100%; box-sizing: border-box; }
   /* A panel clips what it cannot show, so everything here keeps its full height, and the page scrolls. */
   .body-area > :global(*) { flex-shrink: 0; }
-  .settings { height: 100%; display: flex; }
+  .settings { height: 100%; display: flex; overflow-wrap: anywhere; }
   @container sd-settings-main (max-width: 600px) {
     .topbar { min-height: 0; padding: var(--space-2) var(--space-3); }
-    /* Room at the end for the build label, which is fixed over the page's corner. */
-    .body-area { padding: var(--space-3) var(--space-3) var(--space-8); gap: var(--space-4); }
-    .key { align-items: flex-start; }
+    .body-area { padding: var(--space-3); gap: var(--space-4); }
+  }
+  @media (max-width: 600px) {
+    .page { padding: var(--space-4) var(--space-2) var(--space-8); }
+    .card { padding: var(--space-4); }
   }
 </style>

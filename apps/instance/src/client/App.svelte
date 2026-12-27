@@ -23,21 +23,19 @@
 
 <style>
   :global(body) {
+    position: relative;
     margin: 0;
     background: var(--bg-000);
     color: var(--ink-100);
     font-family: var(--font-sans);
   }
-  /* Which deploy is serving, so whoever reports a problem can say what they were running. */
+  /* Which deploy is serving, so whoever reports a problem can say what they were running. It stands at
+     the page's end, in room every page leaves for it, never over what scrolls. */
   .build {
-    position: fixed;
+    position: absolute;
     right: var(--space-3);
     bottom: var(--space-2);
     margin: 0;
     color: var(--ink-300);
-  }
-  /* On a phone it lies over the page's text, so it hides what is under it. */
-  @media (max-width: 600px) {
-    .build { right: 0; bottom: 0; padding: var(--space-1) var(--space-3); background: var(--bg-000); }
   }
 </style>
