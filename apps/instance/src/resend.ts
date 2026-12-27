@@ -21,6 +21,19 @@ export interface MailDomain {
 // Resend's plan holds no more sending domains.
 export class DomainLimit extends SetupError {}
 
+export class ResendFailure extends SetupError {
+  constructor(
+    what: string,
+    readonly status: number,
+    said: string,
+  ) {
+    super(`Resend refused to ${what} (${status}${said ? `: ${said}` : ""}).`);
+  }
+}
+
+// Resend takes a few calls a second, which going through every app at once passes.
+const BUSY_TRIES = 4;
+
 export class Resend {
   constructor(
     private readonly key: string,
@@ -29,15 +42,20 @@ export class Resend {
 
   private async call<T>(what: string, method: string, path: string, body?: unknown): Promise<T> {
     const fetcher = this.fetcher;
-    const response = await fetcher(`https://api.resend.com${path}`, {
+    const ask = () => fetcher(`https://api.resend.com${path}`, {
       method,
       headers: { authorization: `Bearer ${this.key}`, accept: "application/json", "user-agent": "celsoft-platform-instance", ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+    let response = await ask();
+    for (let tries = 1; response.status === 429 && tries < BUSY_TRIES; tries++) {
+      await new Promise((done) => setTimeout(done, 1_000));
+      response = await ask();
+    }
     const result = (await response.json().catch(() => undefined)) as (T & { message?: string }) | undefined;
     if (response.status === 401) throw new SetupError("Resend no longer accepts the instance's key; replace it in Settings, Email.");
     if (response.status === 403 && /domain limit/i.test(result?.message ?? "")) throw new DomainLimit(`Resend refused to ${what}: ${result!.message}.`);
-    if (!response.ok) throw new SetupError(`Resend refused to ${what} (${response.status}${result?.message ? `: ${result.message}` : ""}).`);
+    if (!response.ok) throw new ResendFailure(what, response.status, result?.message ?? "");
     return result as T;
   }
 
@@ -66,8 +84,8 @@ export class Resend {
     return (await this.call<{ data: { id: string; name: string }[] }>("list API keys", "GET", "/api-keys")).data;
   }
 
-  async sendingKey(name: string, domain: string): Promise<string> {
-    return (await this.call<{ token: string }>("make a sending key", "POST", "/api-keys", { name, permission: "sending_access", domain_id: domain })).token;
+  sendingKey(name: string, domain: string) {
+    return this.call<{ id: string; token: string }>("make a sending key", "POST", "/api-keys", { name, permission: "sending_access", domain_id: domain });
   }
 
   deleteKey(id: string) {

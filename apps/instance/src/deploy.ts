@@ -2,20 +2,26 @@
 // a throwaway Container that holds none of the instance's credentials, and uploads the Worker with
 // only that app's bindings. Each step reports itself on the run, which the app's page shows.
 
-import { readConfig, names, ownMail, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
+import { builtFacts, describe, factsOf, GONE, LOOKS, settle, targetKey, type Facts, type Setup, type Settling } from "./app-setup.ts";
+import { readConfig, names, previewAddress, zoneFor, type App, type Placed, type Sender, type Target, type Features } from "./apps.ts";
 import { Cloudflare, CloudflareFailure, SetupError, type Zone } from "./cloudflare.ts";
-import { deleteOrEmpty, expiring, keep, type EmptyingStore } from "./emptying.ts";
+import { deleteOrEmpty, expiring, type EmptyingStore } from "./emptying.ts";
 import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
-import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
+import type { Resend } from "./resend.ts";
+import { bucketsOf, checkAddress, dnsComment, dropKeys, ensureBucket, ensureHyperdrive, hostnameOf, list, ownedDomain, prepareEmail, type Mail } from "./resources.ts";
 import { Reporter, retries, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 
 export interface Run extends RunRecord {
   app: string;
-  kind: "deploy" | "cleanup";
+  // A check compares the app with how it should be set up and puts right what is missing, going on as a
+  // deploy when only that does.
+  kind: "deploy" | "cleanup" | "check";
   target: Target;
   url?: string;
+  // Someone asked for it from what every admin page shows at the top, where it shows how it goes.
+  asked?: true;
 }
 
 // A queued run for the same target is needless once a newer one is queued, since only the newest matters.
@@ -49,6 +55,8 @@ export interface DeployEnv {
   // Every app as stored, to find which send from a sending domain.
   apps: () => Promise<App[]>;
   sender: { get(): Promise<Sender | undefined>; set(sender: Sender | undefined): Promise<void> };
+  // Who Cloudflare Access lets in to the instance: which of these it does not, and letting in every admin.
+  access?: { missing(emails: string[]): Promise<string[]>; sync(): Promise<void> };
   fetcher: typeof fetch;
   now: () => Date;
   sleep: (ms: number) => Promise<void>;
@@ -56,18 +64,7 @@ export interface DeployEnv {
 
 export const BACKUP_PREFIX = "backup-";
 export const BACKUPS_KEPT = 3;
-export const PREVIEW_FILES_DAYS = 14;
-// An app deletes what it holds within about an hour; this is for what it never came back for.
-export const UPLOADS_DAYS = 1;
-export const VERIFY_WAIT_MS = 2 * 60_000;
 export const UNGENERATED = "The app's schema has changes with no migration. Run `npx @celsoft/platform db generate` in the app's repo, review the SQL in drizzle/, commit it, and deploy again.";
-
-export const dnsComment = (app: string) => `managed by @celsoft/platform for ${app}`;
-const DNS_COMMENT = dnsComment("");
-// A sending key sends only from its own domain, so its name says which.
-const sendKeyName = (hostname: string, domain: string) => `platform ${hostname} from ${domain}`;
-const keyFor = (name: string, hostname: string) => name === `platform ${hostname}` || name.startsWith(`platform ${hostname} from `);
-const ownedDomain = (name: string) => `maildomain:${name}`;
 
 export interface Outcome {
   // What changed in the app's record.
@@ -86,11 +83,14 @@ export interface Carry {
   features?: Features;
   config?: string;
   generated?: Record<string, string>;
-  email?: { vars: Record<string, string>; sending?: string | undefined };
+  mail?: Mail;
   database?: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
   built?: Built;
   // Since when the run has waited for this version's build machine.
   waitingSince?: number;
+  // What the run learned of the app, once it has built it, and how far putting its setup right has got.
+  facts?: Facts;
+  settling?: Settling;
 }
 
 // Where a deploy is, and what it made so far, which the caller keeps on the app however the run ends.
@@ -119,13 +119,17 @@ const STEPS: { what: string; run: (s: Step) => Promise<void | Wait> }[] = [
   { what: "Migrating the database", run: migrate },
   { what: "Uploading the Worker", run: upload },
   { what: "Serving the app", run: serve },
+  { what: "Checking the app's setup", run: check },
 ];
 const MACHINE_STEP = 1;
+// The build machine is given up once the Worker is uploaded.
+const MACHINE_DONE = 5;
 const LAST_STEP = STEPS.length - 1;
 
 // Runs a run's step, by its progress; true when steps remain.
 export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   if (run.kind === "deploy") return deployStep(env, app, run, save, progress);
+  if (run.kind === "check") return checkStep(env, app, run, save, progress);
   if (progress.tries > STEP_TRIES) throw new SetupError(`Cleaning up was cut off ${STEP_TRIES} times; clean up again.`);
   Object.assign(progress.patch, (await cleanup(env, app, run, save)).patch);
   return false;
@@ -134,14 +138,14 @@ export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run:
 async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   const say = new Reporter(run, save, env.now);
   const target = run.target;
-  const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
+  const hostname = hostnameOf(app, target);
   const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
   const step = STEPS[progress.step]!;
   try {
     if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
     if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
     try {
-      if (progress.step > MACHINE_STEP && progress.step < LAST_STEP && !(await current(env, env.builder(run.id)))) throw new OldMachine();
+      if (progress.step > MACHINE_STEP && progress.step < MACHINE_DONE && !(await current(env, env.builder(run.id)))) throw new OldMachine();
       const answer = await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
       if (answer) return answer;
     } catch (error) {
@@ -162,6 +166,56 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     if (progress.step >= MACHINE_STEP) await env.builder(run.id).destroy().catch(() => undefined);
     throw error;
   }
+}
+
+// Compares the app with how it should be set up and puts right what is missing, without a build; what only
+// a deploy puts right, this run goes on to do, of the commit the app runs.
+async function checkStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
+  const say = new Reporter(run, save, env.now);
+  if (progress.tries > STEP_TRIES) throw new SetupError(`Checking the app's setup was cut off ${STEP_TRIES} times; Put it right tries again.`);
+  const facts = progress.carry.facts ?? factsOf(app, run.target);
+  let why: string[];
+  if (facts) {
+    const answer = await converge({ env, app, run, say, carry: progress.carry, patch: progress.patch }, facts);
+    if (answer === true) {
+      await say.done(run.done.length ? "Everything the app needs is in place now." : "Everything the app needs is in place; nothing had to change.");
+      return false;
+    }
+    if ("wait" in answer) return answer;
+    why = answer.deploy;
+  } else why = [app.deployed || run.target.kind === "preview" ? "it was deployed before this version of the instance, which has since learned to give apps more" : "it has not deployed yet"];
+  await say.done(`${app.name} needs a new deploy: ${why.join("; ")}. This goes on with it.`);
+  run.kind = "deploy";
+  progress.carry = {};
+  // The caller goes on to the step after this one: a deploy's first.
+  progress.step = -1;
+  return true;
+}
+
+// One look at the app's setup, as app-setup.ts says, keeping on the app what a fix learned.
+async function converge({ env, app, run, say, carry, patch }: Pick<Step, "env" | "app" | "run" | "say" | "carry" | "patch">, facts: Facts) {
+  carry.facts = facts;
+  const key = targetKey(run.target);
+  try {
+    const answer = await settle(env, { ...app, ...patch }, run.target, facts, say, (carry.settling ??= { tried: [], looks: 0, waited: 0 }));
+    if (answer === true) patch.checks = { ...app.checks, [key]: { at: env.now().toISOString(), problems: [] } };
+    return answer;
+  } finally {
+    patch.setups = { ...app.setups, ...patch.setups, [key]: facts };
+  }
+}
+
+// The end of every deploy: nothing is done while anything it made, or anything it relies on, is missing.
+async function check(s: Step): Promise<void | Wait> {
+  const answer = await converge(s, s.carry.facts!);
+  if (answer !== true && "deploy" in answer) {
+    // What was uploaded just now can take a moment to show.
+    if (++s.carry.settling!.looks < LOOKS) return { wait: 5_000 };
+    throw new SetupError(`After the deploy, ${answer.deploy.join("; ")}. Cloudflare took the upload without saying why; deploy again.`);
+  }
+  if (answer !== true) return answer;
+  await s.say.done("Everything the app needs is in place.");
+  await s.source.status(s.run.commit!, "success", `Deployed to ${s.hostname}`, s.run.url!).catch(() => undefined);
 }
 
 // A whole deploy at once, as the tests run it. What it made goes into patch as it is made, so the
@@ -207,9 +261,11 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
   if (f.auth && !workerSecrets.includes("BETTER_AUTH_SECRET")) generated.BETTER_AUTH_SECRET = randomSecret();
 
   // Email first: a sending domain Resend has no room for stops the run before anything changes.
-  const email = f.email ? await prepareEmail(env, app, f, target, hostname, workerSecrets, say) : { vars: {}, generated: {} };
-  Object.assign(generated, email.generated);
-  carry.email = { vars: email.vars, sending: "sending" in email ? email.sending : undefined };
+  if (f.email) {
+    const { mail, token } = await prepareEmail(env, app, f, target, workerSecrets.includes("EMAIL_API_KEY"), say);
+    carry.mail = mail;
+    if (token) generated.EMAIL_API_KEY = token;
+  }
   carry.generated = generated;
 
   if (f.database) {
@@ -218,7 +274,8 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
     carry.database = { uri: made.uri, hyperdrive, forgetKeys: made.copied || Boolean(generated.BETTER_AUTH_SECRET), placement: placement(made.region) };
   }
 
-  if (f.files) await ensureBucket(env, n.bucket, target.kind === "preview" ? PREVIEW_FILES_DAYS : undefined, say);
+  // Whether it takes files too, only its build says.
+  for (const bucket of bucketsOf(app.name, target, { files: f.files, uploads: false })) await ensureBucket(env, bucket, say);
 }
 
 // The build: nothing in the machine can reach anything but this app.
@@ -249,7 +306,7 @@ async function migrate({ env, run, say, carry }: Step): Promise<void> {
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
 
-async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void> {
+async function upload({ env, app, run, say, carry, patch, n }: Step): Promise<void> {
   const { cf, account } = env;
   const builder = env.builder(run.id);
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
@@ -269,36 +326,39 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
     await say.done(`Uploaded ${session.buckets?.flat().length ?? 0} of ${files} static files; the rest were unchanged.`);
   }
 
-  const vars: Record<string, string> = {
-    APP_URL: `https://${hostname}`,
-    TRACE: run.target.kind === "preview" ? "on" : "sample",
-    DEPLOY_TARGET: run.target.kind === "prod" ? "production" : "preview",
-    DEPLOY_AT: env.now().toISOString(),
-    DEPLOY_COMMIT: run.commit!,
-    DEPLOY_BRANCH: run.ref,
-    ...carry.email?.vars,
-    ...(f.files && n.filesPrefix ? { FILES_PREFIX: n.filesPrefix } : {}),
+  const facts: Facts = {
+    run: run.id,
+    at: env.now().toISOString(),
+    ref: run.ref,
+    commit: run.commit!,
+    auth: f.auth,
+    database: f.database,
+    files: f.files,
+    uploads: built.uploads,
+    ...builtFacts(built.wrangler),
+    secrets: f.secrets,
+    mail: carry.mail ?? null,
   };
-  if (built.uploads) await ensureBucket(env, n.uploads, UPLOADS_DAYS, say);
-  const form = await scriptForm({
-    worker: n.worker,
+  carry.facts = facts;
+  const setup = await describe(app, run.target, facts);
+  for (const bucket of setup.buckets) await ensureBucket(env, bucket, say);
+  const form = scriptForm({
+    setup,
     wrangler: built.wrangler,
     bundle,
-    vars,
     hyperdrive: carry.database?.hyperdrive,
-    bucket: f.files ? n.bucket : undefined,
-    uploads: built.uploads ? n.uploads : undefined,
     secrets: { ...env.appSecrets, ...carry.generated },
     assetsJwt,
     migrationTag: (await cf.script(account, n.worker))?.migration_tag,
     placement: carry.database?.placement,
   });
   await cf.uploadScript(account, n.worker, form);
+  patch.setups = { ...app.setups, [targetKey(run.target)]: facts };
   await say.done(`Uploaded the Worker ${n.worker} with only this app's bindings.`);
   await builder.destroy().catch(() => undefined);
 }
 
-async function serve({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
+async function serve({ env, app, run, say, carry, patch, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
   await say.doing(`Serving the app at ${hostname}`);
@@ -309,11 +369,10 @@ async function serve({ env, app, run, say, carry, patch, source, n, hostname }: 
   else if (!attached.some((d) => d.service === n.worker)) await cf.attachDomain(account, hostname, n.worker, app.zone.id);
   await say.done(`https://${hostname} serves the app.`);
   run.url = `https://${hostname}`;
-  await source.status(run.commit!, "success", `Deployed to ${hostname}`, run.url).catch(() => undefined);
   if (target.kind === "prod") {
     if (app.takeOver) patch.tookOver = [...(app.tookOver ?? []).filter((t) => t.worker !== app.takeOver), { worker: app.takeOver, address: hostname }];
     patch.deployed = { ref: run.ref, commit: run.commit!, at: env.now().toISOString() };
-    const sending = carry.email?.sending;
+    const sending = carry.mail?.from;
     if (sending !== app.sending) patch.sending = sending;
     for (const old of app.moved ?? []) if (old.address !== app.address) await retireAddress(env, app, old, sending, say);
     if (app.sending) await releaseDomain(env, app.sending, app.name, sending, say);
@@ -458,32 +517,19 @@ interface Bundle {
   assets: { manifest: Record<string, { hash: string; size: number }>; headers?: string; redirects?: string };
 }
 
-const VAR = /^[A-Z][A-Z0-9_]*$/;
-
-export async function scriptForm(input: {
-  worker: string;
+export function scriptForm(input: {
+  setup: Setup;
   wrangler: Wrangler;
   bundle: Bundle;
-  vars: Record<string, string>;
   hyperdrive?: string | undefined;
-  bucket?: string | undefined;
-  uploads?: string | undefined;
   secrets: Record<string, string>;
   assetsJwt?: string | undefined;
   migrationTag?: string | undefined;
   placement?: string | undefined;
-}): Promise<FormData> {
+}): FormData {
   const { wrangler: w, bundle } = input;
-  const plain = Object.entries({ ...(w.vars ?? {}), ...input.vars }).filter(([name, value]) => VAR.test(name) && typeof value === "string");
-  const objects = (w.durable_objects?.bindings ?? []).filter((b) => !b.script_name && VAR.test(b.name));
   const bindings: unknown[] = [
-    ...plain.map(([name, text]) => ({ type: "plain_text", name, text })),
-    { type: "version_metadata", name: "CF_VERSION_METADATA" },
-    ...(input.hyperdrive ? [{ type: "hyperdrive", name: "DB", id: input.hyperdrive }] : []),
-    ...(input.bucket ? [{ type: "r2_bucket", name: "FILES", bucket_name: input.bucket }] : []),
-    ...(input.uploads ? [{ type: "r2_bucket", name: "UPLOADS", bucket_name: input.uploads }] : []),
-    ...objects.map((b) => ({ type: "durable_object_namespace", name: b.name, class_name: b.class_name })),
-    ...(await Promise.all((w.ratelimits ?? []).filter((r) => r.name === "AUTH_LIMIT" || r.name === "API_LIMIT").map(async (r) => ({ type: "ratelimit", name: r.name, namespace_id: await namespaceId(r.name === "AUTH_LIMIT" ? input.worker : `${input.worker}:api`), simple: { limit: Number(r.simple?.limit), period: Number(r.simple?.period) } })))),
+    ...input.setup.bindings.map((b) => (b.type === "hyperdrive" ? { ...b, id: input.hyperdrive } : b)),
     ...Object.entries(input.secrets).map(([name, text]) => ({ type: "secret_text", name, text })),
   ];
   const steps = pendingMigrations(w.migrations ?? [], input.migrationTag);
@@ -544,24 +590,8 @@ export function pendingMigrations<M extends { tag: string }>(migrations: M[], cu
   return at < 0 ? [] : migrations.slice(at + 1);
 }
 
-// Rate limit namespaces are account-wide integers, so each Worker gets its own from its name.
-export async function namespaceId(name: string): Promise<string> {
-  const digest = new DataView(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(name)));
-  return String(1000 + (digest.getUint32(0) % 2_000_000_000));
-}
-
 function randomSecret(): string {
   return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-}
-
-// An address is the app's only when it is free, already this Worker's, or held by the Worker an
-// admin chose to take it over from: a record or any other Worker there is someone else's site.
-async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: string, worker: string, takeOver: string | undefined): Promise<void> {
-  const owner = (await env.cf.domains(env.account, hostname)).find((d) => d.hostname === hostname)?.service;
-  if (owner === worker || (owner && owner === takeOver)) return;
-  if (owner) throw new SetupError(`${hostname} already serves the Worker ${owner}; remove it from that Worker first, or give the app another address.`);
-  const records = (await env.cf.records(zone.id, hostname)).filter((r) => ["A", "AAAA", "CNAME"].includes(r.type));
-  if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);
 }
 
 async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Say, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
@@ -570,6 +600,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Sa
   // A project an earlier try of this run made is in patch, not yet on the app.
   const known = patch.resources?.neonProject ?? app.resources.neonProject;
   let project = known ? await neon.project(known) : undefined;
+  if (known && !project) throw new SetupError(`${app.name}'s Neon project ${known}, which holds its database, is gone. ${GONE}`);
   const made = !project;
   if (!project) {
     project = await neon.createProject(app.name);
@@ -603,155 +634,6 @@ async function backup(env: DeployEnv, project: string, prod: Branch, branches: B
   await say.done(`Backed up the prod database as ${name}.`);
 }
 
-// Another of the account's resources by an app's name is never reused or deleted, only named.
-const notOurs = (what: string, name: string) =>
-  new SetupError(`The account already has a ${what} named ${name} that this instance did not make, so it will not use or change it. Remove that ${what} if nothing needs it, or add the app under another name.`);
-
-async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: Say): Promise<string> {
-  const existing = (await env.cf.hyperdriveList(env.account)).find((h) => h.name === name);
-  if (existing && !(await env.owned.has(`hyperdrive:${name}`))) throw notOurs("Hyperdrive connection", name);
-  await env.owned.set(`hyperdrive:${name}`, true);
-  const url = new URL(uri);
-  if (existing && existing.origin.host === url.hostname && existing.origin.user === decodeURIComponent(url.username)) return existing.id;
-  const saved = await env.cf.saveHyperdrive(env.account, existing?.id, name, uri);
-  await say.done(`${existing ? "Updated" : "Made"} the Hyperdrive connection ${name}.`);
-  return saved.id;
-}
-
-// With `days`, the bucket's files expire after that many.
-async function ensureBucket(env: DeployEnv, bucket: string, days: number | undefined, say: Say): Promise<void> {
-  const exists = await env.cf.bucketExists(env.account, bucket);
-  if (exists && !(await env.owned.has(`bucket:${bucket}`))) throw notOurs("file bucket", bucket);
-  await env.owned.set(`bucket:${bucket}`, true);
-  if (!exists) await env.cf.createBucket(env.account, bucket);
-  // Set on every deploy, so a bucket made by one that was cut off before this gets it too.
-  if (days) await env.cf.expireBucket(env.account, bucket, days);
-  if (exists && (await keep(env.emptying, bucket))) {
-    if (!days) await env.cf.keepBucketFiles(env.account, bucket);
-    await say.done(`Kept the file bucket ${bucket}, which removing the app had set to empty, and the files still in it.`);
-  }
-  if (!exists) await say.done(`Made the file bucket ${bucket}${days ? `, whose files expire after ${days === 1 ? "a day" : `${days} days`}` : ""}.`);
-}
-
-// Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
-// a domain Resend holds it chose) when it is the default sender or set to send from its own; a preview emails only the addresses
-// platform.jsonc lists, from prod's domain, and captures the rest.
-async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Say): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
-  if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
-  const resend = env.resend;
-  const generated: Record<string, string> = {};
-  if (target.kind === "prod") {
-    const sender = (await env.sender.get()) ?? (await firstSender(env, app));
-    const next = sender.app === app.name ? { app: app.name, domain: ownMail(app) } : sender;
-    const own = next.domain === ownMail(app) || app.ownDomain === true || app.mailDomain !== undefined;
-    const name = own ? ownMail(app) : next.domain;
-    const domain = !own ? await sharedDomain(env, app, next, say) : app.mailDomain ? await heldDomain(resend, app.mailDomain, say) : await ensureMailDomain(env, app, sender, say);
-    if (JSON.stringify(next) !== JSON.stringify(await env.sender.get())) await env.sender.set(next);
-    await sendingKey(resend, hostname, domain, workerSecrets, generated);
-    return { vars: { EMAIL_MODE: "send", EMAIL_FROM: fromAddress(app, name) }, generated, sending: name };
-  }
-  const name = app.sending ?? ownMail(app);
-  const vars: Record<string, string> = { EMAIL_MODE: "capture", EMAIL_FROM: fromAddress(app, name) };
-  const allowed = f.previews.sendEmailTo;
-  if (allowed.length) {
-    const domain = await resend.findDomain(name);
-    if (!domain) await say.warn(`Previews email nobody until prod has deployed and made its sending domain ${name}.`);
-    else {
-      vars.EMAIL_SEND_TO = allowed.join(",");
-      await sendingKey(resend, hostname, domain, workerSecrets, generated);
-    }
-  }
-  return { vars, generated };
-}
-
-// An app sending from another app's domain sends under its own name.
-const fromAddress = (app: App, domain: string) => (domain === ownMail(app) ? `noreply@${domain}` : `${app.name} <noreply@${domain}>`);
-
-// The first app to deploy with email becomes the default sender; an app that already sends from a
-// sending domain at its address deployed with email first, so it takes the part over this one.
-async function firstSender(env: DeployEnv, app: App): Promise<Sender> {
-  const held = new Set((await env.resend!.domains()).map((d) => d.name));
-  const earlier = (await env.apps())
-    .filter((a) => a.name !== app.name && a.deployed && held.has(a.sending ?? ownMail(a)))
-    .sort((a, b) => a.addedAt.localeCompare(b.addedAt))[0];
-  return earlier ? { app: earlier.name, domain: earlier.sending ?? ownMail(earlier) } : { app: app.name, domain: ownMail(app) };
-}
-
-// A sending domain Resend already holds, used as it is: the instance neither makes its records nor deletes it.
-async function heldDomain(resend: Resend, name: string, say: Say): Promise<MailDomain> {
-  const domain = await resend.findDomain(name);
-  if (domain?.status !== "verified") throw new SetupError(`The app is set to send from ${name}, and Resend ${domain ? "has not verified it" : "no longer holds it"}; ${domain ? "finish its verification in Resend, Domains (https://resend.com/domains)" : "add it back in Resend"}, or choose another sending domain in the app's settings, then deploy again; nothing was changed.`);
-  await say.done(`Email sends from noreply@${name}, a sending domain Resend already holds.`);
-  return domain;
-}
-
-// A key of the Worker's own for the domain it sends from, made again only when that domain changes.
-async function sendingKey(resend: Resend, hostname: string, domain: MailDomain, workerSecrets: string[], generated: Record<string, string>): Promise<void> {
-  const name = sendKeyName(hostname, domain.name);
-  const keys = (await resend.keys()).filter((k) => keyFor(k.name, hostname));
-  if (workerSecrets.includes("EMAIL_API_KEY") && keys.some((k) => k.name === name)) return;
-  for (const k of keys) await resend.deleteKey(k.id);
-  generated.EMAIL_API_KEY = await resend.sendingKey(name, domain.id);
-}
-
-async function dropKeys(resend: Resend, hostnames: string[]): Promise<void> {
-  for (const k of await resend.keys()) if (hostnames.some((h) => keyFor(k.name, h))) await resend.deleteKey(k.id);
-}
-
-async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
-  const domain = await env.resend!.findDomain(sender.domain);
-  if (!domain) throw new SetupError(`${app.name} sends email from ${sender.domain}, the default sender ${sender.app}'s domain, and Resend no longer has it; deploy ${sender.app} to make it again, or choose another default sender in Settings, Email.`);
-  if (domain.status === "verified") await say.done(`Email sends from noreply@${sender.domain} as ${app.name}, through ${sender.app}'s sending domain.`);
-  else await say.warn(`Resend has not verified ${sender.domain}, ${sender.app}'s sending domain, yet, so no email sends until it does; it usually finishes within the hour.`);
-  return domain;
-}
-
-// Resend's records sit on names below the app's address, so the zone's own mail records are never
-// touched. A domain already in Resend is used as it is and never becomes the instance's to delete.
-async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
-  const resend = env.resend!;
-  const hostname = app.address;
-  let domain = await resend.findDomain(hostname);
-  if (!domain) {
-    try {
-      domain = await resend.createDomain(hostname);
-    } catch (error) {
-      if (!(error instanceof DomainLimit)) throw error;
-      const held = (await resend.domains()).map((d) => d.name);
-      const holds = `the account holds ${held.length ? list(held) : "none the key can see"}`;
-      if (sender.app !== app.name) throw new SetupError(`${app.name} is set to send from its own address, and Resend's plan has no room for ${hostname} (${holds}). Upgrade Resend, or send from ${sender.domain} by turning off its own sending domain in the app's settings, then deploy again; nothing was changed.`);
-      throw new SetupError(`${app.name} sends email from its address, and Resend's plan has no room for ${hostname}: ${holds}. Delete one no app sends from in Resend, Domains (https://resend.com/domains), or upgrade Resend, then deploy again; nothing was changed.`);
-    }
-    await env.owned.set(ownedDomain(hostname), true);
-  }
-  const comment = dnsComment(app.name);
-  const wanted = (domain.records ?? []).map((r) => ({ type: r.type, name: `${r.name}.${app.zone.name}`, content: r.value, ...(r.priority !== undefined ? { priority: r.priority } : {}) }));
-  for (const record of wanted) {
-    const existing = (await env.cf.records(app.zone.id, record.name)).filter((e) => e.type === record.type);
-    if (existing.some((e) => unquote(e.content) === unquote(record.content))) continue;
-    const foreign = existing.filter((e) => e.comment !== comment);
-    if (foreign.length) throw new SetupError(`${record.name} already has a ${record.type} record the instance did not make; remove it, or give the app another address.`);
-    for (const old of existing) await env.cf.deleteRecord(app.zone.id, old.id);
-    await env.cf.createRecord(app.zone.id, record, comment);
-  }
-  if (domain.status === "verified") {
-    await say.done(`Email sends from noreply@${hostname}.`);
-    return domain;
-  }
-  await resend.verify(domain.id);
-  for (let waited = 0; waited < VERIFY_WAIT_MS; waited += 10_000) {
-    await env.sleep(10_000);
-    if ((await resend.findDomain(hostname))?.status === "verified") {
-      await say.done(`Resend verified ${hostname}; email sends from noreply@${hostname}.`);
-      return domain;
-    }
-  }
-  await say.warn(`Resend has not verified ${hostname} yet, so no email sends until it does; it usually finishes within the hour.`);
-  return domain;
-}
-
-const list = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
-
 // A sending domain goes once no app sends from it, and only when the instance made it: one already in
 // Resend, such as an address's from before the instance, stays. `app` sends from `now` after this run.
 async function releaseDomain(env: DeployEnv, name: string, app: string, now: string | undefined, say: Say): Promise<void> {
@@ -762,7 +644,7 @@ async function releaseDomain(env: DeployEnv, name: string, app: string, now: str
   if (domain) {
     const zone = zoneFor(name, await env.cf.zones(env.account));
     for (const r of zone ? (domain.records ?? []) : []) {
-      for (const e of await env.cf.records(zone!.id, `${r.name}.${zone!.name}`)) if (e.type === r.type && e.comment?.startsWith(DNS_COMMENT)) await env.cf.deleteRecord(zone!.id, e.id);
+      for (const e of await env.cf.records(zone!.id, `${r.name}.${zone!.name}`)) if (e.type === r.type && e.comment?.startsWith(dnsComment(""))) await env.cf.deleteRecord(zone!.id, e.id);
     }
     await env.resend.deleteDomain(domain.id);
     await say.done(`Deleted the sending domain ${name}, which no app sends from now.`);
@@ -777,8 +659,6 @@ async function dropRecords(env: DeployEnv, zone: string, app: string, under: (na
     if (under(record.name) && !held.some((h) => record.name.endsWith(`.${h}`))) await env.cf.deleteRecord(zone, record.id);
   }
 }
-
-const unquote = (value: string) => value.replace(/^"|"$/g, "");
 
 // An address the app moved away from: its domains, its previews' domains and keys, and its sending
 // domain and records once nothing sends from them.
@@ -810,7 +690,9 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
     }
   }
   if (env.resend) await dropKeys(env.resend, [previewAddress(pr, app.address)]);
-  return { patch: { previews: app.previews.filter((p) => p !== pr) } };
+  const key = targetKey(run.target);
+  const without = <T>(kept: Record<string, T> | undefined) => kept && Object.fromEntries(Object.entries(kept).filter(([k]) => k !== key));
+  return { patch: { previews: app.previews.filter((p) => p !== pr), ...(app.setups ? { setups: without(app.setups) } : {}), ...(app.checks ? { checks: without(app.checks) } : {}) } };
 }
 
 async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, say: Say): Promise<void> {

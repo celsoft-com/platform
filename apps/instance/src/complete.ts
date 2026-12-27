@@ -167,6 +167,14 @@ export async function admins(ctx: Context, input: string, done: string[]): Promi
   await progress(ctx, {}, { admins: emails });
 }
 
+// Whom the instance's Access rule lets in; nobody when the rule is gone.
+export async function admitted(ctx: Context, record: InstanceRecord): Promise<Set<string>> {
+  const cf = stored(ctx);
+  const policy = (await cf.policies(record.account)).find((p) => p.name === policyName(record.script));
+  if (!policy) return new Set();
+  return new Set((await cf.policy(record.account, policy.id)).include?.flatMap((r) => r.email?.email ?? []));
+}
+
 // Cloudflare Access lets in exactly the super admin, the platform admins and every app's admins.
 export async function syncAccess(ctx: Context, record: InstanceRecord, platformAdmins = record.admins ?? []): Promise<void> {
   const cf = stored(ctx);
@@ -175,7 +183,7 @@ export async function syncAccess(ctx: Context, record: InstanceRecord, platformA
   if (!policy) throw new SetupError("This instance's Access rule is missing; reset the super admin at /reset to make it again.");
   const everyone = [...new Set([record.email, ...platformAdmins, ...(await appAdmins(ctx.apps))])];
   await cf.savePolicy(record.account, policy.id, name, everyone);
-  const allowed = new Set((await cf.policy(record.account, policy.id)).include?.map((r) => r.email?.email));
+  const allowed = await admitted(ctx, record);
   const missing = everyone.filter((e) => !allowed.has(e));
   if (missing.length) throw new SetupError(`Cloudflare Access saved the rule but does not list ${missing.join(", ")}; try again.`);
 }

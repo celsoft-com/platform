@@ -4,6 +4,7 @@
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { z } from "zod";
 import { SetupError } from "./cloudflare.ts";
+import type { Facts } from "./app-setup.ts";
 import type { Run } from "./deploy.ts";
 import type { EmptyingStore } from "./emptying.ts";
 import type { Repo } from "./github.ts";
@@ -60,8 +61,21 @@ export interface App {
   // domains, such as the address the app moves to; the instance never makes or deletes it.
   mailDomain?: string;
   previews: number[];
+  // What each of its Workers' last deploy learned, by "prod" or "pr-<n>", from which its setup is worked
+  // out; one from an earlier version of the instance may lack what this one asks.
+  setups?: Record<string, Facts>;
+  // What comparing each with its setup last found, by the same names.
+  checks?: Record<string, SetupCheck>;
   addedBy: string;
   addedAt: string;
+}
+
+export interface SetupCheck {
+  at: string;
+  // Each thing missing or wrong, in a sentence, with what to do when only a person can; none when all is in place.
+  problems: string[];
+  // How many looks in a row could not be finished.
+  missed?: number;
 }
 
 // The domain an app sends from when it sends from its own: a domain Resend holds it chose, or its address.

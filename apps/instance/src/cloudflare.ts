@@ -43,6 +43,14 @@ export class CloudflareFailure extends SetupError {
   }
 }
 
+// Whether a failure may be gone a moment later, as when what answers is busy or restarting: anything a
+// provider refused for a reason stays until something is done about it.
+export function momentary(error: unknown): boolean {
+  if (!(error instanceof SetupError)) return true;
+  const { status } = error as { status?: number };
+  return status === 429 || (status !== undefined && status >= 500);
+}
+
 export const REVOKED = "This instance's Cloudflare token no longer works: it was revoked, expired or deleted. Create a new one on the Wider token step.";
 
 // The instance's own token stopped working, as opposed to a pasted one being wrong.
@@ -107,6 +115,9 @@ export interface AccessApp {
 // POST, and no script reads it. Lax, not Strict, so an approve link opened from another app signs in
 // without a loop; the admin API's own same-origin JSON check is what stops forged requests.
 export const ACCESS_COOKIE = { same_site_cookie_attribute: "lax", http_only_cookie_attribute: true } as const;
+
+// The one rule the instance puts on a bucket, that its files expire.
+export const EXPIRY_RULE = "previews expire";
 
 export class Cloudflare {
   // `stored` marks the instance's own token, kept as its secret, so a refusal says it stopped working rather than blaming what was pasted.
@@ -268,7 +279,7 @@ export class Cloudflare {
   }
 
   scriptBindings(account: string, name: string) {
-    return this.call<{ bindings: { type: string; name: string; id?: string; bucket_name?: string }[] }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
+    return this.call<{ bindings: { type: string; name: string; id?: string; bucket_name?: string; text?: string }[] }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
   }
 
   uploadScript(account: string, name: string, form: FormData) {
@@ -285,6 +296,10 @@ export class Cloudflare {
 
   setWorkersDev(account: string, script: string, enabled: boolean) {
     return this.call<unknown>(PERMISSIONS.scripts, "POST", `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/subdomain`, { enabled });
+  }
+
+  workersDev(account: string, script: string) {
+    return this.call<{ enabled?: boolean }>(PERMISSIONS.scripts, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/subdomain`);
   }
 
   assetsSession(account: string, script: string, manifest: Record<string, { hash: string; size: number }>) {
@@ -342,8 +357,12 @@ export class Cloudflare {
     return this.call<unknown>(APP_PERMISSIONS.r2, "POST", `/accounts/${account}/r2/buckets`, { name });
   }
 
+  async bucketRules(account: string, name: string) {
+    return (await this.call<{ rules?: BucketRule[] }>(APP_PERMISSIONS.r2, "GET", `/accounts/${account}/r2/buckets/${name}/lifecycle`)).rules ?? [];
+  }
+
   expireBucket(account: string, name: string, days: number) {
-    const rule = { id: "previews expire", enabled: true, conditions: { prefix: "" }, deleteObjectsTransition: { condition: { type: "Age", maxAge: days * 86400 } } };
+    const rule = { id: EXPIRY_RULE, enabled: true, conditions: { prefix: "" }, deleteObjectsTransition: { condition: { type: "Age", maxAge: days * 86400 } } };
     return this.call<unknown>(APP_PERMISSIONS.r2, "PUT", `/accounts/${account}/r2/buckets/${name}/lifecycle`, { rules: [rule] });
   }
 
@@ -384,6 +403,13 @@ export interface Hyperdrive {
   id: string;
   name: string;
   origin: { host: string; user: string; database: string };
+}
+
+export interface BucketRule {
+  id: string;
+  enabled: boolean;
+  conditions?: { prefix?: string };
+  deleteObjectsTransition?: { condition?: { type: string; maxAge?: number } };
 }
 
 export interface DnsRecord {

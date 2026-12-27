@@ -3,7 +3,7 @@
 
 import { APP_NAME, CONFIG_FILE, HOSTNAME, names, needs, ownMail, readConfig, zoneFor, type App, type Source } from "./apps.ts";
 import { Cloudflare, SetupError } from "./cloudflare.ts";
-import { claimed, stored, syncAccess, type Context } from "./complete.ts";
+import { admitted, claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
@@ -44,6 +44,16 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     sender: {
       get: async () => (await ctx.store.get())?.sender,
       set: async (sender) => void (await ctx.store.change({ kind: "set", fields: { sender } })),
+    },
+    access: {
+      missing: async (emails) => {
+        const inside = await admitted(ctx, record);
+        return emails.filter((e) => !inside.has(e));
+      },
+      sync: async () => {
+        const now = await ctx.store.get();
+        if (now) await syncAccess(ctx, now);
+      },
     },
     fetcher,
     now: () => new Date(),
@@ -443,7 +453,7 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
   for (const app of apps) {
     if (event === "push" && payload.ref === `refs/heads/${source.repo.defaultBranch}` && payload.after && !payload.deleted) {
       const runs = await ctx.apps.runs(app.name);
-      if (runs.some((r) => r.state !== "failed" && r.commit === payload.after)) continue;
+      if (runs.some((r) => r.kind === "deploy" && r.state !== "failed" && r.commit === payload.after)) continue;
       await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, `push by ${payload.pusher?.name ?? "someone"}`, payload.after), ctx.self.host);
     }
     if (event === "pull_request") {
@@ -452,7 +462,9 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
       if (["opened", "synchronize", "reopened"].includes(payload.action) && sameRepo) {
         await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "preview", pr }, payload.pull_request.head.ref, `pull request ${pr}`, payload.pull_request.head.sha), ctx.self.host);
       }
-      if (payload.action === "closed" && app.previews.includes(pr)) {
+      // One whose deploy failed or is still going has made things too, though it is no preview yet.
+      const has = payload.action === "closed" && (app.previews.includes(pr) || (await ctx.apps.runs(app.name)).some((r) => r.target.kind === "preview" && r.target.pr === pr));
+      if (has) {
         await ctx.apps.enqueue(newRun(app.name, "cleanup", { kind: "preview", pr }, payload.pull_request?.head?.ref ?? "", `pull request ${pr} closed`), ctx.self.host);
       }
     }
