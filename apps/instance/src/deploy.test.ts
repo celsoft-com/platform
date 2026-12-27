@@ -233,7 +233,9 @@ class FakeBuilder implements Builder {
   upToDate = true;
   wrangler: Wrangler = WRANGLER;
   // Whether the app takes files, as frameworks since create_upload say.
-  uploads: boolean | undefined;
+  uploads: boolean | undefined = false;
+  // The versions it answers it is, in turn, the last one from then on.
+  versions = ["new"];
   modules = [{ name: "entry.js", type: "application/javascript+module", content: btoa("export default {}") }];
 
   async fetch(request: Request): Promise<Response> {
@@ -249,6 +251,7 @@ class FakeBuilder implements Builder {
       return Response.json({ error: "the machine is shutting down: `npm ci` was stopped by SIGTERM", stopped: true, log: ["$ npm ci", "npm error signal SIGTERM"] }, { status: 503 });
     }
     if (path === this.failAt) return Response.json({ error: "`npm run build` failed with code 1", log: ["> vite build", "error: nope"] }, { status: 400 });
+    if (path === "/") return Response.json({ ok: true, version: this.versions.length > 1 ? this.versions.shift() : this.versions[0] });
     if (path === "/build") return Response.json({ framework: "0.58.1", manager: "npm", upToDate: this.upToDate, pages: ["/"], uploads: this.uploads, wrangler: this.wrangler });
     if (path === "/bundle") return Response.json({ main: "entry.js", modules: this.modules, assets: { manifest: { "/index.html": { hash: "h1", size: 10 } } } });
     if (path === "/upload") return Response.json({ jwt: "completion-jwt" });
@@ -285,6 +288,7 @@ const env = (over: Partial<DeployEnv> = {}): DeployEnv => ({
   neon: new Neon("neon", world.fetch),
   resend: new Resend("resend", world.fetch),
   builder: () => builder,
+  machine: async () => "new",
   appSecrets: {},
   owned: { has: async (r) => owned.has(r), set: async (r, own) => void (own ? owned.add(r) : owned.delete(r)) },
   emptying,
@@ -469,7 +473,7 @@ describe("refusals", () => {
       const deployed = deploy(env({ now: clock }), APP, r, async () => {}).catch((error: Error) => error);
       for (let i = 0; i < 20 && !(await Promise.race([deployed.then(() => true), Promise.resolve(false)])); i++) await vi.advanceTimersByTimeAsync(45_000);
       expect(String(await deployed)).toContain("The machine did not start in 6 minutes (504: no answer in 45 seconds)");
-      expect(r.done).toContain("Waiting for the machine to start.");
+      expect(r.doing?.what).toBe("Starting the build machine");
       expect(silent.destroyed).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -491,7 +495,6 @@ describe("refusals", () => {
     builder.fetch = async () => new Response("There is no container application assigned to this Durable Object namespace", { status: 503 });
     const r = run();
     await expect(deploy(env(), APP, r, async () => {})).rejects.toThrow("This instance has no build machine: Cloudflare said \"There is no container application assigned");
-    expect(r.done).not.toContain("Waiting for the machine to start.");
   });
 
   test("a failed build shows the build's last lines and destroys the machine", async () => {
@@ -611,7 +614,7 @@ describe("steps across alarms", () => {
   test(`a machine shut down ${STEP_TRIES + 1} times stops the run, saying so`, async () => {
     builder.shutDownAt = Array(STEP_TRIES + 1).fill("/build");
     const r = run();
-    await expect(alarms(APP, r)).rejects.toThrow(`The build machine was shut down ${STEP_TRIES} times, the last during this step`);
+    await expect(alarms(APP, r)).rejects.toThrow(`The build had to start over on a new machine ${STEP_TRIES} times, the last because the machine is shutting down`);
     expect(builder.asked.filter((p) => p === "/source")).toHaveLength(STEP_TRIES + 1);
   });
 
@@ -625,6 +628,37 @@ describe("steps across alarms", () => {
     expect([one.url, two.url]).toEqual(["https://pages.acme.dev", "https://blog.acme.dev"]);
     expect([...machines.keys()]).toEqual(["r1", "r2"]);
     for (const m of machines.values()) expect(m.asked.filter((p) => p === "/build")).toHaveLength(2);
+  });
+
+  test("a machine from the version of the instance before is never used: the run waits, saying so, and goes on with the right one", async () => {
+    builder.versions = ["old", "old", "new"];
+    const said: string[] = [];
+    let clock = Date.parse("2026-11-22T12:00:00Z");
+    const later = env({ now: () => new Date(clock), sleep: async (ms) => void (clock += ms) });
+    const r = run();
+    await deploy(later, APP, r, async (saved) => void said.push(saved.doing?.what ?? ""));
+    expect(said).toContain("Waiting for Cloudflare to bring this version's build machine");
+    expect(builder.asked.filter((p) => p === "/start")).toHaveLength(3);
+    expect(builder.asked.filter((p) => p === "/source")).toHaveLength(1);
+    expect(r.url).toBe("https://pages.acme.dev");
+
+    builder.versions = [];
+    await expect(deploy(later, APP, run({ id: "r2" }), async () => {})).rejects.toThrow("Cloudflare has not brought this version of the instance its build machine in 30 minutes");
+  });
+
+  test("a run whose instance is updated midway starts over on the new version's machine", async () => {
+    builder.versions = ["new", "old", "new"];
+    const r = run();
+    const { steps } = await alarms(APP, r);
+    expect(steps).toEqual([0, 1, 2, 1, 2, 3, 4, 5]);
+    expect(builder.asked.filter((p) => p === "/build")).toHaveLength(1);
+    expect(r.done).toContain("The build: the instance was updated while this ran, and its build machine is from the version before; starting a new one and building again.");
+  });
+
+  test("a build that does not say whether the app takes files is never read as no", async () => {
+    builder.uploads = undefined;
+    await expect(deploy(env(), APP, run(), async () => {})).rejects.toThrow("The build had to start over on a new machine 3 times");
+    expect(world.upload).toBeUndefined();
   });
 
   test("a step before the machine fails without touching one", async () => {
@@ -728,7 +762,7 @@ describe("held uploads", () => {
     expect(r.done).toContain("Made the file bucket pages--uploads, whose files expire after a day.");
   });
 
-  test("one that takes none, or whose framework does not say, gets no such bucket", async () => {
+  test("one that takes none gets no such bucket", async () => {
     await deploy(env(), APP, run(), async () => {});
     expect(buckets()).toEqual([["FILES", "pages--files"]]);
     expect([...world.buckets]).toEqual(["pages--files"]);

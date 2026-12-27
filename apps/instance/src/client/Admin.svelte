@@ -432,7 +432,7 @@
         <div class="sd-setting-text">
           <span class="sd-setting-label">What the app may do</span>
           {#if check.app.length || check.installation.length}
-            <span class="sd-setting-desc">Making each Source's repo and merging updates needs more than the app has. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
+            <span class="sd-setting-desc">The app lacks some of what the instance uses it for: making each Source's repo, merging updates{[...check.app, ...check.installation].includes('checks: read') ? ", and Checks, which only reads how Cloudflare's build of this instance goes, so an update can show it" : ''}. In its settings, give it {[...new Set([...check.app, ...check.installation])].join(', ')}, and set its Callback URL to <span class="mono">{inst.github.callback}</span>; then accept the new permissions where it is installed.</span>
           {:else}
             <span class="sd-setting-desc">Everything it needs. Its Callback URL must be <span class="mono">{inst.github.callback}</span>.</span>
           {/if}

@@ -27,7 +27,7 @@ test("the app check signs every read, and names what the app and its installatio
     "GET /users/ann/installation": { id: 9, permissions: { contents: "write", metadata: "read" } },
   });
   const check = await checkApp(app, fetcher);
-  expect(check.app).toEqual(["workflows: read and write"]);
+  expect(check.app).toEqual(["workflows: read and write", "checks: read"]);
   expect(check.installation).toContain("administration: read and write");
   expect(check.settings).toBe("https://github.com/settings/apps/platform-acme/permissions");
   expect(check.installationUrl).toBe("https://github.com/settings/installations/9");

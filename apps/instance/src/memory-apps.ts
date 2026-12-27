@@ -3,6 +3,7 @@
 import type { App, AppStore, Source } from "./apps.ts";
 import type { Run } from "./deploy.ts";
 import type { Emptying } from "./emptying.ts";
+import type { Update } from "./updates.ts";
 
 export class MemoryApps implements AppStore {
   apps = new Map<string, App>();
@@ -10,6 +11,7 @@ export class MemoryApps implements AppStore {
   secretValues = new Map<string, Record<string, string>>();
   queued: Run[] = [];
   history = new Map<string, Run[]>();
+  updated = new Map<string, Update[]>();
   held = new Map<string, unknown>();
   owned = new Set<string>();
   emptyingBuckets = new Map<string, Emptying>();
@@ -68,6 +70,12 @@ export class MemoryApps implements AppStore {
   }
   async enqueue(run: Run) {
     this.queued = [...this.queued.filter((r) => !(r.app === run.app && r.kind === run.kind && JSON.stringify(r.target) === JSON.stringify(run.target))), run];
+  }
+  async updates(source: string) {
+    return structuredClone(this.updated.get(source) ?? []);
+  }
+  async enqueueUpdate(update: Update) {
+    this.updated.set(update.source, [...(this.updated.get(update.source) ?? []).filter((u) => u.state !== "queued"), structuredClone(update)]);
   }
   async hold(key: string, value: unknown) {
     this.held.set(key, structuredClone(value));

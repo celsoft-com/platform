@@ -7,6 +7,7 @@ import { SetupError } from "./cloudflare.ts";
 import type { Run } from "./deploy.ts";
 import type { EmptyingStore } from "./emptying.ts";
 import type { Repo } from "./github.ts";
+import type { Update } from "./updates.ts";
 
 export const CONFIG_FILE = "platform.jsonc";
 
@@ -191,6 +192,9 @@ export interface AppStore extends EmptyingStore {
   runs(name: string): Promise<Run[]>;
   // Queues a run; a queued run for the same app and target is replaced, since only the newest matters.
   enqueue(run: Run, host: string): Promise<void>;
+  // A Source's updates, the instance's own included, oldest first.
+  updates(source: string): Promise<Update[]>;
+  enqueueUpdate(update: Update, host: string): Promise<void>;
   // Keeps an Adopt between the form and GitHub's answer, taken once.
   hold(key: string, value: unknown): Promise<void>;
   take(key: string): Promise<unknown>;

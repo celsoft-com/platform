@@ -9,26 +9,17 @@ import { MACHINE_FIX, machineProblem, NO_APPLICATION } from "./machine.ts";
 import { GitHubRepo, type GitHubApp } from "./github.ts";
 import { Neon, placement, type Branch } from "./neon.ts";
 import { DomainLimit, Resend, type MailDomain } from "./resend.ts";
+import { Reporter, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
 
-export interface Run {
-  id: string;
+export interface Run extends RunRecord {
   app: string;
   kind: "deploy" | "cleanup";
   target: Target;
-  ref: string;
-  commit?: string;
-  by: string;
-  state: "queued" | "running" | "done" | "failed";
-  done: string[];
-  warnings: string[];
-  error?: string;
-  // The build's last lines, when the build stopped it.
-  log?: string[];
   url?: string;
-  queuedAt: string;
-  startedAt?: string;
-  finishedAt?: string;
 }
+
+// A queued run for the same target is needless once a newer one is queued, since only the newest matters.
+export const sameTarget = (run: Run) => (queued: Run) => queued.kind === run.kind && JSON.stringify(queued.target) === JSON.stringify(run.target);
 
 // One build machine, started for one run and destroyed after it.
 export interface Builder {
@@ -47,6 +38,8 @@ export interface DeployEnv {
   resend?: Resend;
   github?: GitHubApp;
   builder: (run: string) => Builder;
+  // The version of the build machine that belongs to this version of the instance.
+  machine: () => Promise<string>;
   // The app's own secrets, as its admins set them.
   appSecrets: Record<string, string>;
   // What this instance made, by "hyperdrive:<name>", "bucket:<name>" or "maildomain:<name>"; nothing else is deleted.
@@ -76,23 +69,6 @@ const sendKeyName = (hostname: string, domain: string) => `platform ${hostname} 
 const keyFor = (name: string, hostname: string) => name === `platform ${hostname}` || name.startsWith(`platform ${hostname} from `);
 const ownedDomain = (name: string) => `maildomain:${name}`;
 
-class Reporter {
-  constructor(
-    readonly run: Run,
-    private readonly save: (run: Run) => Promise<void>,
-  ) {}
-
-  async done(line: string) {
-    this.run.done.push(line);
-    await this.save(this.run);
-  }
-
-  async warn(line: string) {
-    this.run.warnings.push(line);
-    await this.save(this.run);
-  }
-}
-
 export interface Outcome {
   // What changed in the app's record.
   patch: Partial<App>;
@@ -113,16 +89,14 @@ export interface Carry {
   email?: { vars: Record<string, string>; sending?: string | undefined };
   database?: { uri: string; hyperdrive: string; forgetKeys: boolean; placement?: string | undefined };
   built?: Built;
+  // Since when the run has waited for this version's build machine.
+  waitingSince?: number;
 }
 
-// Where a run is: the step it is on, how many times that step was tried, what earlier steps
-// carry, and what the run made so far, which the caller keeps on the app however the run ends.
-export interface Progress {
-  step: number;
-  tries: number;
+// Where a deploy is, and what it made so far, which the caller keeps on the app however the run ends.
+export interface Progress extends Place<Carry> {
   // How many times the run started over on a new machine after its machine was shut down.
   restarts?: number;
-  carry: Carry;
   patch: Partial<App>;
 }
 
@@ -130,7 +104,7 @@ interface Step {
   env: DeployEnv;
   app: Placed;
   run: Run;
-  say: Reporter;
+  say: Say;
   carry: Carry;
   patch: Partial<App>;
   source: GitHubRepo;
@@ -138,7 +112,7 @@ interface Step {
   hostname: string;
 }
 
-const STEPS: { what: string; run: (s: Step) => Promise<void> }[] = [
+const STEPS: { what: string; run: (s: Step) => Promise<void | Wait> }[] = [
   { what: "Preparing the app's address, email, database and files", run: prepare },
   { what: "Starting the build machine", run: startMachine },
   { what: "The build", run: build },
@@ -150,15 +124,15 @@ const MACHINE_STEP = 1;
 const LAST_STEP = STEPS.length - 1;
 
 // Runs a run's step, by its progress; true when steps remain.
-export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean> {
+export async function runStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
   if (run.kind === "deploy") return deployStep(env, app, run, save, progress);
   if (progress.tries > STEP_TRIES) throw new SetupError(`Cleaning up was cut off ${STEP_TRIES} times; clean up again.`);
   Object.assign(progress.patch, (await cleanup(env, app, run, save)).patch);
   return false;
 }
 
-async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean> {
-  const say = new Reporter(run, save);
+async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, progress: Progress): Promise<boolean | Wait> {
+  const say = new Reporter(run, save, env.now);
   const target = run.target;
   const hostname = target.kind === "prod" ? app.address : previewAddress(target.pr, app.address);
   const source = new GitHubRepo(app.repo.owner, app.repo.name, env.github, env.fetcher);
@@ -167,14 +141,16 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
     if (progress.tries > STEP_TRIES) throw new SetupError(`${step.what} was cut off ${STEP_TRIES} times, each at the 15 minutes a step may run; deploy again.`);
     if (progress.tries > 1) await say.done(`${step.what} was cut off; trying it again.`);
     try {
-      await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
+      if (progress.step > MACHINE_STEP && progress.step < LAST_STEP && !(await current(env, env.builder(run.id)))) throw new OldMachine();
+      const answer = await step.run({ env, app, run, say, carry: progress.carry, patch: progress.patch, source, n: names(app.name, target), hostname });
+      if (answer) return answer;
     } catch (error) {
       if (!(error instanceof MachineStopped)) throw error;
       const restarts = (progress.restarts ?? 0) + 1;
-      if (restarts > STEP_TRIES) throw new SetupError(`The build machine was shut down ${STEP_TRIES} times, the last during this step (${error.message}); deploy again.`);
+      if (restarts > STEP_TRIES) throw new SetupError(`The build had to start over on a new machine ${STEP_TRIES} times, the last because ${error.message}; deploy again.`);
       await env.builder(run.id).destroy().catch(() => undefined);
       progress.restarts = restarts;
-      await say.done(`${step.what}: the build machine was shut down (${error.message}), as when Cloudflare replaces it with a new version; starting a new one and building again.`);
+      await say.done(error instanceof OldMachine ? `${step.what}: ${error.message}; starting a new one and building again.` : `${step.what}: the build machine was shut down (${error.message}), as when Cloudflare replaces it with a new version; starting a new one and building again.`);
       // The caller goes on to the step after this one: starting the machine.
       progress.step = MACHINE_STEP - 1;
       return true;
@@ -191,13 +167,19 @@ async function deployStep(env: DeployEnv, app: Placed, run: Run, save: (run: Run
 // caller keeps it even when a later step fails.
 export async function deploy(env: DeployEnv, app: Placed, run: Run, save: (run: Run) => Promise<void>, patch: Partial<App> = {}): Promise<Outcome> {
   const progress: Progress = { step: 0, tries: 1, carry: {}, patch };
-  while (await deployStep(env, app, run, save, progress)) progress.step++;
+  for (;;) {
+    const more = await deployStep(env, app, run, save, progress);
+    if (!more) break;
+    if (more === true) progress.step++;
+    else await env.sleep(more.wait);
+  }
   return { patch };
 }
 
 async function prepare({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
+  await say.doing("Preparing what the app needs");
   const commit = run.commit ?? (await source.commit(run.ref));
   run.commit = commit;
   await say.done(`Deploying ${app.repo.owner}/${app.repo.name} at ${run.ref} (${commit.slice(0, 7)}) to ${hostname}.`);
@@ -239,15 +221,20 @@ async function prepare({ env, app, run, say, carry, patch, source, n, hostname }
 }
 
 // The build: nothing in the machine can reach anything but this app.
-async function startMachine({ env, run, say, source }: Step): Promise<void> {
+async function startMachine({ env, run, say, carry, source }: Step): Promise<void | Wait> {
   const builder = env.builder(run.id);
-  await started(env, builder, say);
+  if (!carry.waitingSince) await say.doing("Starting the build machine");
+  const wait = await readyMachine(env, builder, say, carry, "deploy again");
+  if (wait) return wait;
   await machineStep(builder, run, "The build", "/source", await source.tarball(run.commit!));
   await say.done("The build machine has the source.");
 }
 
 async function build({ env, app, run, say, carry }: Step): Promise<void> {
+  await say.doing("Building the app");
   const built = await machineStep<Built>(env.builder(run.id), run, "The build", "/build", JSON.stringify({ config: carry.config, dir: app.dir, ...app.build }));
+  // An older build machine leaves it out, which must never read as an app that takes none.
+  if (typeof built.uploads !== "boolean") throw new OldMachine();
   await say.done(`Built with ${built.manager} and @celsoft/platform ${built.framework}.`);
   if (!built.upToDate) throw new SetupError(UNGENERATED);
   carry.built = built;
@@ -256,6 +243,7 @@ async function build({ env, app, run, say, carry }: Step): Promise<void> {
 async function migrate({ env, run, say, carry }: Step): Promise<void> {
   const database = carry.database;
   if (!database) return;
+  await say.doing("Migrating the database");
   await machineStep(env.builder(run.id), run, "The build", "/migrate", JSON.stringify({ uri: database.uri, forgetKeys: database.forgetKeys }));
   await say.done(`Migrated the database${database.forgetKeys ? ", forgetting signing keys this Worker cannot read" : ""}.`);
 }
@@ -266,9 +254,11 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
   const step = <T>(path: string, body?: BodyInit) => machineStep<T>(builder, run, "The build", path, body);
   const f = carry.features!;
   const built = carry.built!;
+  await say.doing("Bundling the Worker");
   const bundle = await step<Bundle>("/bundle");
   await say.done(`Bundled the Worker (${Math.round(bundle.modules.reduce((sum, m) => sum + (m.content.length * 3) / 4, 0) / 1024)} KB).`);
 
+  await say.doing("Uploading the Worker");
   let assetsJwt: string | undefined;
   const files = Object.keys(bundle.assets.manifest).length;
   if (built.wrangler.assets) {
@@ -310,6 +300,7 @@ async function upload({ env, run, say, carry, n, hostname }: Step): Promise<void
 async function serve({ env, app, run, say, carry, patch, source, n, hostname }: Step): Promise<void> {
   const { cf, account } = env;
   const target = run.target;
+  await say.doing(`Serving the app at ${hostname}`);
   await cf.setWorkersDev(account, n.worker, false);
   const attached = (await cf.domains(account, hostname)).filter((d) => d.hostname === hostname);
   const held = target.kind === "prod" ? attached.find((d) => d.service === app.takeOver) : undefined;
@@ -333,7 +324,7 @@ async function serve({ env, app, run, say, carry, patch, source, n, hostname }: 
 // Moves an address from the Worker serving it to this app's without leaving it unserved: the app's
 // Worker is attached first, and only when Cloudflare will not attach a hostname another Worker holds
 // is the old one detached first, and put back if attaching the app's then fails.
-async function takeAddress(env: DeployEnv, hostname: string, held: { id: string; service: string; zone_id: string }, worker: string, zone: string, say: Reporter): Promise<void> {
+async function takeAddress(env: DeployEnv, hostname: string, held: { id: string; service: string; zone_id: string }, worker: string, zone: string, say: Say): Promise<void> {
   const { cf, account } = env;
   try {
     await cf.attachDomain(account, hostname, worker, zone);
@@ -353,13 +344,12 @@ async function takeAddress(env: DeployEnv, hostname: string, held: { id: string;
 
 // A machine can take minutes to start, more so just after the instance is deployed, when
 // Cloudflare is still placing its image: wait for it to answer before the first step.
-async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise<void> {
+async function started(env: DeployEnv, machine: Builder, again: string): Promise<void> {
   if (env.script) {
     const found = await machineProblem(env.cf, env.account, env.script);
     if (found?.missing) throw new SetupError(found.problem);
   }
   const deadline = env.now().getTime() + 6 * 60_000;
-  let said = false;
   for (;;) {
     // A machine still starting can leave a request unanswered, so each ask gets its own limit.
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -369,18 +359,57 @@ async function started(env: DeployEnv, machine: Builder, say: Reporter): Promise
     if (response.ok) return;
     const text = await response.text().catch(() => "");
     if (text.includes(NO_APPLICATION)) throw new SetupError(`This instance has no build machine: Cloudflare said "${text.slice(0, 200)}". ${MACHINE_FIX}`);
-    if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 400)}` : ""}); deploy again.`);
-    if (!said) await say.done("Waiting for the machine to start.");
-    said = true;
+    if (env.now().getTime() >= deadline) throw new SetupError(`The machine did not start in 6 minutes (${response.status}${text ? `: ${text.slice(0, 400)}` : ""}); ${again}.`);
     await env.sleep(10_000);
   }
+}
+
+// How long Cloudflare is given to bring this version's build machine after it deploys the Worker.
+export const MACHINE_WAIT_MS = 30 * 60_000;
+const MACHINE_LOOK_MS = 15_000;
+
+// Cloudflare deploys a new version's Worker first and its build machine some time after, so a machine
+// started in between is the old one, whose answers mean something else.
+async function current(env: Pick<DeployEnv, "machine">, machine: Builder): Promise<boolean> {
+  const answer = await machine.fetch(new Request("http://builder/")).catch((error: unknown) => {
+    throw new MachineStopped(`the machine stopped answering: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  const { version } = (await answer.json().catch(() => ({}))) as { version?: string };
+  return version === (await env.machine());
+}
+
+// Starts a machine and makes sure it is this version's; while Cloudflare still hands out the old one,
+// it is given up and the caller waits to try again. `carry` remembers since when, across tries.
+export async function readyMachine(env: DeployEnv, machine: Builder, say: Say, carry: { waitingSince?: number }, again: string): Promise<Wait | undefined> {
+  await started(env, machine, again);
+  const ready = await current(env, machine).catch((error: unknown) => {
+    // Cloudflare may take the old one away as it is asked.
+    if (error instanceof MachineStopped) return false;
+    throw error;
+  });
+  if (ready) {
+    delete carry.waitingSince;
+    return undefined;
+  }
+  await machine.destroy().catch(() => undefined);
+  const now = env.now().getTime();
+  carry.waitingSince ??= now;
+  if (now - carry.waitingSince >= MACHINE_WAIT_MS) throw new SetupError(`Cloudflare has not brought this version of the instance its build machine in ${MACHINE_WAIT_MS / 60_000} minutes, and the one from the version before is never used in its place. It may still be on its way: ${again} later.`);
+  await say.doing("Waiting for Cloudflare to bring this version's build machine");
+  return { wait: MACHINE_LOOK_MS };
 }
 
 // The machine a step ran on was shut down, or is gone, so the run starts over on a new one.
 export class MachineStopped extends SetupError {}
 
+class OldMachine extends MachineStopped {
+  constructor() {
+    super("the instance was updated while this ran, and its build machine is from the version before");
+  }
+}
+
 // One step on a machine; what it logged before failing goes on the run.
-export async function machineStep<T>(machine: Builder, run: Run, what: string, path: string, body?: BodyInit): Promise<T> {
+export async function machineStep<T>(machine: Builder, run: Pick<RunRecord, "log">, what: string, path: string, body?: BodyInit): Promise<T> {
   // A streamed body must say it is sent before the answer starts.
   const init = { method: "POST", ...(body === undefined ? {} : { body }), ...(body instanceof ReadableStream ? { duplex: "half" } : {}) } as RequestInit;
   const response = await machine.fetch(new Request(`http://builder${path}`, init)).catch((error: unknown) => {
@@ -401,8 +430,8 @@ interface Built {
   manager: string;
   upToDate: boolean;
   pages: string[];
-  // Whether the app takes files; a framework from before create_upload does not say.
-  uploads?: boolean;
+  // Whether the app takes files, so gets a bucket to hold uploads in; the build always says.
+  uploads: boolean;
   wrangler: Wrangler;
 }
 
@@ -530,7 +559,7 @@ async function checkAddress(env: DeployEnv, zone: { id: string }, hostname: stri
   if (records.length) throw new SetupError(`${hostname} already has a DNS record (${records.map((r) => `${r.type} ${r.content}`).join(", ")}) the instance did not make; delete it first, or give the app another address.`);
 }
 
-async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Reporter, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
+async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Say, patch: Partial<App>): Promise<{ uri: string; region: string; copied: boolean }> {
   if (!env.neon) throw new SetupError("The app needs a database, and this instance has no Neon key; the super admin adds one in Settings, Database.");
   const neon = env.neon;
   // A project an earlier try of this run made is in patch, not yet on the app.
@@ -561,7 +590,7 @@ async function prepareDatabase(env: DeployEnv, app: App, target: Target, say: Re
 }
 
 // Neon includes ten branches a project, so only the newest few backups are kept.
-async function backup(env: DeployEnv, project: string, prod: Branch, branches: Branch[], say: Reporter): Promise<void> {
+async function backup(env: DeployEnv, project: string, prod: Branch, branches: Branch[], say: Say): Promise<void> {
   const name = `${BACKUP_PREFIX}${env.now().toISOString().replace(/[-:]/g, "").slice(0, 15)}`;
   await env.neon!.createBranch(project, name, prod.id, false);
   const old = branches.filter((b) => b.name.startsWith(BACKUP_PREFIX)).sort((a, b) => b.name.localeCompare(a.name)).slice(BACKUPS_KEPT - 1);
@@ -573,7 +602,7 @@ async function backup(env: DeployEnv, project: string, prod: Branch, branches: B
 const notOurs = (what: string, name: string) =>
   new SetupError(`The account already has a ${what} named ${name} that this instance did not make, so it will not use or change it. Remove that ${what} if nothing needs it, or add the app under another name.`);
 
-async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: Reporter): Promise<string> {
+async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: Say): Promise<string> {
   const existing = (await env.cf.hyperdriveList(env.account)).find((h) => h.name === name);
   if (existing && !(await env.owned.has(`hyperdrive:${name}`))) throw notOurs("Hyperdrive connection", name);
   await env.owned.set(`hyperdrive:${name}`, true);
@@ -585,7 +614,7 @@ async function ensureHyperdrive(env: DeployEnv, name: string, uri: string, say: 
 }
 
 // With `days`, the bucket's files expire after that many.
-async function ensureBucket(env: DeployEnv, bucket: string, days: number | undefined, say: Reporter): Promise<void> {
+async function ensureBucket(env: DeployEnv, bucket: string, days: number | undefined, say: Say): Promise<void> {
   const exists = await env.cf.bucketExists(env.account, bucket);
   if (exists && !(await env.owned.has(`bucket:${bucket}`))) throw notOurs("file bucket", bucket);
   await env.owned.set(`bucket:${bucket}`, true);
@@ -602,7 +631,7 @@ async function ensureBucket(env: DeployEnv, bucket: string, days: number | undef
 // Prod sends from the default sender's domain under the app's own name, or from its own (its address, or
 // a domain Resend holds it chose) when it is the default sender or set to send from its own; a preview emails only the addresses
 // platform.jsonc lists, from prod's domain, and captures the rest.
-async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Reporter): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
+async function prepareEmail(env: DeployEnv, app: App, f: Features, target: Target, hostname: string, workerSecrets: string[], say: Say): Promise<{ vars: Record<string, string>; generated: Record<string, string>; sending?: string }> {
   if (!env.resend) throw new SetupError("The app sends email, and this instance has no Resend key; the super admin adds one in Settings, Email.");
   const resend = env.resend;
   const generated: Record<string, string> = {};
@@ -644,7 +673,7 @@ async function firstSender(env: DeployEnv, app: App): Promise<Sender> {
 }
 
 // A sending domain Resend already holds, used as it is: the instance neither makes its records nor deletes it.
-async function heldDomain(resend: Resend, name: string, say: Reporter): Promise<MailDomain> {
+async function heldDomain(resend: Resend, name: string, say: Say): Promise<MailDomain> {
   const domain = await resend.findDomain(name);
   if (domain?.status !== "verified") throw new SetupError(`The app is set to send from ${name}, and Resend ${domain ? "has not verified it" : "no longer holds it"}; ${domain ? "finish its verification in Resend, Domains (https://resend.com/domains)" : "add it back in Resend"}, or choose another sending domain in the app's settings, then deploy again; nothing was changed.`);
   await say.done(`Email sends from noreply@${name}, a sending domain Resend already holds.`);
@@ -664,7 +693,7 @@ async function dropKeys(resend: Resend, hostnames: string[]): Promise<void> {
   for (const k of await resend.keys()) if (hostnames.some((h) => keyFor(k.name, h))) await resend.deleteKey(k.id);
 }
 
-async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Reporter): Promise<MailDomain> {
+async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
   const domain = await env.resend!.findDomain(sender.domain);
   if (!domain) throw new SetupError(`${app.name} sends email from ${sender.domain}, the default sender ${sender.app}'s domain, and Resend no longer has it; deploy ${sender.app} to make it again, or choose another default sender in Settings, Email.`);
   if (domain.status === "verified") await say.done(`Email sends from noreply@${sender.domain} as ${app.name}, through ${sender.app}'s sending domain.`);
@@ -674,7 +703,7 @@ async function sharedDomain(env: DeployEnv, app: App, sender: Sender, say: Repor
 
 // Resend's records sit on names below the app's address, so the zone's own mail records are never
 // touched. A domain already in Resend is used as it is and never becomes the instance's to delete.
-async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Reporter): Promise<MailDomain> {
+async function ensureMailDomain(env: DeployEnv, app: App, sender: Sender, say: Say): Promise<MailDomain> {
   const resend = env.resend!;
   const hostname = app.address;
   let domain = await resend.findDomain(hostname);
@@ -720,7 +749,7 @@ const list = (items: string[]) => (items.length < 2 ? items.join("") : `${items.
 
 // A sending domain goes once no app sends from it, and only when the instance made it: one already in
 // Resend, such as an address's from before the instance, stays. `app` sends from `now` after this run.
-async function releaseDomain(env: DeployEnv, name: string, app: string, now: string | undefined, say: Reporter): Promise<void> {
+async function releaseDomain(env: DeployEnv, name: string, app: string, now: string | undefined, say: Say): Promise<void> {
   if (!env.resend || name === now || !(await env.owned.has(ownedDomain(name)))) return;
   if ((await env.sender.get())?.domain === name) return;
   if ((await env.apps()).some((a) => a.name !== app && a.sending === name)) return;
@@ -748,7 +777,7 @@ const unquote = (value: string) => value.replace(/^"|"$/g, "");
 
 // An address the app moved away from: its domains, its previews' domains and keys, and its sending
 // domain and records once nothing sends from them.
-async function retireAddress(env: DeployEnv, app: App, old: { address: string; zone: { id: string } }, sending: string | undefined, say: Reporter): Promise<void> {
+async function retireAddress(env: DeployEnv, app: App, old: { address: string; zone: { id: string } }, sending: string | undefined, say: Say): Promise<void> {
   const ours = new Set([app.name, ...app.previews.map((pr) => names(app.name, { kind: "preview", pr }).worker)]);
   for (const hostname of [old.address, ...app.previews.map((pr) => previewAddress(pr, old.address))]) {
     for (const d of await env.cf.domains(env.account, hostname)) if (d.hostname === hostname && ours.has(d.service)) await env.cf.detachDomain(env.account, d.id);
@@ -763,7 +792,7 @@ async function retireAddress(env: DeployEnv, app: App, old: { address: string; z
 
 // Removes a preview: its Worker, database branch and sending key. Its files expire on their own.
 export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Run) => Promise<void>): Promise<Outcome> {
-  const say = new Reporter(run, save);
+  const say = new Reporter(run, save, env.now);
   if (run.target.kind !== "preview") throw new SetupError("Only a preview is cleaned up.");
   const pr = run.target.pr;
   const n = names(app.name, run.target);
@@ -779,7 +808,7 @@ export async function cleanup(env: DeployEnv, app: App, run: Run, save: (run: Ru
   return { patch: { previews: app.previews.filter((p) => p !== pr) } };
 }
 
-async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, say: Reporter): Promise<void> {
+async function removeWorker(env: DeployEnv, worker: string, hyperdrive: string, say: Say): Promise<void> {
   if (await env.cf.script(env.account, worker)) {
     await env.cf.deleteScript(env.account, worker);
     await say.done(`Deleted the Worker ${worker} and its address.`);

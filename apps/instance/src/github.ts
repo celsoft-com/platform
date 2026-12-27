@@ -24,8 +24,9 @@ export function manifestAction(owner: string, state: string): string {
 
 // What the instance's app needs: making each app's repo in its owner (administration), writing
 // clones and merges into it (contents), and showing deploys on commits and pull requests.
+// checks: Cloudflare says how its build of the instance goes only in a check on the commit.
 // workflows: GitHub refuses an app's push of any commit that touches .github/workflows without it.
-export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write", workflows: "write" } as const;
+export const PERMISSIONS = { administration: "write", contents: "write", metadata: "read", pull_requests: "write", statuses: "write", workflows: "write", checks: "read" } as const;
 
 export const callbackUrl = (host: string) => `https://${host}/admin/github/authorized`;
 
@@ -167,6 +168,30 @@ export function installUrl(app: { slug: string }, repo: Repo): string {
   return `https://github.com/apps/${app.slug}/installations/new/permissions?suggested_target_id=${repo.ownerId}&repository_ids[]=${repo.id}`;
 }
 
+interface CheckRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion?: string | null;
+  details_url?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  app?: { slug: string } | null;
+  output?: { title?: string | null; summary?: string | null; text?: string | null; annotations_count?: number };
+}
+
+export interface CloudflareBuild {
+  // GitHub's words: queued, in_progress or completed, then success, failure, cancelled and so on.
+  status: string;
+  conclusion?: string;
+  // The build's own page, on Cloudflare.
+  url?: string;
+  startedAt?: string;
+  completedAt?: string;
+  // Whatever Cloudflare wrote on the check about how the build went, word for word.
+  said: string[];
+}
+
 export class GitHubRepo {
   private auth?: Promise<string | undefined>;
   private read?: Promise<string | undefined>;
@@ -196,14 +221,21 @@ export class GitHubRepo {
     return token;
   }
 
-  private async mint(permissions: Record<string, string>): Promise<string | undefined> {
+  // The app's installation on this repo, when it is there.
+  private async installation(): Promise<{ id: number; permissions?: Record<string, string> } | undefined> {
     if (!this.app) return undefined;
     const jwt = `Bearer ${await appJwt(this.app, this.now())}`;
     const found = await (0, this.fetcher)(`${API}${this.path}/installation`, { headers: { ...HEADERS, authorization: jwt } });
     if (found.status === 404) return undefined;
     if (!found.ok) throw new SetupError(`GitHub refused to say whether the instance's app is installed on ${this.owner}/${this.name} (${found.status}).`);
-    const { id } = (await found.json()) as { id: number };
-    const made = await github<{ token: string }>(this.fetcher, `get a token for ${this.owner}/${this.name}`, "POST", `/app/installations/${id}/access_tokens`, jwt, { repositories: [this.name], permissions });
+    return (await found.json()) as { id: number; permissions?: Record<string, string> };
+  }
+
+  private async mint(permissions: Record<string, string>): Promise<string | undefined> {
+    const found = await this.installation();
+    if (!found) return undefined;
+    const jwt = `Bearer ${await appJwt(this.app!, this.now())}`;
+    const made = await github<{ token: string }>(this.fetcher, `get a token for ${this.owner}/${this.name}`, "POST", `/app/installations/${found.id}/access_tokens`, jwt, { repositories: [this.name], permissions });
     return made.token;
   }
 
@@ -259,6 +291,55 @@ export class GitHubRepo {
     if (response.status === 404) return undefined;
     if (!response.ok) throw new SetupError(`GitHub refused to read ${this.owner}/${this.name}'s releases (${response.status}).`);
     return ((await response.json()) as { tag_name: string }).tag_name;
+  }
+
+  // Whether a commit's history holds another commit, itself included.
+  async contains(commit: string, held: string): Promise<boolean> {
+    if (commit === held) return true;
+    const response = await this.get(`/compare/${held}...${commit}`);
+    if (response.status === 404) return false;
+    if (!response.ok) throw new SetupError(`GitHub refused to compare commits of ${this.owner}/${this.name} (${response.status}).`);
+    const { status } = (await response.json()) as { status: string };
+    return status === "ahead" || status === "identical";
+  }
+
+  // Cloudflare's build of a commit, as the check it puts there says, or "unseen" when the app may not
+  // read checks: GitHub shows a private repo's only to an app with checks: read.
+  async build(commit: string, worker: string): Promise<CloudflareBuild | "unseen" | undefined> {
+    const allowed = Boolean((await this.installation())?.permissions?.checks);
+    const token = allowed ? await this.mint({ checks: "read", metadata: "read" }) : await this.reader();
+    const read = (path: string) => (0, this.fetcher)(`${API}${this.path}${path}`, { headers: { ...HEADERS, ...(token ? { authorization: `token ${token}` } : {}) } });
+    const response = await read(`/commits/${commit}/check-runs?${new URLSearchParams({ check_name: `Workers Builds: ${worker}` })}`);
+    if (!allowed && (response.status === 403 || response.status === 404)) return "unseen";
+    if (!response.ok) throw new Error(`GitHub refused the checks of ${this.owner}/${this.name} (${response.status})`);
+    const found = ((await response.json()) as { check_runs: CheckRun[] }).check_runs.filter((c) => c.app?.slug === "cloudflare-workers-and-pages").sort((a, b) => b.id - a.id)[0];
+    if (!found) return undefined;
+    const annotations = found.output?.annotations_count ? await read(`/check-runs/${found.id}/annotations`) : undefined;
+    const noted = annotations?.ok ? ((await annotations.json()) as { path?: string; start_line?: number; message?: string }[]).map((a) => `${a.path ? `${a.path}${a.start_line ? `:${a.start_line}` : ""}: ` : ""}${a.message ?? ""}`) : [];
+    const said = [found.output?.title === found.name ? "" : found.output?.title, found.output?.summary, found.output?.text, ...noted].flatMap((part) => (part ?? "").split("\n"));
+    return {
+      status: found.status,
+      ...(found.conclusion ? { conclusion: found.conclusion } : {}),
+      ...(found.details_url ? { url: found.details_url } : {}),
+      ...(found.started_at ? { startedAt: found.started_at } : {}),
+      ...(found.completed_at ? { completedAt: found.completed_at } : {}),
+      // Its ids and links say nothing about how it went.
+      said: said.filter((line) => line.trim() && !/^\W*(Build ID|Script|Version ID)\b/i.test(line)),
+    };
+  }
+
+  // A new commit of the same files on a branch, so whatever builds each push builds again; nothing
+  // when the branch has moved on from the commit asked for.
+  async recommit(branch: string, from: string, message: string, author: { name: string; email: string }): Promise<string | undefined> {
+    const auth = `token ${await this.writeToken()}`;
+    const what = `build ${this.owner}/${this.name} again`;
+    const ref = `/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
+    const { tree } = await github<{ tree: { sha: string } }>(this.fetcher, what, "GET", `${this.path}/git/commits/${from}`, auth);
+    const { sha } = await github<{ sha: string }>(this.fetcher, what, "POST", `${this.path}/git/commits`, auth, { message, tree: tree.sha, parents: [from], author });
+    const moved = await (0, this.fetcher)(`${API}${this.path}${ref}`, { method: "PATCH", headers: { ...HEADERS, authorization: auth, "content-type": "application/json" }, body: JSON.stringify({ sha }) });
+    if (moved.status === 422) return undefined;
+    if (!moved.ok) throw new SetupError(`GitHub refused to ${what} (${moved.status}).`);
+    return sha;
   }
 
   // The source at a commit, as GitHub's gzipped tarball.

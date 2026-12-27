@@ -3,26 +3,21 @@
 // upstream, and removing it; plus the scheduled check for upstreams' newer versions.
 // docs/design.md section 16, Sources, is the design.
 
-import { attempt, github, manages, random, text, type AppContext } from "./app-routes.ts";
+import { attempt, deployEnv, github, manages, random, text, type AppContext } from "./app-routes.ts";
 import type { Source, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
-import { claimed, stored } from "./complete.ts";
-import { machineStep, type Run } from "./deploy.ts";
+import { claimed } from "./complete.ts";
+import { machineStep, readyMachine } from "./deploy.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
-import { machineProblem } from "./machine.ts";
+import { Reporter, type RunRecord } from "./runs.ts";
 import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
+import { full, gitInput, newest, queueUpdate, updateView, type UpdateView } from "./updates.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
 // An upstream outside the App's owner is cloned once per instance, into <upstream>-deployed there,
 // as the instance itself is into platform-deployed.
 export const cloneName = (upstream: string) => `${upstream.toLowerCase()}-deployed`;
-
-// An upstream's newest version: its latest release, or its default branch if it makes none.
-export async function newest(repo: GitHubRepo): Promise<{ ref: string; commit: string }> {
-  const ref = (await repo.latestRelease()) ?? (await repo.repo()).defaultBranch;
-  return { ref, commit: await repo.commit(ref) };
-}
 
 interface Held {
   by: string;
@@ -39,6 +34,13 @@ export interface SourceRow {
   installed: boolean;
   apps: string[];
   instance?: boolean;
+  // Its newest update, whatever came of it.
+  last?: UpdateView;
+}
+
+async function last(ctx: AppContext, name: string): Promise<Pick<SourceRow, "last">> {
+  const update = (await ctx.apps.updates(name)).at(-1);
+  return update ? { last: await updateView(ctx, update) } : {};
 }
 
 export async function sourceRows(ctx: AppContext, record: InstanceRecord): Promise<SourceRow[]> {
@@ -54,6 +56,7 @@ export async function sourceRows(ctx: AppContext, record: InstanceRecord): Promi
           installed: true,
           apps: [],
           instance: true,
+          ...(await last(ctx, record.repo.name)),
         },
       ]
     : [];
@@ -66,6 +69,7 @@ export async function sourceRows(ctx: AppContext, record: InstanceRecord): Promi
       ...(s.cloning ? { cloning: true } : {}),
       installed: await new GitHubRepo(s.repo.owner, s.repo.name, gh, ctx.fetcher).installed().catch(() => false),
       apps: apps.filter((a) => a.source === s.name).map((a) => a.name),
+      ...(await last(ctx, s.name)),
     })),
   );
   return [...own, ...stored.sort((a, b) => a.name.localeCompare(b.name))];
@@ -78,7 +82,12 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
   if (!manages(who)) return json({ error: "Only the super admin and platform admins see Sources." }, 403);
   const adopts = who.role === "super";
 
-  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), canAdopt: adopts, owner: github(ctx)?.owner ?? "" });
+  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), canAdopt: adopts, owner: github(ctx)?.owner ?? "", now: new Date().toISOString() });
+  // Read often while an update is under way, so it asks GitHub nothing.
+  if (!post && (route === record.repo?.name || (await ctx.apps.source(route)))) {
+    const updates = await ctx.apps.updates(route);
+    return json({ runs: await Promise.all(updates.reverse().map((u) => updateView(ctx, u))), now: new Date().toISOString() });
+  }
   if (!post) return json({ error: "Not found." }, 404);
 
   const superOnly = (what: string) => json({ error: `Only the super admin ${what}.` }, 403);
@@ -94,13 +103,13 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
       const page = `https://${ctx.self.host}${ADMIN_PATH}/sources`;
       return json({ done: [], error: `An agent never updates the instance's own code; the super admin does that signed in, on ${page}.`, page }, 403);
     }
-    return attempt((done) => instanceUpdate(ctx, who, done));
+    return attempt((done) => instanceUpdate(ctx, record, who, done));
   }
   const source = await ctx.apps.source(name);
   if (!source) return json({ error: "No such Source." }, 404);
   switch (action) {
     case "update":
-      return attempt((done) => update(ctx, record, who, source, done));
+      return attempt((done) => update(ctx, who, source, done));
     case "clone":
       return adopts ? attempt((done) => cloneInto(ctx, record, who, source, done)) : superOnly("clones a Source again");
     case "remove":
@@ -196,22 +205,35 @@ async function authorized(ctx: AppContext, record: InstanceRecord, who: Viewer, 
 async function cloneInto(ctx: AppContext, record: InstanceRecord, who: Viewer, source: Source, done: string[]) {
   if (!source.cloning || !source.upstream) throw new SetupError(`${source.name} is cloned already.`);
   const { ref, commit } = source.cloning;
-  await merge(ctx, record, who, { owner: source.upstream.owner, name: source.upstream.name }, source.repo, { ref, commit }, undefined, true);
+  const env = deployEnv(ctx, record, ctx.self.host, {});
+  const machine = env.builder(`git-${source.repo.name}-${Date.now().toString(36)}`);
+  try {
+    const say = new Reporter({ done: [], warnings: [] } as unknown as RunRecord, async () => {});
+    if (await readyMachine(env, machine, say, {}, "clone it again")) throw new SetupError("The instance was just updated, and Cloudflare is still bringing its new build machine; clone it again in a few minutes.");
+    await machineStep(machine, {}, "Cloning", "/git/clone", await gitInput(ctx, { from: source.upstream, into: source.repo, found: { ref, commit }, by: who.email }));
+  } finally {
+    await machine.destroy().catch(() => undefined);
+  }
   await ctx.apps.patchSource(source.name, { cloning: undefined, upstream: { ...source.upstream, ref, commit } });
   done.push(`Cloned ${source.upstream.owner}/${source.upstream.name} at ${ref} into ${source.repo.owner}/${source.repo.name}; add apps from it.`);
 }
 
-// Merges the upstream's newer version into the Source; its push deploys every app on it.
-async function update(ctx: AppContext, record: InstanceRecord, who: Viewer, source: Source, done: string[]) {
-  if (source.cloning) throw new SetupError(`${source.repo.owner}/${source.repo.name} is not cloned yet; clone it again first.`);
+// Queues an update of the Source; the run says how it goes, to each app's deploy.
+async function update(ctx: AppContext, who: Viewer, source: Source, done: string[]) {
+  if (source.cloning) throw new SetupError(`${full(source.repo)} is not cloned yet; clone it again first.`);
   if (!source.upstream) throw new SetupError(`${source.name} was adopted as it is, so it has no upstream to update from.`);
-  const from = { owner: source.upstream.owner, name: source.upstream.name };
-  const found = source.available ?? (await newest(new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher)));
-  const upToDate = await merge(ctx, record, who, from, source.repo, found, source.upstream.commit, false);
-  await ctx.apps.patchSource(source.name, { upstream: { ...from, ...found }, available: undefined });
-  const into = `${source.repo.owner}/${source.repo.name}`;
-  const apps = (await ctx.apps.list()).filter((a) => a.source === source.name).map((a) => a.name);
-  done.push(upToDate ? `${into} already has ${from.owner}/${from.name} ${found.ref}.` : `Merged ${from.owner}/${from.name} ${found.ref} into ${into}${apps.length ? `; its push deploys ${apps.join(", ")}` : ""}.`);
+  return queued(await queueUpdate(ctx, source.name, who.email, (source.available ?? source.upstream).ref, false), done);
+}
+
+// Queues an update of the instance to the platform's newest version, which Workers Builds deploys.
+async function instanceUpdate(ctx: AppContext, record: InstanceRecord, who: Viewer, done: string[]) {
+  if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
+  return queued(await queueUpdate(ctx, record.repo.name, who.email, (record.available ?? record.source)?.ref ?? "", true), done);
+}
+
+function queued({ update, already }: Awaited<ReturnType<typeof queueUpdate>>, done: string[]) {
+  done.push(already ? `${update.source} is being updated already, by ${update.by}.` : `Queued an update of ${update.source}.`);
+  return { run: update.id };
 }
 
 async function removeSource(ctx: AppContext, source: Source, done: string[]) {
@@ -219,42 +241,6 @@ async function removeSource(ctx: AppContext, source: Source, done: string[]) {
   if (apps.length) throw new SetupError(`${apps.join(", ")} ${apps.length === 1 ? "deploys" : "deploy"} ${source.name}; remove ${apps.length === 1 ? "that app" : "those apps"} first.`);
   await ctx.apps.deleteSource(source.name);
   done.push(`The instance no longer manages ${source.repo.owner}/${source.repo.name}; the repo stays on GitHub.`);
-}
-
-// Clones or merges an upstream into a repo on a machine of its own, never a build's: it holds the one
-// token that writes the repo, and no app code runs there. Answers whether the repo already had it.
-async function merge(ctx: AppContext, record: InstanceRecord, who: Viewer, from: { owner: string; name: string }, into: { owner: string; name: string; defaultBranch: string }, found: { ref: string; commit: string }, base: string | undefined, clone: boolean): Promise<boolean> {
-  if (!ctx.builder) throw new SetupError("This instance has no machine to merge on.");
-  const missing = await machineProblem(stored(ctx), record.account, record.script);
-  if (missing?.missing) throw new SetupError(missing.problem);
-  const gh = github(ctx);
-  const source = `${from.owner}/${from.name}`;
-  const target = `${into.owner}/${into.name}`;
-  const token = await new GitHubRepo(into.owner, into.name, gh, ctx.fetcher).writeToken();
-  const sourceToken = await new GitHubRepo(from.owner, from.name, gh, ctx.fetcher).token();
-  const machine = ctx.builder(`git-${into.name}-${Date.now().toString(36)}`);
-  const log = { log: undefined } as unknown as Run;
-  try {
-    const input = { source, commit: found.commit, target, branch: into.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(base ? { base } : {}), author: { name: who.email, email: who.email }, message: `Update from ${source} ${found.ref}` };
-    const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, log, clone ? "Cloning" : "Merging", clone ? "/git/clone" : "/git/merge", JSON.stringify(input));
-    if (result.conflicts) throw new SetupError(`${source} ${found.ref} changes what ${target} changed too, in ${result.conflicts.join(", ")}; merge it there by hand.`);
-    return result.upToDate === true;
-  } finally {
-    await machine.destroy().catch(() => undefined);
-  }
-}
-
-// Merges the platform's newest version into the instance's repo; Workers Builds deploys the push.
-export async function instanceUpdate(ctx: AppContext, who: Viewer, done: string[]): Promise<void> {
-  const record = (await ctx.store.get())!;
-  if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
-  const found = record.available ?? (await newest(new GitHubRepo(PLATFORM_SOURCE.owner, PLATFORM_SOURCE.name, github(ctx), ctx.fetcher)));
-  const into = { owner: record.repo.owner, name: record.repo.name, defaultBranch: record.repo.branch };
-  const upToDate = await merge(ctx, record, who, PLATFORM_SOURCE, into, found, record.source?.commit, false);
-  await ctx.store.change({ kind: "set", fields: { source: found, available: undefined } });
-  const from = `${PLATFORM_SOURCE.owner}/${PLATFORM_SOURCE.name}`;
-  const target = `${into.owner}/${into.name}`;
-  done.push(upToDate ? `${target} already has ${from} ${found.ref}.` : `Merged ${from} ${found.ref} into ${target}; Cloudflare is deploying it, and this page shows the new version in a few minutes.`);
 }
 
 // The scheduled check: each upstream's newest version, the instance's own included, shown as waiting until someone updates.

@@ -7,17 +7,20 @@ import { deployEnv, type AppContext } from "./app-routes.ts";
 import { adoptLegacy, type App, type AppStore, type LegacyApp, type Source } from "./apps.ts";
 import { Cloudflare } from "./cloudflare.ts";
 import { secureAccessApp, type Secrets } from "./complete.ts";
-import { runStep, type Run } from "./deploy.ts";
+import { runStep, sameTarget, type Progress, type Run } from "./deploy.ts";
 import { finishAll, type Emptying } from "./emptying.ts";
+import { readRelease } from "./release.ts";
 import { advance, enqueue, runs } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { checkUpdates } from "./source-routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
+import { startUpdate, updateStep, type Update, type UpdateProgress } from "./updates.ts";
 
 export interface Env extends Secrets {
   STATE: DurableObjectNamespace<InstanceState>;
   RUNS: DurableObjectNamespace<AppRuns>;
+  UPDATES: DurableObjectNamespace<SourceUpdates>;
   BUILDER: DurableObjectNamespace<Builder>;
   CF_VERSION_METADATA: WorkerVersionMetadata;
   ASSETS: Fetcher;
@@ -146,14 +149,16 @@ export class AppRuns extends DurableObject<Env> {
 
   async enqueue(run: Run, host: string): Promise<void> {
     await this.ctx.storage.put("host", host);
-    await enqueue(this.ctx.storage, run, await this.ctx.storage.getAlarm(), Date.now());
+    await enqueue(this.ctx.storage, run, sameTarget(run), await this.ctx.storage.getAlarm(), Date.now());
   }
 
   async alarm(): Promise<void> {
     const state = stateStub(this.env);
-    await advance(this.ctx.storage, {
+    await advance<Run, Progress>(this.ctx.storage, {
       now: () => Date.now(),
-      keep: async (name, patch) => void (await state.patchApp(name, patch)),
+      start: () => ({ step: 0, tries: 0, carry: {}, patch: {} }),
+      // What the run made is kept even when it failed part way, such as the app's Neon project.
+      ended: async (run, { patch }) => void (Object.keys(patch).length && (await state.patchApp(run.app, patch))),
       step: async (run, progress, save) => {
         const record = await state.read();
         const app = await state.app(run.app);
@@ -163,6 +168,33 @@ export class AppRuns extends DurableObject<Env> {
         const host = (await this.ctx.storage.get<string>("host")) ?? "";
         const env = deployEnv(context(this.env, host), record, host, await state.appSecrets(app.name));
         return runStep(env, { ...app, repo: source.repo }, run, save, progress);
+      },
+    });
+  }
+}
+
+// One Source's updates, the instance's own included, run as an app's runs are; an update of the
+// instance goes on here in the version it brought.
+export class SourceUpdates extends DurableObject<Env> {
+  async list(): Promise<Update[]> {
+    return runs(this.ctx.storage);
+  }
+
+  async enqueue(update: Update, host: string): Promise<void> {
+    await this.ctx.storage.put("host", host);
+    await enqueue(this.ctx.storage, update, () => true, await this.ctx.storage.getAlarm(), Date.now());
+  }
+
+  async alarm(): Promise<void> {
+    await advance<Update, UpdateProgress>(this.ctx.storage, {
+      now: () => Date.now(),
+      start: startUpdate,
+      step: async (run, progress, save) => {
+        const record = await stateStub(this.env).read();
+        if (!record) throw new Error("the instance's record could not be read");
+        const host = (await this.ctx.storage.get<string>("host")) ?? "";
+        const ctx = context(this.env, host);
+        return updateStep({ ctx, record, env: deployEnv(ctx, record, host, {}), release: () => readRelease(this.env.ASSETS) }, run, save, progress);
       },
     });
   }
@@ -200,6 +232,7 @@ function store(env: Env): Store {
 function apps(env: Env): AppStore {
   const stub = stateStub(env);
   const runs = (name: string) => env.RUNS.get(env.RUNS.idFromName(name));
+  const updates = (source: string) => env.UPDATES.get(env.UPDATES.idFromName(source));
   return {
     sources: () => stub.sources(),
     source: (name) => stub.source(name),
@@ -215,6 +248,8 @@ function apps(env: Env): AppStore {
     setSecret: (name, key, value) => stub.setAppSecret(name, key, value),
     runs: (name) => runs(name).list(),
     enqueue: (run, host) => runs(run.app).enqueue(run, host),
+    updates: (source) => updates(source).list(),
+    enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
     hold: (key, value) => stub.hold(key, value),
     take: (key) => stub.take(key),
     owns: (resource) => stub.owns(resource),
@@ -232,6 +267,7 @@ function context(env: Env, host: string): AppContext {
     self: { version: env.CF_VERSION_METADATA.id, deployedAt: env.CF_VERSION_METADATA.timestamp, host },
     secrets: { CLOUDFLARE_API_TOKEN, GITHUB_APP, NEON_API_KEY, RESEND_API_KEY },
     fetcher: fetch,
+    release: () => readRelease(env.ASSETS),
     builder: (run) => {
       const machine = getContainer(env.BUILDER, run);
       return { fetch: (request) => machine.fetch(request), destroy: () => machine.destroy() };

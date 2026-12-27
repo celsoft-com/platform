@@ -1,8 +1,12 @@
 <!-- The Sources: the repos the instance's GitHub App manages, each cloned from its upstream or adopted as it is. -->
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { Badge, Button, Dialog, Field, Icon } from './lib/service-dark';
   import Report from './Report.svelte';
-  import { get, post, type SourceRow, type StepResult } from './api';
+  import RunSteps from './RunSteps.svelte';
+  import { heard } from './clock.svelte';
+  import { active } from './runs';
+  import { get, post, type SourceRow, type StepResult, type UpdateView } from './api';
 
   let { go, returned }: { go: (path: string) => void; returned?: StepResult } = $props();
 
@@ -24,17 +28,69 @@
   let report = $state<StepResult>(returned ?? { done: [] });
 
   async function load() {
-    const answer = await get<{ sources: SourceRow[]; canAdopt: boolean; owner: string }>('/admin/api/sources');
+    const answer = await get<{ sources: SourceRow[]; canAdopt: boolean; owner: string; now: string }>('/admin/api/sources');
     if ('error' in answer) return (failed = answer.error);
+    failed = '';
+    heard(answer.now);
     ({ sources, canAdopt, owner } = answer);
+    follow();
   }
   load();
 
-  async function act(s: SourceRow, action: 'update' | 'clone', working: string) {
-    report = { done: [working] };
-    report = await post(`/admin/api/sources/${s.name}/${action}`, {});
+  // While an update is queued or running, its steps appear as they happen, whoever started it.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let gone = false;
+  // Set while a look goes unanswered, as for a moment while the instance restarts.
+  let silent = $state(false);
+  function follow() {
+    clearTimeout(timer);
+    if (!gone && sources?.some((s) => active(s.last))) timer = setTimeout(look, 3000);
+  }
+  async function look() {
+    let ended = false;
+    let missed = false;
+    for (const s of sources!.filter((s) => active(s.last))) {
+      const answer = await get<{ runs: UpdateView[]; now: string }>(`/admin/api/sources/${s.name}`);
+      if ('error' in answer) {
+        missed = true;
+        continue;
+      }
+      heard(answer.now);
+      s.last = answer.runs[0];
+      if (!active(s.last)) {
+        ended = true;
+        if (s.instance && s.last?.state === 'done') restarted = true;
+      }
+    }
+    silent = missed;
+    if (ended) await load();
+    follow();
+  }
+  onDestroy(() => ((gone = true), clearTimeout(timer)));
+  // The instance moved to a new version under this page, whose own code is still the old one's.
+  let restarted = $state(false);
+
+  // What stopped a click before its run, shown on the row it was on.
+  let refused = $state<{ name: string; error: string }>();
+  async function update(s: SourceRow) {
+    refused = undefined;
+    const answer = await post(`/admin/api/sources/${s.name}/update`, {});
+    if (answer.error) refused = { name: s.name, error: answer.error };
     await load();
   }
+
+  async function clone(s: SourceRow) {
+    refused = undefined;
+    const answer = await post(`/admin/api/sources/${s.name}/clone`, {});
+    if (answer.error) refused = { name: s.name, error: answer.error };
+    else report = answer;
+    await load();
+  }
+
+  // An update that ended well shows for a day; one that did not, until the next.
+  const shown = (s: SourceRow) => s.last && (s.last.state !== 'done' || Date.now() - Date.parse(s.last.finishedAt ?? '') < 86_400_000);
+  // Merged, but not everything runs it: updating again takes it from there.
+  const unfinished = (s: SourceRow) => !s.available && s.last?.state === 'failed' && s.last.commit;
 
   // Adopting: name the upstream, read what adopting makes, then GitHub asks once to make the repo.
   let adopting = $state(false);
@@ -83,7 +139,8 @@
   {:else}
     <div class="rows">
       {#each sources ?? [] as s (s.name)}
-        <div class="sd-setting">
+        <div class="source">
+        <div class="sd-setting setting">
           <div class="sd-setting-text">
             <span class="sd-setting-label mono">{s.repo}</span>
             <span class="sd-setting-desc">
@@ -96,15 +153,43 @@
               {#if s.instance}<Badge tone="accent">This instance</Badge>{/if}
               {#if s.cloning}
                 <Badge tone="danger" dot>Not cloned</Badge>
-                {#if canAdopt}<Button size="sm" variant="primary" icon="rotate-ccw" onclick={() => act(s, 'clone', `Cloning ${s.upstream?.repo} into ${s.repo}; this takes a minute.`)}>Clone again</Button>{/if}
+                {#if canAdopt}<Button size="sm" variant="primary" icon="rotate-ccw" onclick={() => clone(s)}>Clone again</Button>{/if}
+              {:else if active(s.last)}
+                <Badge tone="accent" dot>Updating{s.last?.ref ? ` to ${s.last.ref}` : ''}</Badge>
               {:else if s.available}
                 <Badge tone="info">{s.available.ref} waiting</Badge>
-                {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => act(s, 'update', `Merging ${s.upstream?.repo} ${s.available?.ref} into ${s.repo}; this takes a minute.`)}>Update to {s.available.ref}</Button>{/if}
+                {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Update to {s.available.ref}</Button>{/if}
+              {:else if unfinished(s)}
+                {#if !s.instance || canAdopt}<Button size="sm" variant="primary" icon="refresh-cw" onclick={() => update(s)}>Try again</Button>{/if}
               {/if}
               <Button size="sm" variant="quiet" icon="git-branch" onclick={() => void window.open(`https://github.com/${s.repo}`, '_blank', 'noopener')}>GitHub repo</Button>
               {#if canAdopt && !s.instance}<Button size="sm" variant="danger" icon="trash-2" onclick={() => (removing = s)}>Remove</Button>{/if}
             </div>
           </div>
+        </div>
+        {#if refused?.name === s.name}<Report error={refused.error} />{/if}
+        {#if shown(s) && s.last}
+          {@const last = s.last}
+          <div class="update">
+            <RunSteps run={last}>
+              {#snippet actions()}
+                {#if last.link}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.link!.url, '_blank', 'noopener')}>{last.link.label}</Button>{/if}
+                {#if s.instance && restarted}<Button size="sm" icon="refresh-cw" onclick={() => location.reload()}>Reload for its new pages</Button>{/if}
+              {/snippet}
+            </RunSteps>
+            {#if silent && active(last)}<p class="body-sm dim">The instance did not answer just now; asking again.</p>{/if}
+            {#each last.deploys ?? [] as d (d.app)}
+              {#snippet open()}<Button size="sm" variant="quiet" icon="box" onclick={() => go(`/admin/apps/${d.app}`)}>App page</Button>{/snippet}
+              <div class="deploy">
+                {#if d.run}
+                  <RunSteps run={d.run} name={d.app} actions={open} />
+                {:else}
+                  <div class="row left"><span class="mono-sm">{d.app}</span><span class="body-sm dim">{active(last) ? 'Its deploy has not started yet.' : 'Its deploy is on its page.'}</span>{@render open()}</div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
         </div>
       {/each}
     </div>
@@ -143,8 +228,16 @@
 
 <style>
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
-  .rows { padding: 0 var(--space-4); }
+  /* The kit stacks a row's text over its controls in a narrow container of this name. */
+  .rows { container: sd-settings-main / inline-size; padding: 0 var(--space-4); }
   .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+  .left { justify-content: flex-start; }
+  .source { border-bottom: 1px solid var(--line-100); }
+  .source:last-child { border-bottom: 0; }
+  .source > .setting { border-bottom: 0; }
+  .update { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 0 var(--space-4); }
+  .deploy { padding-left: var(--space-4); border-left: 1px solid var(--line-100); }
+  .dim { margin: 0; color: var(--ink-300); }
   .pad { padding: var(--space-4); margin: 0; }
   .note { margin: 0; color: var(--ink-200); }
   .ok { color: var(--success); }

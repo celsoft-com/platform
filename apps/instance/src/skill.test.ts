@@ -140,6 +140,7 @@ describe("in step with the instance", () => {
       "GET apps/<name>",
       ...appActions.map((a) => `POST apps/<name>/${a}`),
       "GET sources",
+      "GET sources/<name>",
       ...[...code("source-routes.ts").matchAll(/route === "(\w+)"\) return adopts/g)].map((m) => `POST sources/${m[1]}`),
       ...sourceActions.map((a) => `POST sources/<name>/${a}`),
       ...[...code("routes.ts").matchAll(/route === "([\w/-]+)"/g)].map((m) => m[1]).filter((r) => ["migration-tokens", "migration-tokens/revoke", "retire"].includes(r!)).map((r) => `POST ${r}`),

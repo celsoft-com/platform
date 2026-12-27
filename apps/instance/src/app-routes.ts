@@ -7,11 +7,14 @@ import { claimed, stored, syncAccess, type Context } from "./complete.ts";
 import { remove, type Builder, type DeployEnv, type Run } from "./deploy.ts";
 import { GitHubRepo, installUrl, type GitHubApp } from "./github.ts";
 import { Neon } from "./neon.ts";
+import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
   builder?: (run: string) => Builder;
+  // What this version of the instance is, as its build wrote it.
+  release?: () => Promise<Release>;
 }
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -30,6 +33,10 @@ export function deployEnv(ctx: AppContext, record: InstanceRecord, host: string,
     ...(secrets.RESEND_API_KEY ? { resend: new Resend(secrets.RESEND_API_KEY, fetcher) } : {}),
     ...(github(ctx) ? { github: github(ctx)! } : {}),
     builder: ctx.builder ?? (() => ({ fetch: async () => Response.json({ error: "no build machine" }, { status: 500 }), destroy: async () => {} })),
+    machine: async () => {
+      if (!ctx.release) throw new SetupError("This version of the instance does not say which build machine is its own.");
+      return (await ctx.release()).machine;
+    },
     appSecrets,
     owned: { has: (r) => ctx.apps.owns(r), set: (r, owned) => ctx.apps.own(r, owned) },
     emptying: ctx.apps,
@@ -153,6 +160,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       installed,
       ...(gh && !installed ? { installUrl: installUrl(gh, source.repo) } : {}),
       canManage: manages(who),
+      now: new Date().toISOString(),
     });
   }
   if (!post) return json({ error: "Not found." }, 404);

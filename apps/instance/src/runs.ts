@@ -1,12 +1,87 @@
-// An app's runs, queued and run one at a time, one step to a Durable Object alarm. Before each step
-// an alarm is set for after the 15 minutes an alarm may run, so a step cut off at that limit, or by
-// a new version of the instance, is tried again from where its run had got to.
+// Runs: work that takes more than a moment, shown step by step where a person started it. A run is
+// queued with others of its kind and runs one at a time, one step to a Durable Object alarm. Before
+// each step an alarm is set for after the 15 minutes an alarm may run, so a step cut off at that
+// limit, or by a new version of the instance, is tried again from where its run had got to.
+// A run says only what is true: what it is doing now and since when, what it finished, what it could
+// not see, and what stopped it.
 
-import type { App } from "./apps.ts";
-import type { Progress, Run } from "./deploy.ts";
+import { SetupError } from "./cloudflare.ts";
 
 export const RUNS_KEPT = 30;
 export const STEP_WATCH_MS = 16 * 60_000;
+// A step that waits only looks again, in seconds, so one cut off is tried again soon.
+export const LOOK_WATCH_MS = 60_000;
+// Tries in a row that may fail before the run does, as while the instance restarts onto a new version.
+export const MISSES = 20;
+
+// Cloudflare's own word that a call failed only because what answers it was restarted.
+const passes = (error: unknown) => Boolean((error as { retryable?: boolean })?.retryable || (error as { durableObjectReset?: boolean })?.durableObjectReset);
+
+// What every run says of itself, whatever it does.
+export interface RunRecord {
+  id: string;
+  ref: string;
+  commit?: string;
+  by: string;
+  state: "queued" | "running" | "done" | "failed";
+  // The step under way, and since when.
+  doing?: { what: string; since: string };
+  done: string[];
+  warnings: string[];
+  // What stopped it, and the step that was under way.
+  error?: string;
+  stopped?: string;
+  // The last lines of what stopped it, when it has a log.
+  log?: string[];
+  queuedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export const active = (run: RunRecord | undefined) => run?.state === "queued" || run?.state === "running";
+
+// Where a run is: the step it is on, how many times that step was tried, and what earlier steps carry.
+export interface Place<C = unknown> {
+  step: number;
+  tries: number;
+  carry: C;
+  // Set once the step under way answered that it waits.
+  waiting?: true;
+  // How many tries of it in a row failed in a way that passes.
+  missed?: number;
+}
+
+// A step's answer when what it waits for has not happened yet: look again, on the same step, after this long.
+export interface Wait {
+  wait: number;
+}
+
+// How a step says what it does, as it does it.
+export class Reporter<R extends RunRecord = RunRecord> {
+  constructor(
+    readonly run: R,
+    private readonly save: (run: R) => Promise<void>,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  async doing(what: string) {
+    if (this.run.doing?.what === what) return;
+    this.run.doing = { what, since: this.now().toISOString() };
+    await this.save(this.run);
+  }
+
+  async done(line: string) {
+    this.run.done.push(line);
+    await this.save(this.run);
+  }
+
+  async warn(line: string) {
+    this.run.warnings.push(line);
+    await this.save(this.run);
+  }
+}
+
+export type Say = Pick<Reporter, "doing" | "done" | "warn">;
 
 // The part of a Durable Object's storage runs are kept in.
 export interface RunStorage {
@@ -17,35 +92,32 @@ export interface RunStorage {
   deleteAlarm(): Promise<void>;
 }
 
-// The run a step belongs to, beside where that run has got to.
-interface Kept extends Progress {
-  run: string;
-}
-
-export interface Runner {
-  // Runs a run's step, by its progress; true when steps remain.
-  step(run: Run, progress: Progress, save: (run: Run) => Promise<void>): Promise<boolean>;
-  // What a run made, kept on its app however the run ended.
-  keep(app: string, patch: Partial<App>): Promise<void>;
+export interface Runner<R extends RunRecord, P extends Place> {
+  // Where a run starts.
+  start(): P;
+  // Runs a run's step, by its progress; true when steps remain, false after the last.
+  step(run: R, progress: P, save: (run: R) => Promise<void>): Promise<boolean | Wait>;
+  // Called once a run ends, however it ended, to keep what it made.
+  ended?(run: R, progress: P): Promise<void>;
   now(): number;
 }
 
-export async function runs(storage: RunStorage): Promise<Run[]> {
-  return (await storage.get<Run[]>("runs")) ?? [];
+export async function runs<R extends RunRecord>(storage: RunStorage): Promise<R[]> {
+  return (await storage.get<R[]>("runs")) ?? [];
 }
 
-const saveRuns = (storage: RunStorage, list: Run[]) => storage.put("runs", list.slice(-RUNS_KEPT));
+const saveRuns = (storage: RunStorage, list: RunRecord[]) => storage.put("runs", list.slice(-RUNS_KEPT));
 
-export async function enqueue(storage: RunStorage, run: Run, alarm: number | null, now: number): Promise<void> {
-  const same = (r: Run) => r.state === "queued" && r.kind === run.kind && JSON.stringify(r.target) === JSON.stringify(run.target);
-  await saveRuns(storage, [...(await runs(storage)).filter((r) => !same(r)), run]);
+// Queues a run in place of a queued one that `same` says it makes needless.
+export async function enqueue<R extends RunRecord>(storage: RunStorage, run: R, same: (queued: R) => boolean, alarm: number | null, now: number): Promise<void> {
+  await saveRuns(storage, [...(await runs<R>(storage)).filter((r) => r.state !== "queued" || !same(r)), run]);
   if (alarm === null) await storage.setAlarm(now);
 }
 
 // One alarm's work: the next step of the run under way, else the first step of the next queued run.
-export async function advance(storage: RunStorage, runner: Runner): Promise<void> {
-  let list = await runs(storage);
-  let kept = await storage.get<Kept>("progress");
+export async function advance<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<void> {
+  let list = await runs<R>(storage);
+  let kept = await storage.get<P & { run: string }>("progress");
   const stamp = () => new Date(runner.now()).toISOString();
   let run = list.find((r) => r.state === "running" && r.id === kept?.run);
   // A run still marked running with no steps kept started before runs had steps.
@@ -57,36 +129,44 @@ export async function advance(storage: RunStorage, runner: Runner): Promise<void
       return saveRuns(storage, list);
     }
     Object.assign(run, { state: "running", startedAt: stamp() });
-    kept = { run: run.id, step: 0, tries: 0, carry: {}, patch: {} };
+    kept = { ...runner.start(), run: run.id };
   }
   const progress = kept!;
   progress.tries++;
   await storage.put("progress", progress);
   await saveRuns(storage, list);
-  await storage.setAlarm(runner.now() + STEP_WATCH_MS);
+  await storage.setAlarm(runner.now() + (progress.waiting ? LOOK_WATCH_MS : STEP_WATCH_MS));
 
   const current = run;
-  const write = async (changed: Run) => {
-    list = (await runs(storage)).map((r) => (r.id === changed.id ? changed : r));
+  const write = async (changed: R) => {
+    list = (await runs<R>(storage)).map((r) => (r.id === changed.id ? changed : r));
     await saveRuns(storage, list);
     await storage.put("progress", progress);
   };
-  let more = false;
+  let more: boolean | Wait = false;
   try {
     more = await runner.step(current, progress, write);
+    delete progress.missed;
   } catch (error) {
-    if (!(error instanceof Error && error.constructor.name === "SetupError")) console.error(error);
-    Object.assign(current, { state: "failed", error: error instanceof Error ? error.message : String(error) });
+    if (!(error instanceof SetupError)) console.error(error);
+    if (!(error instanceof SetupError) && (progress.waiting || passes(error)) && (progress.missed = (progress.missed ?? 0) + 1) < MISSES) {
+      await write(current);
+      return storage.setAlarm(runner.now() + 5_000);
+    }
+    Object.assign(current, { state: "failed", error: error instanceof Error ? error.message : String(error), ...(current.doing ? { stopped: current.doing.what } : {}) });
   }
   if (more) {
-    progress.step++;
     progress.tries = 0;
+    if (more === true) {
+      progress.step++;
+      delete progress.waiting;
+    } else progress.waiting = true;
     await write(current);
-    return storage.setAlarm(runner.now());
+    return storage.setAlarm(runner.now() + (more === true ? 0 : more.wait));
   }
   if (current.state === "running") current.state = "done";
-  // What the run made is kept even when it failed part way, such as the app's Neon project.
-  if (Object.keys(progress.patch).length) await runner.keep(current.app, progress.patch);
+  delete current.doing;
+  await runner.ended?.(current, progress);
   current.finishedAt = stamp();
   await write(current);
   await storage.delete("progress");

@@ -1,10 +1,12 @@
 <!-- One app: where it is, deploying it, its secrets and settings, its runs, and removing it. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { Badge, Button, Dialog, Field, Icon, PropertyList, Switch } from './lib/service-dark';
+  import { Button, Dialog, Field, Icon, PropertyList, Switch } from './lib/service-dark';
   import Report from './Report.svelte';
+  import RunSteps from './RunSteps.svelte';
+  import { heard } from './clock.svelte';
   import { get, post, type AppRow, type RunView, type StepResult } from './api';
-  import { runTone, runWord, when } from './runs';
+  import { active, when } from './runs';
 
   let { name, go }: { name: string; go: (path: string) => void } = $props();
 
@@ -20,6 +22,7 @@
     installed: boolean;
     installUrl?: string;
     canManage: boolean;
+    now: string;
   }
 
   let page = $state<Page>();
@@ -39,7 +42,12 @@
 
   async function load(first = false) {
     const answer = await get<Page>(`/admin/api/apps/${name}`);
-    if ('error' in answer) return (failed = answer.error);
+    if ('error' in answer) {
+      // An instance restarting onto a new version may miss one look; the runs go on.
+      if (page && page.runs.some(active)) return void (timer = setTimeout(() => load(), 3000));
+      return (failed = answer.error);
+    }
+    heard(answer.now);
     page = answer;
     if (first) {
       install = answer.build.install ?? '';
@@ -60,7 +68,7 @@
     }
     // While a run is queued or running, its steps appear as they happen.
     clearTimeout(timer);
-    if (answer.runs.some((r) => r.state === 'queued' || r.state === 'running')) timer = setTimeout(() => load(), 3000);
+    if (answer.runs.some(active)) timer = setTimeout(() => load(), 3000);
   }
   load(true);
   onDestroy(() => clearTimeout(timer));
@@ -173,15 +181,11 @@
     {#if !page.runs.length}<p class="sd-list-empty">No runs yet.</p>{/if}
     {#each page.runs as run (run.id)}
       <div class="sd-stack run">
-        <div class="row">
-          <Badge tone={runTone(run.state)} dot>{runWord(run)}</Badge>
-          <span class="mono-sm">{run.ref}{run.commit ? ` (${run.commit.slice(0, 7)})` : ''}</span>
-          <span class="body-sm dim">by {run.by}, {when(run.finishedAt ?? run.startedAt ?? run.queuedAt)}</span>
-          {#if run.url && run.state === 'done'}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(run.url, '_blank', 'noopener')}>Open</Button>{/if}
-        </div>
-        <Report done={run.done} error={run.error} />
-        {#each run.warnings as w}<p class="body-sm warn"><Icon name="circle-help" />{w}</p>{/each}
-        {#if run.log?.length}<pre class="mono-sm log">{run.log.join('\n')}</pre>{/if}
+        <RunSteps {run}>
+          {#snippet actions()}
+            {#if run.url && run.state === 'done'}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(run.url, '_blank', 'noopener')}>Open</Button>{/if}
+          {/snippet}
+        </RunSteps>
       </div>
     {/each}
   </section>
@@ -281,8 +285,5 @@
   .note { margin: 0; color: var(--ink-200); }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
   .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-  .dim { color: var(--ink-300); }
-  .warn { display: flex; gap: var(--space-2); margin: 0; color: var(--warning); }
   .run + .run { border-top: 1px solid var(--line-100); }
-  .log { margin: 0; padding: var(--space-3); background: var(--bg-000); border-radius: var(--radius-2, 6px); max-height: 320px; overflow: auto; white-space: pre-wrap; color: var(--ink-200); }
 </style>

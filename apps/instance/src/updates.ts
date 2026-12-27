@@ -1,0 +1,383 @@
+// An update of a Source, the instance's own included, is a run: the newest version found, merged, and
+// then followed to its end, each app's deploy, or Cloudflare's build of the instance, the restart onto
+// it and its new build machine. It shows on the Source's row, on every admin's page and to agents.
+// docs/design.md section 16, Sources and Updating, is the design.
+
+import { deployEnv, github, newRun, random, type AppContext } from "./app-routes.ts";
+import type { Source, Upstream } from "./apps.ts";
+import { SetupError } from "./cloudflare.ts";
+import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type DeployEnv, type Run } from "./deploy.ts";
+import { checkApp, GitHubRepo, type CloudflareBuild } from "./github.ts";
+import type { Release } from "./release.ts";
+import { active, Reporter, type Place, type RunRecord, type Say, type Wait } from "./runs.ts";
+import { PLATFORM_SOURCE, type InstanceRecord } from "./setup.ts";
+
+export interface Update extends RunRecord {
+  kind: "update";
+  source: string;
+  // The instance's own Source, which Cloudflare builds.
+  instance?: true;
+  // The commit an update before this one merged and Cloudflare did not get live, to build again.
+  again?: string;
+  // The deploys the merge's push started, each app's run once it has one.
+  deploys?: { app: string; run?: string }[];
+  // Where a person goes about it: the build, or what lets the instance see it.
+  link?: { label: string; url: string };
+}
+
+export interface Carry {
+  found?: { ref: string; commit: string };
+  // The commit the instance ran when the update started.
+  before?: string;
+  mergedAt?: number;
+  // When Cloudflare said its build was done, and when the instance first ran it.
+  builtAt?: number;
+  // What was said once already, so each is said once.
+  said: string[];
+  waitingSince?: number;
+}
+
+export interface UpdateProgress extends Place<Carry> {
+  restarts?: number;
+}
+
+export interface UpdateEnv {
+  ctx: AppContext;
+  record: InstanceRecord;
+  env: DeployEnv;
+  release: () => Promise<Release>;
+}
+
+export const startUpdate = (): UpdateProgress => ({ step: 0, tries: 0, carry: { said: [] } });
+
+// GitHub sends a push within seconds; past this the instance queues the deploys itself.
+export const PUSH_WAIT_MS = 60_000;
+// How long Cloudflare is given to put its build on the commit before the page says none has shown.
+export const CHECK_WAIT_MS = 5 * 60_000;
+// Cloudflare stops a build at 20 minutes; this leaves it time to be queued.
+export const BUILD_WAIT_MS = 45 * 60_000;
+// How long the instance is given to run the version Cloudflare says it deployed.
+export const RESTART_WAIT_MS = 10 * 60_000;
+
+const DEPLOY_LOOK: Wait = { wait: 3_000 };
+const BUILD_LOOK: Wait = { wait: 5_000 };
+
+const short = (commit: string) => commit.slice(0, 7);
+const minutes = (ms: number) => Math.round(ms / 60_000);
+export const full = (repo: { owner: string; name: string }) => `${repo.owner}/${repo.name}`;
+
+// An upstream's newest version: its latest release, or its default branch if it makes none.
+export async function newest(repo: GitHubRepo): Promise<{ ref: string; commit: string }> {
+  const ref = (await repo.latestRelease()) ?? (await repo.repo()).defaultBranch;
+  return { ref, commit: await repo.commit(ref) };
+}
+
+type Named = { owner: string; name: string };
+
+export interface GitWork {
+  from: Named;
+  into: Named & { defaultBranch: string };
+  found: { ref: string; commit: string };
+  base?: string | undefined;
+  by: string;
+}
+
+// What the machine that clones and merges is handed: the one token that writes the repo. It is a
+// machine of its own, never a build's, and no app code runs there.
+export async function gitInput(ctx: AppContext, { from, into, found, base, by }: GitWork): Promise<string> {
+  const gh = github(ctx);
+  const token = await new GitHubRepo(into.owner, into.name, gh, ctx.fetcher).writeToken();
+  const sourceToken = await new GitHubRepo(from.owner, from.name, gh, ctx.fetcher).token();
+  return JSON.stringify({ source: full(from), commit: found.commit, target: full(into), branch: into.defaultBranch, token, ...(sourceToken ? { sourceToken } : {}), ...(base ? { base } : {}), author: { name: by, email: by }, message: `Update from ${full(from)} ${found.ref}` });
+}
+
+// Queues an update of a Source, or answers with the one already under way, so asking twice updates once.
+export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean): Promise<{ update: Update; already: boolean }> {
+  const last = (await ctx.apps.updates(source)).at(-1);
+  if (last && active(last)) return { update: last, already: true };
+  const again = instance && last?.state === "failed" ? last.commit : undefined;
+  const update: Update = { id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ...(instance ? { instance: true } : {}), ...(again ? { again } : {}), ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() };
+  await ctx.apps.enqueueUpdate(update, ctx.self.host);
+  return { update, already: false };
+}
+
+export interface UpdateView extends Omit<Update, "deploys"> {
+  deploys?: { app: string; run?: Run }[];
+}
+
+// An update with each deploy's own run beside it, as the app's page has it.
+export async function updateView(ctx: AppContext, update: Update): Promise<UpdateView> {
+  const { deploys, ...rest } = update;
+  if (!deploys) return rest;
+  return { ...rest, deploys: await Promise.all(deploys.map(async (d) => ({ app: d.app, run: (await ctx.apps.runs(d.app)).find((r) => r.id === d.run) }))) };
+}
+
+interface Step extends UpdateEnv {
+  run: Update;
+  say: Say;
+  progress: UpdateProgress;
+  carry: Carry;
+  from: Named;
+  into: Named & { defaultBranch: string };
+  base?: string | undefined;
+}
+
+const MACHINE_STEP = 1;
+const MERGE_STEP = 2;
+const STEPS: ((s: Step) => Promise<boolean | Wait>)[] = [find, startMachine, merge, follow, machineOfItsOwn];
+
+const mergeMachine = (run: Update) => `git-${run.id}`;
+
+// Runs an update's step, by its progress; true when steps remain.
+export async function updateStep(on: UpdateEnv, run: Update, save: (run: Update) => Promise<void>, progress: UpdateProgress): Promise<boolean | Wait> {
+  const say = new Reporter(run, save, on.env.now);
+  const step = { ...on, run, say, progress, carry: progress.carry, ...(await subject(on, run)) };
+  if (progress.step !== MACHINE_STEP && progress.step !== MERGE_STEP) return STEPS[progress.step]!(step);
+  const machine = on.env.builder(mergeMachine(run));
+  try {
+    if (progress.tries > STEP_TRIES) throw new SetupError(`${run.doing?.what ?? "Merging"} was cut off ${STEP_TRIES} times; update again.`);
+    return await STEPS[progress.step]!(step);
+  } catch (error) {
+    await machine.destroy().catch(() => undefined);
+    if (!(error instanceof MachineStopped)) throw error;
+    progress.restarts = (progress.restarts ?? 0) + 1;
+    if (progress.restarts > STEP_TRIES) throw new SetupError(`The machine that merges was shut down ${STEP_TRIES} times, the last with: ${error.message}; update again.`);
+    await say.done(`The machine that merges was shut down (${error.message}); starting a new one.`);
+    // The caller goes on to the step after this one: starting the machine.
+    progress.step = MACHINE_STEP - 1;
+    return true;
+  }
+}
+
+// What is updated: the repo, its upstream, and the commit last taken from it.
+async function subject({ ctx, record }: UpdateEnv, run: Update): Promise<Pick<Step, "from" | "into" | "base">> {
+  if (run.instance) {
+    if (!record.repo) throw new SetupError("Install the instance's GitHub App on its repo first.");
+    return { from: PLATFORM_SOURCE, into: { owner: record.repo.owner, name: record.repo.name, defaultBranch: record.repo.branch }, base: record.source?.commit };
+  }
+  const source = await ctx.apps.source(run.source);
+  if (!source?.upstream) throw new SetupError(`${run.source} is no longer a Source with an upstream here.`);
+  return { from: source.upstream, into: source.repo, base: source.upstream.commit };
+}
+
+// Keeps what a Source, or the instance's own record, is known to have or have waiting.
+async function keep({ ctx }: UpdateEnv, run: Update, change: { taken: { ref: string; commit: string } } | { available: { ref: string; commit: string } }): Promise<void> {
+  if (run.instance) return void (await ctx.store.change({ kind: "set", fields: "taken" in change ? { source: change.taken, available: undefined } : change }));
+  const upstream = (await ctx.apps.source(run.source))?.upstream;
+  const patch: Partial<Source> = "taken" in change ? { upstream: { ...(upstream as Upstream), ...change.taken }, available: undefined } : change;
+  await ctx.apps.patchSource(run.source, patch);
+}
+
+async function find(s: Step): Promise<boolean> {
+  const { ctx, run, say, carry, from, base } = s;
+  await say.doing(`Finding the newest ${full(from)}`);
+  const found = await newest(new GitHubRepo(from.owner, from.name, github(ctx), ctx.fetcher));
+  carry.found = found;
+  run.ref = found.ref;
+  if (run.instance) carry.before = (await s.release()).commit;
+  if (found.commit !== base) await keep(s, run, { available: found });
+  await say.done(`The newest ${full(from)} is ${found.ref} (${short(found.commit)}).`);
+  return true;
+}
+
+async function startMachine({ env, run, say, carry }: Step): Promise<true | Wait> {
+  if (!carry.waitingSince) await say.doing("Starting a machine to merge on");
+  const wait = await readyMachine(env, env.builder(mergeMachine(run)), say, carry, "update again");
+  if (wait) return wait;
+  await say.done("The machine to merge on is running.");
+  return true;
+}
+
+async function merge(s: Step): Promise<boolean> {
+  const { ctx, env, run, say, progress, carry, from, into, base } = s;
+  const found = carry.found!;
+  const target = full(into);
+  const version = `${full(from)} ${found.ref}`;
+  await say.doing(`Merging ${version} into ${target}`);
+  const machine = env.builder(mergeMachine(run));
+  const result = await machineStep<{ commit: string; upToDate?: boolean; conflicts?: string[] }>(machine, run, "Merging", "/git/merge", await gitInput(ctx, { from, into, found, base, by: run.by }));
+  if (result.conflicts) throw new SetupError(`${version} changes what ${target} changed too, in ${result.conflicts.join(", ")}; merge it there by hand, then update again. Nothing was changed.`);
+  await machine.destroy().catch(() => undefined);
+  await keep(s, run, { taken: found });
+  run.commit = result.commit;
+  carry.mergedAt = env.now().getTime();
+  // Cut off after its push, a merge asked for again finds its own work there.
+  const already = result.upToDate === true && progress.tries === 1 && !progress.restarts;
+  if (!already) await say.done(`Merged ${version} into ${target} and pushed it (${short(result.commit)}).`);
+  if (run.instance) return !already || alreadyMerged(s);
+  const apps = (await ctx.apps.list()).filter((a) => a.source === run.source);
+  // With nothing pushed, only an app that does not run it yet, as after a failed deploy, is deployed.
+  const behind = already ? apps.filter((a) => a.deployed?.commit !== run.commit) : apps;
+  run.deploys = behind.map((a) => ({ app: a.name }));
+  if (already) {
+    await say.done(`${target} already has ${version}${apps.length && !behind.length ? ", and every app on it runs it" : ""}.`);
+    for (const { name } of behind) {
+      if ((await prodRuns(ctx, name)).some((r) => active(r) && r.commit === run.commit)) continue;
+      await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), ctx.self.host);
+      await say.done(`Queued a deploy of ${name}, which does not run it yet.`);
+    }
+  }
+  if (!apps.length) await say.done("No app deploys it yet.");
+  return behind.length > 0;
+}
+
+const prodRuns = async (ctx: AppContext, app: string) => (await ctx.apps.runs(app)).filter((r) => r.kind === "deploy" && r.target.kind === "prod");
+
+// The instance's repo had the newest already: this version runs it, or Cloudflare has yet to get it
+// live, and is asked to build it again when the update before this one ended without that.
+async function alreadyMerged({ ctx, run, say, carry, into, from, release }: Step): Promise<boolean> {
+  const version = `${full(from)} ${carry.found!.ref}`;
+  const repo = new GitHubRepo(into.owner, into.name, github(ctx), ctx.fetcher);
+  const running = (await release()).commit;
+  await say.done(`${full(into)} already has ${version}.`);
+  if (!running || (await repo.contains(running, run.commit!))) {
+    if (running) await say.done("This instance already runs it.");
+    else await say.warn("This version was built outside git, so the instance cannot tell whether it runs it.");
+    // Nothing is left to build, but its build machine may still be on its way.
+    carry.said.push("live");
+    return true;
+  }
+  if (run.again !== run.commit) return true;
+  await say.doing("Asking Cloudflare to build it again");
+  const commit = await repo.recommit(into.defaultBranch, run.commit!, `Build ${version} again`, { name: run.by, email: run.by });
+  if (commit) {
+    run.commit = commit;
+    await say.done(`Pushed ${short(commit)}, the same files again, so Cloudflare builds them again.`);
+  }
+  return true;
+}
+
+function follow(s: Step): Promise<boolean | Wait> {
+  return s.run.instance ? followBuild(s) : followDeploys(s);
+}
+
+async function once(carry: Carry, key: string, say: () => Promise<void>): Promise<void> {
+  if (carry.said.includes(key)) return;
+  carry.said.push(key);
+  await say();
+}
+
+// Follows the deploy of each app on the Source to its end. A deploy counts as the push's when it has
+// its commit, or was queued after the merge, as when a newer push replaced it in the queue.
+async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise<boolean | Wait> {
+  const names = new Set((await ctx.apps.list()).filter((a) => a.source === run.source).map((a) => a.name));
+  const deploys: NonNullable<Update["deploys"]> = [];
+  const waiting: string[] = [];
+  const running: string[] = [];
+  const failed: string[] = [];
+  for (const { app } of run.deploys!) {
+    if (!names.has(app)) {
+      await once(carry, app, () => say.done(`${app} was removed, so it is not deployed.`));
+      continue;
+    }
+    const prod = await prodRuns(ctx, app);
+    const found = prod.findLast((r) => r.commit === run.commit) ?? prod.findLast((r) => Date.parse(r.queuedAt) >= carry.mergedAt!);
+    deploys.push({ app, ...(found ? { run: found.id } : {}) });
+    if (!found) waiting.push(app);
+    else if (active(found)) running.push(app);
+    else if (found.state === "failed") failed.push(app);
+    else await once(carry, app, () => say.done(`${app} is live${found.url ? ` at ${found.url}` : ""}.`));
+  }
+  run.deploys = deploys;
+  if (waiting.length && env.now().getTime() - carry.mergedAt! >= PUSH_WAIT_MS) {
+    for (const app of waiting) {
+      await ctx.apps.enqueue(newRun(app, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), ctx.self.host);
+      await say.done(`GitHub had not told the instance of the push in ${PUSH_WAIT_MS / 1000} seconds, so ${app}'s deploy was queued here.`);
+    }
+    return DEPLOY_LOOK;
+  }
+  if (running.length) await say.doing(`Deploying ${[...running, ...waiting].join(", ")}`);
+  else if (waiting.length) await say.doing("Waiting for GitHub to tell the instance of the push");
+  if (running.length || waiting.length) return DEPLOY_LOOK;
+  if (failed.length) throw new SetupError(`${failed.join(", ")} did not deploy; ${failed.length === 1 ? "its run says" : "their runs say"} why. Once that is fixed, Try again deploys ${failed.length === 1 ? "it" : "them"} again.`);
+  return false;
+}
+
+const CONCLUSIONS: Record<string, string> = { failure: "failed", cancelled: "was cancelled", timed_out: "ran out of time", skipped: "was skipped" };
+
+// Follows Cloudflare's build of the instance until this very code runs in the new version: only that
+// says it is live. How the build goes is read from the check Cloudflare puts on the commit.
+async function followBuild(s: Step): Promise<boolean | Wait> {
+  const { ctx, env, record, run, say, carry, into } = s;
+  if (carry.said.includes("live")) return true;
+  const commit = run.commit!;
+  const repo = new GitHubRepo(into.owner, into.name, github(ctx), ctx.fetcher);
+  const running = (await s.release()).commit;
+  // Another version than it started on: this update's, or one made from a commit without it, as when a secret is saved.
+  const live = running && (running === commit || running !== carry.before) ? await repo.contains(running, commit).catch(() => undefined) : false;
+  if (live) {
+    await once(carry, "live", () => say.done(`This instance runs ${run.ref} now (${short(running!)}).`));
+    return true;
+  }
+  const waited = env.now().getTime() - carry.mergedAt!;
+  const builds = `https://dash.cloudflare.com/${record.account}/workers/services/view/${record.script}/production/builds`;
+  const found = live === undefined ? ("unanswered" as const) : await repo.build(commit, record.script).catch((error: unknown) => {
+    console.error("reading Cloudflare's build", error);
+    return "unanswered" as const;
+  });
+
+  if (found === "unseen") {
+    await once(carry, "unseen", async () => {
+      run.link = await letItSee(ctx);
+      await say.warn("The instance cannot see how Cloudflare's build goes: its GitHub App needs Checks, read only, which is where Cloudflare says so. The build goes on without it, and this shows the new version once it runs.");
+    });
+    await say.doing("Cloudflare builds and deploys it, unseen until the new version runs");
+  } else if (found === "unanswered") {
+    await say.doing("Waiting for GitHub, which did not answer just now, to say how the build goes");
+  } else if (!found) {
+    await say.doing("Waiting for Cloudflare to start its build");
+    if (waited >= CHECK_WAIT_MS) {
+      await once(carry, "none", async () => {
+        run.link = { label: "Builds on Cloudflare", url: builds };
+        await say.warn(`Cloudflare has put no build on ${short(commit)} in ${minutes(CHECK_WAIT_MS)} minutes. It builds each push only while the Worker ${record.script} is connected to ${full(into)}, in its Settings, Build.`);
+      });
+    }
+  } else {
+    run.link = { label: "Open the build", url: found.url ?? builds };
+    if (found.status !== "completed") {
+      const started = found.status === "in_progress";
+      if (started) await once(carry, "started", () => say.done("Cloudflare started its build."));
+      await say.doing(started ? "Cloudflare is building and deploying it" : "Waiting in Cloudflare's queue for its build");
+    } else if (found.conclusion === "success") {
+      carry.builtAt ??= env.now().getTime();
+      await once(carry, "built", () => say.done(`Cloudflare built and deployed it${took(found)}.`));
+      await say.doing("Restarting onto the new version");
+      if (env.now().getTime() - carry.builtAt >= RESTART_WAIT_MS) throw new SetupError(`Cloudflare says its build of ${short(commit)} was done ${minutes(RESTART_WAIT_MS)} minutes ago, but this instance still runs the version before. Its deploy command must be \`npx wrangler deploy\`, in the Worker's Settings, Build; \`wrangler versions upload\` deploys nothing.`);
+    } else {
+      await say.doing("Cloudflare is building and deploying it");
+      if (found.said.length) run.log = found.said;
+      const how = CONCLUSIONS[found.conclusion ?? ""] ?? `ended as ${found.conclusion ?? "unknown"}`;
+      const why = found.said.length ? "What Cloudflare said of it is below" : "Cloudflare gives no reason to the instance";
+      throw new SetupError(`Cloudflare's build of ${short(commit)} ${how}, so this instance still runs the version before. ${why}; the build's log is only on its page there. Try again builds the same version once more, which is enough when Cloudflare or a download failed; when the version itself is broken, wait for a newer one.`);
+    }
+  }
+  if (waited >= BUILD_WAIT_MS) throw new SetupError(`The new version has not shown up ${minutes(BUILD_WAIT_MS)} minutes after the merge, so the instance stopped waiting; it still runs the version before. Its builds are at ${builds}.`);
+  return BUILD_LOOK;
+}
+
+function took({ startedAt, completedAt }: CloudflareBuild): string {
+  const seconds = startedAt && completedAt ? Math.round((Date.parse(completedAt) - Date.parse(startedAt)) / 1000) : 0;
+  return seconds > 0 ? ` in ${seconds >= 60 ? `${Math.floor(seconds / 60)}m ` : ""}${seconds % 60}s` : "";
+}
+
+// GitHub's page where the App's owner gives it Checks, or, once the App has it, accepts it.
+async function letItSee(ctx: AppContext): Promise<{ label: string; url: string } | undefined> {
+  const gh = github(ctx);
+  if (!gh) return undefined;
+  const check = await checkApp(gh, ctx.fetcher).catch(() => undefined);
+  if (!check) return undefined;
+  const lacks = check.app.some((p) => p.startsWith("checks"));
+  return lacks || !check.installationUrl ? { label: "Give the app Checks, read only", url: check.settings } : { label: "Accept Checks, read only", url: check.installationUrl };
+}
+
+// The instance is updated once its build machine is too: Cloudflare brings that some time after the Worker.
+async function machineOfItsOwn({ env, run, say, carry }: Step): Promise<boolean | Wait> {
+  if (!run.instance) return false;
+  if (!carry.waitingSince) await say.doing("Checking its build machine is the new version too");
+  const machine = env.builder(`check-${run.id}`);
+  const wait = await readyMachine(env, machine, say, carry, "look at it again with Update");
+  if (wait) return wait;
+  await machine.destroy().catch(() => undefined);
+  await say.done("Its build machine is this version's too, so apps can deploy.");
+  return false;
+}
