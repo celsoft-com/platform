@@ -316,23 +316,27 @@ open them on the app's page. `api GET runs` lists every run you may see, without
    queued or building at once, and what is live stays as it is. From the database migration on it is
    refused, and the deploy goes on to its end. Nothing starts a stopped one again by itself.
 2. **Build failed:** read `log`; the fix is in the app's code, its build commands, or its lockfile.
-3. **No build machine:** `api GET state` answers `machine` with the cause and fix.
-4. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
+3. **The database's password changes** on every deploy of an app with a database, once its migrations
+   end, so the address they used stops working. The app gets the new one by itself; its new database
+   connections can fail for some seconds, which the run counts. A connection string saved anywhere else
+   stops working then: read a fresh one from Neon.
+4. **No build machine:** `api GET state` answers `machine` with the cause and fix.
+5. **Resend at its limit, a missing Neon or Resend key, an address served elsewhere:** `error` names
    it and the fix.
-5. **What is wrong now:** `api GET state` answers `notices`, also at the top of every admin page until
+6. **What is wrong now:** `api GET state` answers `notices`, also at the top of every admin page until
    each is dealt with: a failed run, or something an app needs that went missing. Each has `title`,
    `problems`, the `run` that failed or is putting it right, and `button`. Read them first when
    anything seems off.
-6. **Put it right:** `api POST apps/<name>/repair`, with `{"pr":<n>}` for a preview, runs what failed
+7. **Put it right:** `api POST apps/<name>/repair`, with `{"pr":<n>}` for a preview, runs what failed
    again, or else checks everything the app needs and puts back what is missing, deploying it when only
    that does. It never deletes or replaces anything holding data; what only the person can do, such as
    restoring a deleted Neon project, the run's `error` says.
-7. **Check everything now:** `api POST check` compares the instance itself and every app with how it
+8. **Check everything now:** `api POST check` compares the instance itself and every app with how it
    should be set up, as it does by itself every 15 minutes; `api GET check` answers the checks,
    newest first, read as a deploy's run is.
-8. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
+9. **Done means checked:** every deploy ends by reading the app's setup back from Cloudflare, Neon and
    Resend. A new sending domain can take minutes to be verified; the run waits up to 30, saying so.
-9. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
+10. **Token stopped working:** `https://<instance>/admin` shows a Replace the token page; the person
    makes a new one with **Create token** and pastes it there.
 
 ### Updates
