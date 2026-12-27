@@ -33,7 +33,7 @@ export async function runChecks(ctx: AppContext, say: Say): Promise<string[]> {
     github: async () => {
       if (!ctx.secrets.GITHUB_APP) return;
       await say.doing("Checking which repos the instance's GitHub App is on");
-      if (await watchGitHubApp(ctx)) await say.warn("The instance's GitHub App is on all of its owner's repos, so nothing deploys until it is only on those it needs.");
+      if (await watchGitHubApp(ctx)) await say.warn("The instance's GitHub App is on all of its owner's repos, more than it needs; the notice on every admin page says which to pick.");
       else await say.done("The instance's GitHub App is only on the repos it was given.");
     },
     buckets: async () => {

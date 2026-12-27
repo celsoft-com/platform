@@ -353,9 +353,9 @@ open them on the app's page. `api GET runs` lists every run you may see, without
     account's sign-in. The person replaces it at `https://<instance>/admin/settings/cloudflare`:
     **Create token**, the zones apps use, **Replace**, then deletes the old one in Cloudflare. One that
     misses a zone an app has its address in is refused, naming it.
-13. **GitHub App on all repositories:** a notice says so and every deploy is refused. The person opens
-    its **Installation settings**, chooses **Only select repositories**, picks the repos it names and
-    saves; then deploy again what was refused.
+13. **GitHub App on all repositories:** a notice says so and every deploy warns of it; apps deploy as
+    before. The person opens its **Installation settings**, chooses **Only select repositories**, picks
+    the repos the notice names and saves; the notice then goes by itself.
 
 ### Updates
 

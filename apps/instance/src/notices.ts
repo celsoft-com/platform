@@ -144,7 +144,7 @@ async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice
   const check = checks.find(active);
   if (record.widened) {
     const needed = [record.repo, ...(await ctx.apps.sources()).map((s) => s.repo)].flatMap((r) => (r ? [`${r.owner}/${r.name}`] : []));
-    const problems = [`Nothing deploys until it is only on the repos it needs. In its installation settings, choose Only select repositories, pick ${needed.join(", ") || "this instance's repo"}, and save.`];
+    const problems = [`It reaches every repo of its owner, more than this instance needs. In its installation settings, choose Only select repositories, pick ${needed.join(", ") || "this instance's repo"}, and save. Apps deploy as before meanwhile.`];
     found.push({ id: "github/all", title: "The instance's GitHub App is on all repositories", problems, link: { label: "Installation settings", url: record.widened }, ...(check ? { run: check } : { button: { label: "Check again", route: "check", body: {} } }) });
   }
   for (const entry of await ctx.apps.emptying()) {

@@ -150,8 +150,8 @@ address in is refused, naming it.
 
 ## If the GitHub App is put on all repositories
 
-Every admin page says so, with a link to the App's installation settings, and nothing deploys until you
-choose **Only select repositories** there, pick the repos the page names, and save.
+Every admin page says so, with a link to the App's installation settings, until you choose **Only select
+repositories** there, pick the repos the page names, and save. Your apps deploy as before meanwhile.
 
 ## Getting back in
 
