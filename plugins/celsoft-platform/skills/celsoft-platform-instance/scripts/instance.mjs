@@ -137,19 +137,25 @@ async function withTokens(argv) {
 
   const made = [];
   async function revokeAll() {
-    for (const { worker, id } of made.splice(0)) await call("migration-tokens/revoke", { worker, id }).catch((error) => console.error(`instance: could not revoke ${id} on ${worker} (${error.message}); it expires on its own`));
+    for (const { worker, id } of made.splice(0)) {
+      console.log(`Revoking the token on ${worker}`);
+      await call("migration-tokens/revoke", { worker, id }).catch((error) => console.error(`instance: could not revoke ${id} on ${worker} (${error.message}); it expires on its own`));
+    }
   }
 
   const env = { ...process.env };
+  let making;
   for (const k of [...KEYS, "PLATFORM_INSTANCE_FILE"]) delete env[k];
   try {
     for (const spec of specs) {
+      making = spec.worker;
+      console.log(`Making a token for ${spec.worker}, as ${spec.name}${spec.ownerFrom ? `, bringing its owner over from ${spec.ownerFrom} first if it has none` : ""}`);
       const vended = await call("migration-tokens", { worker: spec.worker, ...(spec.cap ? { cap: spec.cap } : {}), ...(spec.ownerFrom ? { ownerFrom: spec.ownerFrom } : {}), ...(minutes ? { minutes } : {}) });
       made.push({ worker: vended.worker, id: vended.id });
       env[spec.name] = unseal(vended.id, vended.sealed);
     }
   } catch (error) {
-    console.error(`instance: ${error.message}`);
+    console.error(`instance: no token for ${making}: ${error.message}`);
     await revokeAll();
     process.exit(1);
   }

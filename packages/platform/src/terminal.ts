@@ -9,6 +9,25 @@ export interface Terminal {
   ask(question: string): Promise<string>;
 }
 
+// Runs one part of a command, saying it as it starts and as it ends, and how long it took.
+export type Step = <T>(what: string, work: () => Promise<T>) => Promise<T>;
+
+export const quietly: Step = (_, work) => work();
+
+export const steps = ({ log }: Pick<Terminal, "log">): Step => async (what, work) => {
+  const started = performance.now();
+  const took = () => `${((performance.now() - started) / 1000).toFixed(1)}s`;
+  log(`• ${what}`);
+  try {
+    const made = await work();
+    log(`✓ ${what} (${took()})`);
+    return made;
+  } catch (error) {
+    log(`✗ ${what}: failed after ${took()}`);
+    throw error;
+  }
+};
+
 export function processTerminal(): Terminal {
   return process.stdin.isTTY ? ttyTerminal() : stdinTerminal();
 }

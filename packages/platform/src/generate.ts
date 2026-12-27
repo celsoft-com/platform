@@ -8,6 +8,7 @@ import type { StaticPoint } from "./runtime/access.js";
 import { apiRoutes, type Endpoint } from "./runtime/endpoints.js";
 import { packageManagerAbove, packageScripts, runScript } from "./scripts.js";
 import { ensureIgnored, installSkills } from "./skills.js";
+import { quietly, type Step } from "./terminal.js";
 
 // Everything the package writes into an app lives here, gitignored: files the app's code may
 // import, and the deploy's temporary files.
@@ -20,18 +21,19 @@ export const generatedPath = (appDir: string, file: string) => join(appDir, GENE
 // on install before any value platform.jsonc takes from the environment is set. Also returns the
 // paths the Worker's pages claim, which the deploy routes to it, its static points, and whether it
 // takes files, so the deploy gives it a bucket to hold uploads in.
-export async function generate(appDir: string): Promise<{ files: string[]; pages: string[]; staticPoints: Record<string, StaticPoint>; uploads: boolean }> {
+export async function generate(appDir: string, step: Step = quietly): Promise<{ files: string[]; pages: string[]; staticPoints: Record<string, StaticPoint>; uploads: boolean }> {
   const workerFile = workerPath(await readConfigText(appDir));
   // The app's own `generate` script writes modules the Worker imports, such as content built from
   // files, so they exist before the Worker is read here; the frontend's `build` runs after.
   const own = (await packageScripts(appDir)).generate;
   if (own !== undefined) {
     if (/\bplatform\s+generate\b/.test(own)) throw new Error("the app's `generate` script runs `platform generate`, which runs that script again; give it only the app's own steps");
-    await runScript(appDir, await packageManagerAbove(appDir), "generate", "nothing was generated");
+    const manager = await packageManagerAbove(appDir);
+    await step("Running the app's own generate script", () => runScript(appDir, manager, "generate", "nothing was generated"));
   }
   await mkdir(join(appDir, GENERATED_DIR), { recursive: true });
   await ensureIgnored(appDir, `${GENERATED_DIR}/`);
-  const declared = await readApp(appDir, workerFile);
+  const declared = await step("Reading the Worker's endpoints and pages", () => readApp(appDir, workerFile));
   const routes = apiRoutes(declared.endpoints);
   const worker = "../" + workerFile.replace(/^\.\//, "").replace(/\.ts$/, ".js");
   const table = Object.fromEntries(Object.entries(routes).map(([name, route]) => [name, [route.method, route.path]]));

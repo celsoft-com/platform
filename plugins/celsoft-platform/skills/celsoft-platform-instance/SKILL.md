@@ -244,7 +244,8 @@ instance (the **old Worker**).
    that Worker, capped at `<cap>`: `manage` by default for an app of the instance, `read` for a
    Worker outside it unless named. `@<old worker>` brings the old site's owner over first, so they
    sign in as before. The tokens are revoked when the command ends and expire on their own within
-   `--minutes` (30, at most 60). The migrate command is the app's own: read its repo's docs. Run its
+   `--minutes` (30, at most 60). It prints which site it is making or revoking a token for as it goes.
+   The migrate command is the app's own: read its repo's docs. Run its
    dry run first, then the real one, and have the person check the site at its temporary address.
 3. **Move it** (super admin): `api POST apps/<name>/settings '{"address":"notes.example.com"}'` is
    refused with `takeOver`, the old Worker's name, `confirm`, the app's page with the address filled

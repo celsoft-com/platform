@@ -7,7 +7,7 @@ import { WranglerCli } from "./adapters/process.js";
 import type { Config } from "./config.js";
 import type { StaticPoint } from "./runtime/access.js";
 import { DEV_VARS_FILE, loadDevVars } from "./secrets.js";
-import type { Terminal } from "./terminal.js";
+import { steps, type Terminal } from "./terminal.js";
 import { sharedPostgres } from "./test-postgres.js";
 import { wranglerConfig } from "./wrangler-config.js";
 
@@ -54,7 +54,7 @@ export async function dev({ appDir, config, terminal, pages, staticPoints, uploa
     uploadsBucket: uploads ? `${config.name}-dev-uploads` : undefined,
     pages,
   }) as Record<string, unknown>;
-  terminal.log(`  serving at ${appUrl}; email is captured to this terminal`);
+  terminal.log(`• Starting the local Worker, to serve at ${appUrl}; email is captured to this terminal`);
   await new WranglerCli(appDir, config.worker).dev(local, { ...secrets, ...(config.auth && { BETTER_AUTH_SECRET: "local-development-only" }) }, uri);
 }
 
@@ -70,18 +70,20 @@ async function devSecrets(appDir: string, config: Config, terminal: Terminal): P
 // Migrations from the schema are written first, as `db generate` would, then applied, with the
 // access triggers, static points and page tables a deploy writes.
 async function prepareDatabase(appDir: string, config: Config, terminal: Terminal, staticPoints: Record<string, StaticPoint>): Promise<string> {
-  const server = await sharedPostgres(appDir, { tcp: true });
+  const step = steps(terminal);
+  const server = await step("Reaching the app's local Postgres, starting it when it is not running", () => sharedPostgres(appDir, { tcp: true }));
   await withClient(server, async (client) => {
     const { rowCount } = await client.query("select 1 from pg_database where datname = $1", [DEV_DATABASE]);
     if (!rowCount) await client.query(`create database ${DEV_DATABASE}`);
   });
   const uri = server.replace(/\/postgres$/, `/${DEV_DATABASE}`);
   const migrator = new DrizzleMigrator(appDir, config);
-  await migrator.generate();
-  await migrator.migrate(uri);
-  if (config.auth) await migrator.prepareAccess(uri, staticPoints);
-  await migrator.prepareTables(uri);
-  terminal.log("+ local database up to date");
+  await step("Comparing the schema with the last migration", () => migrator.generate());
+  await step("Applying new migrations to the local database", () => migrator.migrate(uri));
+  await step("Preparing the platform's own tables", async () => {
+    if (config.auth) await migrator.prepareAccess(uri, staticPoints);
+    await migrator.prepareTables(uri);
+  });
   return uri;
 }
 

@@ -219,6 +219,9 @@ describe("migration tokens", () => {
     expect(run.out).toContain("step 200 old token set no instance key");
     expect(run.code, run.out).toBe(0);
     expect(run.out).not.toMatch(/pat_/);
+    const said = ["Making a token for pages-new, as TARGET_TOKEN, bringing its owner over from pages-old", "Making a token for pages-old, as OLD_TOKEN", "step 200", "Revoking the token on pages-new", "Revoking the token on pages-old"].map((line) => run.out.indexOf(line));
+    expect(said).toEqual([...said].sort((a, b) => a - b));
+    expect(said).not.toContain(-1);
     expect(run.out.match(/Revoked migration token/g)).toHaveLength(2);
     expect(await live()).toEqual(before);
   });

@@ -8,7 +8,7 @@ import { generate } from "./generate.js";
 import { invalid, rules, scaffold, upgradeScaffold, type Answers } from "./scaffold.js";
 import { packageManager, packageScripts, startScript } from "./scripts.js";
 import { AGENT_SKILLS_DIR, installSkills } from "./skills.js";
-import type { Terminal } from "./terminal.js";
+import { steps, type Terminal } from "./terminal.js";
 
 // What each command does, given what it needs: the app's folder or its loaded config; every word
 // to the person goes through the Terminal. Nothing here deploys: the Platform Instance does that.
@@ -85,12 +85,12 @@ export const COMMANDS: { [N in Command["name"]]: Spec<N> } = {
   generate: {
     needs: "dir",
     async run(_, { appDir, terminal }) {
-      for (const file of (await generate(appDir)).files) terminal.log(`✓ ${file}`);
+      for (const file of (await generate(appDir, steps(terminal))).files) terminal.log(`✓ ${file}`);
     },
   },
   "db generate": {
     needs: "app",
-    async run(_, { appDir, config, flags }) {
+    async run(_, { appDir, config, flags, terminal }) {
       const custom = flags.custom;
       if (custom !== undefined && !/^[a-z0-9][a-z0-9_-]*$/.test(custom)) throw new UsageError("--custom takes a name of lowercase letters, digits, - and _, such as place-notes");
       if (custom !== undefined && (flags.rename || flags.create)) throw new UsageError("--custom writes an empty migration, so drizzle-kit asks nothing; drop --rename and --create");
@@ -100,14 +100,14 @@ export const COMMANDS: { [N in Command["name"]]: Spec<N> } = {
         if (!from || !to || more !== undefined) throw new UsageError(`--rename takes <old>=<new>, such as users=accounts or accounts.full_name=accounts.name; got ${flag}`);
         renames[to] = from;
       }
-      await new DrizzleMigrator(appDir, config).generate({ custom, answers: { renames, creates: flags.create ?? [] } });
+      await steps(terminal)(custom === undefined ? "Comparing the schema with the last migration" : `Writing an empty migration, ${custom}`, () => new DrizzleMigrator(appDir, config).generate({ custom, answers: { renames, creates: flags.create ?? [] } }));
     },
   },
   dev: {
     needs: "app",
     async run(_, { appDir, config, terminal }) {
       // The app's code imports the generated files, so they are fresh for every run.
-      const { pages, staticPoints, uploads } = await generate(appDir);
+      const { pages, staticPoints, uploads } = await generate(appDir, steps(terminal));
       await devWithFrontend({ appDir, config, terminal, pages, staticPoints, uploads });
     },
   },
@@ -122,6 +122,8 @@ async function devWithFrontend(input: Parameters<typeof dev>[0]): Promise<void> 
   if (!(await packageScripts(appDir)).dev) return dev(input);
   const appUrl = `http://localhost:${DEV_SERVER_PORT}`;
   const frontend = startScript(appDir, await packageManager(gitRoot(appDir) ?? appDir), "dev", { PLATFORM_WORKER_URL: DEV_URL, PLATFORM_DEV_PORT: String(DEV_SERVER_PORT) });
+  // The Worker goes on without it, so its address would otherwise look like the app's.
+  frontend.on("exit", (code) => code && input.terminal.log(`✗ The app's own dev script stopped with code ${code}, saying why above; nothing of this app is at ${appUrl}`));
   try {
     await dev({ ...input, appUrl });
   } finally {
