@@ -28,6 +28,8 @@ export interface RunRecord {
   ref: string;
   commit?: string;
   by: string;
+  // What started it, when no person did so directly: another run, or something on GitHub.
+  cause?: { what: string; run?: string; url?: string };
   state: "queued" | "running" | "done" | "failed" | "stopped";
   // The step under way, or what a queued run waits for, and since when.
   doing?: { what: string; since: string };

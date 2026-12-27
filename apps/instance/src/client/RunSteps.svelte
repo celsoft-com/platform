@@ -4,6 +4,7 @@
   import type { Snippet } from 'svelte';
   import { Badge, Button, Icon } from './lib/service-dark';
   import Report from './Report.svelte';
+  import StartedBy from './StartedBy.svelte';
   import { post, type AnyRun } from './api';
   import { active, runTone, runWord, stopRoute, when } from './runs';
 
@@ -29,7 +30,7 @@
     {#if name}<span class="mono-sm">{name}</span>{/if}
     <Badge tone={runTone(run.state)} dot>{runWord(run)}</Badge>
     {#if run.ref}<span class="mono-sm">{run.ref}{run.commit ? ` (${run.commit.slice(0, 7)})` : ''}</span>{/if}
-    <span class="body-sm dim">by {run.by}, {when(run.finishedAt ?? run.startedAt ?? run.queuedAt)}</span>
+    <span class="body-sm dim">started by <StartedBy {run} />, {when(run.finishedAt ?? run.startedAt ?? run.queuedAt)}</span>
     {#if route && stopping !== run.id}<Button size="sm" variant="danger" icon="x" onclick={() => stop(route)}>Stop</Button>{/if}
     {@render actions?.()}
   </div>

@@ -981,7 +981,7 @@ describe("connector", () => {
 
     await apps.put({ name: "notes", admins: ["carol@example.com"] } as App);
     const carol = await connected(await jwt(cf.keys!, { email: "carol@example.com" }));
-    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_log", "app_repair", "app_settings", "app_stop", "apps", "state"]);
+    expect((await rpc(carol, "tools/list")).result.tools.map((t) => t.name).sort()).toEqual(["app", "app_deploy", "app_log", "app_repair", "app_settings", "app_stop", "apps", "run", "runs", "state"]);
     expect(await rpc(carol, "tools/call", { name: "sources", arguments: {} })).toMatchObject({ result: { isError: true } });
   });
 

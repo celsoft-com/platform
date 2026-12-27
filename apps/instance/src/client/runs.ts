@@ -39,6 +39,23 @@ export function stopRoute(run: AnyRun): string | undefined {
   return run.kind === "update" && !run.clone ? `sources/${run.source}/stop` : undefined;
 }
 
+// What a run is, of what: its name in the list of every run, and on its own page.
+export function runTitle(run: AnyRun): string {
+  if (run.kind === "update") return run.converging ? what(run) : `${what(run)} of ${run.instance ? "this instance" : run.source}`;
+  if (!("target" in run) || run.kind === "retire") return what(run);
+  const name = run.target.kind === "preview" ? `${run.app}'s preview ${run.target.pr}` : run.app;
+  return { deploy: `Deploy of ${name}`, check: `Setup check of ${name}`, cleanup: `Cleanup of ${name}`, remove: `Removal of ${name}`, owner: `Owner reset of ${name}` }[run.kind];
+}
+
+export const STATE_WORD = { queued: "Waiting", running: "Running", done: "Done", failed: "Failed", stopped: "Stopped" } as const;
+
+export const runPath = (id: string) => `/admin/runs/${id}`;
+
+export function took(run: RunRecord): string {
+  const seconds = run.startedAt && run.finishedAt ? Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000) : 0;
+  return seconds < 1 ? "" : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
 export function runWord(run: AnyRun): string {
   return `${what(run)} ${run.state}`;
 }

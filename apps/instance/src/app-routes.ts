@@ -13,7 +13,9 @@ import { ownerTargets, resetOwner } from "./owner.ts";
 import type { Release } from "./release.ts";
 import { Resend } from "./resend.ts";
 import { retirable, retire, type RetireEnv } from "./retire.ts";
+import { causeFor } from "./run-list.ts";
 import { active, Reporter, type Say, type Wait } from "./runs.ts";
+import { causeOf } from "./updates.ts";
 import { ADMIN_PATH, EMAIL, type InstanceRecord, type Viewer } from "./setup.ts";
 
 export interface AppContext extends Context {
@@ -354,7 +356,7 @@ export async function appRoute(request: Request, route: string, who: Viewer, ctx
       ...(auth ? { owner: firstOwner(app) } : {}),
       ownerTargets: ownerTargets(app),
       build: build(app.build),
-      runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse(),
+      runs: (await ctx.apps.runs(app.name)).filter((r) => manages(who) || r.kind !== "retire").reverse().map((r) => causeFor(who, r)),
       // Write-only: only whether each is set.
       secrets: secretNames.map((s) => ({ name: s, set: Boolean(declared[s]) })),
       installed,
@@ -694,24 +696,30 @@ export async function githubEvent(ctx: AppContext, event: string | null, payload
   const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);
   if (!source) return;
   const apps = (await ctx.apps.list()).filter((a) => a.source === source.name && !a.removing);
+  const updates = event === "push" ? await ctx.apps.updates(source.name) : [];
   // The merge of an update someone stopped deploys nothing, though GitHub tells of its push after.
-  if (event === "push" && (await ctx.apps.updates(source.name)).some((u) => u.commit === payload.after && (u.stopping || u.state === "stopped"))) return;
+  if (updates.some((u) => u.commit === payload.after && (u.stopping || u.state === "stopped"))) return;
+  const repoUrl = `https://github.com/${source.repo.owner}/${source.repo.name}`;
+  // The push an update of the Source made, which GitHub may tell of before the update knows its commit.
+  const update = updates.find(active);
+  const merging = update && (update.commit ? update.commit === payload.after : payload.sender?.type === "Bot") ? update : undefined;
   for (const app of apps) {
     if (event === "push" && payload.ref === `refs/heads/${source.repo.defaultBranch}` && payload.after && !payload.deleted) {
       const runs = await ctx.apps.runs(app.name);
       if (runs.some((r) => r.kind === "deploy" && r.state !== "failed" && r.commit === payload.after)) continue;
-      await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, `push by ${payload.pusher?.name ?? "someone"}`, payload.after), ctx.self.host);
+      const cause = merging ? causeOf(merging) : { what: `a push to ${source.name} by ${payload.pusher?.name ?? "someone"}`, url: `${repoUrl}/commit/${payload.after}` };
+      await ctx.apps.enqueue({ ...newRun(app.name, "deploy", { kind: "prod" }, source.repo.defaultBranch, `push by ${payload.pusher?.name ?? "someone"}`, payload.after), cause }, ctx.self.host);
     }
     if (event === "pull_request") {
       const pr = payload.number as number;
       const sameRepo = payload.pull_request?.head?.repo?.id === repoId;
       if (["opened", "synchronize", "reopened"].includes(payload.action) && sameRepo) {
-        await ctx.apps.enqueue(newRun(app.name, "deploy", { kind: "preview", pr }, payload.pull_request.head.ref, `pull request ${pr}`, payload.pull_request.head.sha), ctx.self.host);
+        await ctx.apps.enqueue({ ...newRun(app.name, "deploy", { kind: "preview", pr }, payload.pull_request.head.ref, `pull request ${pr}`, payload.pull_request.head.sha), cause: { what: `pull request ${pr}`, url: `${repoUrl}/pull/${pr}` } }, ctx.self.host);
       }
       // One whose deploy failed or is still going has made things too, though it is no preview yet.
       const has = payload.action === "closed" && (app.previews.includes(pr) || (await ctx.apps.runs(app.name)).some((r) => r.target.kind === "preview" && r.target.pr === pr));
       if (has) {
-        await ctx.apps.enqueue(newRun(app.name, "cleanup", { kind: "preview", pr }, payload.pull_request?.head?.ref ?? "", `pull request ${pr} closed`), ctx.self.host);
+        await ctx.apps.enqueue({ ...newRun(app.name, "cleanup", { kind: "preview", pr }, payload.pull_request?.head?.ref ?? "", `pull request ${pr} closed`), cause: { what: `closing pull request ${pr}`, url: `${repoUrl}/pull/${pr}` } }, ctx.self.host);
       }
     }
   }

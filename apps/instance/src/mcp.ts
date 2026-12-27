@@ -91,6 +91,21 @@ export const TOOLS: Record<string, Tool> = {
       return { run: run.id, untrusted: UNTRUSTED, log: `<untrusted-build-log>\n${(run.log ?? []).join("\n").replaceAll("</untrusted-build-log>", "")}\n</untrusted-build-log>` };
     },
   },
+  runs: {
+    description: "Every run you may see, those under way first, then the newest: deploys, previews, checks, updates and the instance's own. Each has what started it (cause, or by), the step under way or what a queued one waits for in doing, and what stopped it. run gives one with its steps.",
+    input: z.object({}),
+    roles: ALL,
+    route: () => ["GET", "runs"],
+    page: () => `${ADMIN_PATH}/runs`,
+  },
+  run: {
+    description: "One run by its id, with its steps; an update's also has deploys, each app's own run, and updates, the Sources' updates that go with the instance's. A build's log is left out; app_log gives it.",
+    input: z.object({ run: z.string().describe("The run's id, from the runs tool") }),
+    roles: ALL,
+    route: (a) => ["GET", `runs/${seg(a.run)}`],
+    page: (a) => `${ADMIN_PATH}/runs/${seg(a.run)}`,
+    answer: (a) => (a.run ? { ...a, run: unloggedUpdate(a.run as UpdateAnswer), ...(Array.isArray(a.updates) ? { updates: a.updates.map(unloggedUpdate) } : {}) } : a),
+  },
   app_inspect: {
     description: "What an app on a Source needs, read from its platform.jsonc: needs, warnings, the account's zones for its address, a suggested name, and for an app that sends email the domains it may send from.",
     input: z.object({ source, dir: z.string().default("").describe("The app's folder in the repo; empty when it is at the root") }),

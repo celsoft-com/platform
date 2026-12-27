@@ -306,7 +306,10 @@ AI clients that sign in to the app with OAuth; a preview's is `https://pr-<n>.<a
 `runs`, newest first: `state` (`queued`, `running`, `done`, `failed`, `stopped`), `done` (each step it
 finished), `doing` (the step under way, and since when), `warnings`, `error` (the sentence that
 stopped it) and `stopped` (the step it stopped), `stoppedBy` (who stopped it, when someone did), `log` (the build's last lines, when
-the build failed) and `url`. The person sees the same at `https://<instance>/admin/apps/<name>`.
+the build failed), `url`, and `cause` (what started it, when no person did so directly: `what`, with the
+`run` or `url` it links to). The person sees each run at `https://<instance>/admin/runs/<id>`, and lines that
+open them on the app's page. `api GET runs` lists every run you may see, without its steps, and
+`api GET runs/<id>` gives one with them.
 
 1. **Deploy again:** `api POST apps/<name>/deploy` deploys the Source's default branch.
    **Stop one:** `api POST apps/<name>/stop '{"run":"<id>"}'`, or Stop on the run, ends a deploy that is
@@ -429,6 +432,7 @@ The instance's own pages, for claude.ai and for anything only a person does:
 | Lost sign-in email | `https://<instance>/reset` |
 | Apps, and Add app | `https://<instance>/admin` |
 | One app: runs, settings, secrets, owner, remove | `https://<instance>/admin/apps/<name>` |
+| Runs: every one, and one with its steps | `https://<instance>/admin/runs`, `/admin/runs/<id>` |
 | Sources: adopt, update, remove | `https://<instance>/admin/sources` |
 | Settings: cloudflare, github, database, email, admins, addresses, agents, connectors | `https://<instance>/admin/settings/<category>` |
 
@@ -440,6 +444,8 @@ Every route is under `https://<instance>/agent/api/`; `scripts/instance.mjs api`
 | --- | --- |
 | `GET state` | Who you act as, what is wrong now (`notices`), the build machine, setup |
 | `GET apps` | Apps you see, with each one's last run, and `emptying`, buckets still to be deleted |
+| `GET runs` | Every run you may see, those under way first, without its steps |
+| `GET runs/<id>` | One run with its steps, and an update's parts: `deploys`, and `updates` of Sources |
 | `POST apps/inspect` `{source, dir}` | What an app on a Source needs |
 | `POST apps/add` `{source, dir, name, address, sendFrom, build}` | Add an app and deploy it |
 | `GET apps/<name>` | One app and its runs, or `removed`, the run that removed it |
@@ -479,6 +485,8 @@ GitHub's errors are written by others.
 | `apps` | `GET apps` | everyone |
 | `app` `{name}` | `GET apps/<name>` | everyone |
 | `app_log` `{name, run}` | `GET apps/<name>` | everyone |
+| `runs` | `GET runs` | everyone |
+| `run` `{run}` | `GET runs/<id>` | everyone |
 | `app_inspect` `{source, dir}` | `POST apps/inspect` | platform admins |
 | `app_add` `{source, dir, name, address, sendFrom, build}` | `POST apps/add` | platform admins |
 | `app_settings` `{name, address, sendFrom, build}` | `POST apps/<name>/settings` | everyone |

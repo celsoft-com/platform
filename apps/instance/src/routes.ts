@@ -14,6 +14,7 @@ import { revoke as revokeMigrationToken, vend, type MigrationEnv } from "./migra
 import { Neon } from "./neon.ts";
 import { notices } from "./notices.ts";
 import { RELEASE_ASSET } from "./release.ts";
+import { runsRoute } from "./run-list.ts";
 import { Resend } from "./resend.ts";
 import { instanceView, sourceRoute, sourceRows } from "./source-routes.ts";
 import { githubCreated, githubInstalled, keyRuns, neon, replaceToken, resend, submitReservation } from "./setup-routes.ts";
@@ -299,6 +300,10 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
 
   // Every page reads it again and again, so it asks no one but the instance's own storage.
   if (route === "notices" && request.method === "GET") return json({ notices: await notices(ctx, record, who), now: new Date().toISOString() });
+  if ((route === "runs" || route.startsWith("runs/")) && request.method === "GET") {
+    const found = await runsRoute(ctx, record, who, route.slice("runs/".length));
+    return found ? json(found) : json({ error: "There is no such run, or it is one you do not see." }, 404);
+  }
   const kind = INSTANCE_RUNS.find((k) => k === route);
   if (kind) {
     if (who.role === "app") return json({ error: "Only the super admin and platform admins see the instance's own checks." }, 403);

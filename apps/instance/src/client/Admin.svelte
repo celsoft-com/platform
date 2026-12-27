@@ -13,6 +13,7 @@
   import AddApp from './AddApp.svelte';
   import AppPage from './AppPage.svelte';
   import Sources from './Sources.svelte';
+  import Runs from './Runs.svelte';
   import { InstanceSettings } from './settings';
   import { get, LOOKS_MISSED, post, type AnyRun, type Build, type Notice, type SourceRow, type StepResult } from './api';
 
@@ -74,7 +75,7 @@
   // app's page), Sources, or a category of Settings.
   let current = $state(path);
   const appName = $derived(/^\/admin\/apps\/([^/]+)$/.exec(current)?.[1]);
-  const section = (at: string) => (at.startsWith('/admin/sources') ? 'sources' : at.startsWith('/admin/settings') ? 'settings' : 'apps');
+  const section = (at: string) => (at.startsWith('/admin/sources') ? 'sources' : at.startsWith('/admin/runs') ? 'runs' : at.startsWith('/admin/settings') ? 'settings' : 'apps');
   let active = $state(section(path));
   // A phone has no room for the Sidebar's labels, so it always shows the icon rail; elsewhere the width chosen is kept.
   const phone = new MediaQuery('max-width: 600px');
@@ -89,6 +90,14 @@
     current = location.pathname;
     active = section(current);
   });
+  // A link to a run opens it here, without loading the page again; a new tab still can.
+  function follows(event: MouseEvent) {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const to = (event.target as Element).closest?.('a')?.getAttribute('href');
+    if (!to?.startsWith('/admin/runs/')) return;
+    event.preventDefault();
+    go(to);
+  }
   // What GitHub's answer to Adopt a Source made, shown on Sources.
   let adopted = $state<StepResult & { doing?: { what: string; since: string } }>();
   // An agent's approval link: who asks, when and from where. The page never shows the code: the admin
@@ -268,6 +277,8 @@
   }
 </script>
 
+<svelte:document onclick={follows} />
+
 {#if failed || !state}
   <main class="page">
     <section class="sd-panel card">
@@ -395,6 +406,7 @@
           items: [
             { id: 'apps', label: 'Apps', icon: 'box' },
             ...(state.viewer.role !== 'app' ? [{ id: 'sources', label: 'Sources', icon: 'git-fork' }] : []),
+            { id: 'runs', label: 'Runs', icon: 'rocket' },
             ...(state.viewer.role === 'super' ? [{ id: 'settings', label: 'Settings', icon: 'settings' }] : []),
           ],
         },
@@ -409,7 +421,7 @@
     <!-- The kit stacks its setting rows when the sd-settings-main around them is narrow. -->
     <main class="content sd-settings-main">
       <header class="topbar">
-        <h1 class="title">{{ apps: 'Apps', sources: 'Sources', settings: 'Settings' }[active]}</h1>
+        <h1 class="title">{{ apps: 'Apps', sources: 'Sources', runs: 'Runs', settings: 'Settings' }[active]}</h1>
         <span class="body-sm who">{state.viewer.email}, {{ super: 'super admin', platform: 'platform admin', app: 'app admin' }[state.viewer.role]}</span>
       </header>
       <div class="body-area">
@@ -428,7 +440,9 @@
             />
           </div>
         {:else if active === 'sources'}
-          {#key adopted}<Sources {go} returned={adopted} />{/key}
+          {#key adopted}<Sources returned={adopted} />{/key}
+        {:else if active === 'runs'}
+          {#key current}<Runs id={/^\/admin\/runs\/([\w-]+)$/.exec(current)?.[1]} updatesInstance={state.viewer.role === 'super'} {go} />{/key}
         {:else if current === '/admin/apps/new'}
           <AddApp {go} />
         {:else if appName}

@@ -37,6 +37,10 @@ export interface Update extends RunRecord {
   blamed?: true;
   // Where a person goes about it: the build, or what lets the instance see it.
   link?: { label: string; url: string };
+  // Cloudflare's list of builds, while the instance can't see which is this one's.
+  builds?: string;
+  // The updates of Sources that go with the instance's, whose apps they deploy; `started` ones it queued itself.
+  sources?: { source: string; update: string; started?: true }[];
 }
 
 export interface Carry {
@@ -57,9 +61,8 @@ export interface Carry {
   current?: string[];
   // Whether what is checked at the end is listed in the run's deploys.
   listed?: true;
-  // When that was, and the updates of Sources that go with it, whose apps they deploy.
+  // When that was.
   since?: number;
-  sources?: { source: string; update: string; started?: true }[];
 }
 
 export interface UpdateProgress extends Place<Carry> {
@@ -123,13 +126,13 @@ export async function gitInput(ctx: AppContext, { from, into, found, base, by }:
 }
 
 // Queues an update of a Source, or answers with the one already under way, so asking twice updates once.
-export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging?: string): Promise<{ update: Update; already: boolean }> {
+export async function queueUpdate(ctx: AppContext, source: string, by: string, ref: string, instance: boolean, converging?: string, cause?: RunRecord["cause"]): Promise<{ update: Update; already: boolean }> {
   const last = (await ctx.apps.updates(source)).at(-1);
   // One that only brings the apps along never stands in for an update asked for, which goes after it.
   if (last && active(last) && (converging || !last.converging)) return { update: last, already: true };
   // One stopped after its merge left Cloudflare's build going, so there is nothing to build again.
   const again = last?.state === "failed" ? (last.commit ?? last.again) : last?.state === "stopped" && !last.commit ? last.again : undefined;
-  const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}) };
+  const update: Update = { ...fresh(source, by, ref), ...(instance ? { instance: true } : {}), ...(converging ? { converging } : {}), ...(again ? { again } : {}), ...(cause ? { cause } : {}) };
   await ctx.apps.enqueueUpdate(update, ctx.self.host);
   return { update, already: false };
 }
@@ -148,6 +151,9 @@ export async function waitsFor(ctx: AppContext, record: InstanceRecord, run: Run
   const update = source && (await first(source));
   return update && !update.clone && !update.deploys ? `Waiting for the update of ${source}` : undefined;
 }
+
+// What the runs an update starts say started them.
+export const causeOf = (update: Update): NonNullable<RunRecord["cause"]> => ({ what: update.instance ? (update.converging ? "the check of every app" : "the update of this instance") : `the update of ${update.source}`, run: update.id });
 
 const fresh = (source: string, by: string, ref: string): Update => ({ id: `${Date.now().toString(36)}-${random(4)}`, kind: "update", source, ref, by, state: "queued", done: [], warnings: [], queuedAt: new Date().toISOString() });
 
@@ -207,7 +213,7 @@ export async function updateStopped({ ctx, env, release }: UpdateEnv, run: Updat
   if (run.commit) run.done.push(`What was merged into ${run.source} stays merged; no app is deployed with it by this update any more.`);
   if (run.instance && run.commit && !carry.said.includes("live")) run.done.push("Cloudflare builds the instance's new version by itself, which the instance cannot stop, so this instance runs it once that is done.");
   // Each clears up after itself in turn, stopping its own deploys.
-  for (const { source, update, started } of carry.sources ?? []) {
+  for (const { source, update, started } of run.sources ?? []) {
     if (!started) continue;
     const answer = await ctx.apps.stopUpdate(source, update, run.stoppedBy!).catch((error: unknown) => {
       console.error(`stopping the update of ${source}`, error);
@@ -360,7 +366,7 @@ async function merge(s: Step): Promise<boolean> {
     await say.done(`${target} already has ${version}${apps.length && !behind.length ? ", and every app on it runs it" : ""}.`);
     for (const { name } of behind) {
       if ((await prodRuns(ctx, name)).some((r) => active(r) && r.commit === run.commit)) continue;
-      await ctx.apps.enqueue(newRun(name, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), ctx.self.host);
+      await ctx.apps.enqueue({ ...newRun(name, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), cause: causeOf(run) }, ctx.self.host);
       await say.done(`Queued a deploy of ${name}, which does not run it yet.`);
     }
   }
@@ -433,7 +439,7 @@ async function followDeploys({ ctx, env, run, say, carry, into }: Step): Promise
   run.deploys = deploys;
   if (waiting.length && env.now().getTime() - carry.mergedAt! >= PUSH_WAIT_MS) {
     for (const app of waiting) {
-      await ctx.apps.enqueue(newRun(app, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), ctx.self.host);
+      await ctx.apps.enqueue({ ...newRun(app, "deploy", { kind: "prod" }, into.defaultBranch, run.by, run.commit), cause: causeOf(run) }, ctx.self.host);
       await say.done(`GitHub had not told the instance of the push in ${PUSH_WAIT_MS / 1000} seconds, so ${app}'s deploy was queued here.`);
     }
     return DEPLOY_LOOK;
@@ -475,6 +481,7 @@ async function followBuild(s: Step): Promise<boolean | Wait> {
   if (found === "unseen") {
     await once(carry, "unseen", async () => {
       run.link = await letItSee(ctx);
+      run.builds = builds;
       await say.warn("The instance cannot see how Cloudflare's build goes: its GitHub App needs Checks, read only, which is where Cloudflare says so. The build goes on without it, and this shows the new version once it runs.");
     });
     await say.doing("Cloudflare builds and deploys it, unseen until the new version runs");
@@ -490,6 +497,7 @@ async function followBuild(s: Step): Promise<boolean | Wait> {
     }
   } else {
     run.link = { label: "Open the build", url: found.url ?? builds };
+    delete run.builds;
     if (found.status !== "completed") {
       const started = found.status === "in_progress";
       if (started) await once(carry, "started", () => say.done("Cloudflare started its build."));
@@ -549,12 +557,12 @@ export const releaseId = (release: Release) => release.commit ?? release.machine
 
 // The updates of Sources an update of the instance brings in, so that their apps deploy once, on both: those
 // with a newer version waiting, and those under way. One that only brings the apps along starts none.
-async function sourcesToo({ ctx, run }: Step): Promise<NonNullable<Carry["sources"]>> {
-  const found: NonNullable<Carry["sources"]> = [];
+async function sourcesToo({ ctx, run }: Step): Promise<NonNullable<Update["sources"]>> {
+  const found: NonNullable<Update["sources"]> = [];
   for (const { name, available, cloning } of await ctx.apps.sources()) {
     if (cloning) continue;
     const going = (await ctx.apps.updates(name)).find(active);
-    const update = going ?? (available && !run.converging ? (await queueUpdate(ctx, name, run.by, available.ref, false)).update : undefined);
+    const update = going ?? (available && !run.converging ? (await queueUpdate(ctx, name, run.by, available.ref, false, undefined, causeOf(run))).update : undefined);
     if (update) found.push({ source: name, update: update.id, ...(going ? {} : { started: true }) });
   }
   return found;
@@ -573,7 +581,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
     const due = [...apps.values()].filter((a) => run.instance || carry.current?.includes(a.name)).sort((a, b) => Number(b.name === first) - Number(a.name === first) || a.name.localeCompare(b.name));
     const checks = due.flatMap((a) => targetsOf(a).map((t) => ({ app: a.name, ...(t.kind === "preview" ? { pr: t.pr } : {}), check: true as const })));
     carry.since = env.now().getTime();
-    if (run.instance) carry.sources = await sourcesToo(s);
+    if (run.instance) run.sources = await sourcesToo(s);
     run.deploys = [...(run.deploys ?? []), ...checks];
     carry.listed = true;
     if (run.instance) await ctx.store.change({ kind: "set", fields: { convergedOn: releaseId(await s.release()) } });
@@ -582,7 +590,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
 
   const updating: string[] = [];
   const unmerged: string[] = [];
-  for (const { source, update } of carry.sources ?? []) {
+  for (const { source, update } of run.sources ?? []) {
     const found = (await ctx.apps.updates(source)).find((u) => u.id === update);
     if (active(found)) updating.push(source);
     else if (found?.state === "failed" && !found.blamed) unmerged.push(source);
@@ -616,7 +624,7 @@ async function converge(s: Step): Promise<boolean | Wait> {
     else if (target.kind === "prod" && updating.includes(app.source)) left = true;
     else if (checking.length + deploying.length >= AT_ONCE || (first && checking.includes(first))) left = true;
     else {
-      const check = await newCheck(ctx, app, target, run.by);
+      const check = { ...(await newCheck(ctx, app, target, run.by)), cause: causeOf(run) };
       await ctx.apps.enqueue(check, ctx.self.host);
       entry.run = entry.started = check.id;
       checking.push(name);

@@ -37,6 +37,8 @@ export interface RunRecord {
   ref: string;
   commit?: string;
   by: string;
+  // What started it, when no person did so directly: another run, or something on GitHub.
+  cause?: { what: string; run?: string; url?: string };
   state: "queued" | "running" | "done" | "failed" | "stopped";
   // The step under way, and since when, by the instance's clock.
   doing?: { what: string; since: string };
@@ -70,6 +72,8 @@ export interface RunView extends RunRecord {
 export interface UpdateView extends RunRecord {
   kind: "update";
   source: string;
+  // The instance's own Source.
+  instance?: true;
   // Each app's deploy, or the check that brings it, or a preview of it, along.
   deploys?: { app: string; pr?: number; run?: RunView }[];
   // Clones the upstream into the Source's new repo.
@@ -77,6 +81,8 @@ export interface UpdateView extends RunRecord {
   // Only brings every app to the version the instance runs already.
   converging?: string;
   link?: { label: string; url: string };
+  // Cloudflare's list of builds, while the instance can't see which is this one's.
+  builds?: string;
   // Set when it takes up what a failed update before it merged.
   again?: string;
 }

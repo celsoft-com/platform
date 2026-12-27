@@ -1,8 +1,9 @@
-<!-- One app: where it is, deploying it, its secrets and settings, its runs, and removing it. -->
+<!-- One app: where it is, deploying it, its secrets and settings, its runs, each a line that opens it, and removing it. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { Button, Dialog, Field, Icon, PropertyList, Switch } from './lib/service-dark';
   import Report from './Report.svelte';
+  import RunLines from './RunLines.svelte';
   import RunSteps from './RunSteps.svelte';
   import { heard, instanceTime } from './clock.svelte';
   import { get, LOOKS_MISSED, post, type AppRow, type RunView, type StepResult } from './api';
@@ -228,15 +229,7 @@
   <section class="sd-panel">
     <div class="sd-panel-head"><h2 class="sd-panel-title">Runs</h2></div>
     {#if !page.runs.length}<p class="sd-list-empty">No runs yet.</p>{/if}
-    {#each page.runs as run (run.id)}
-      <div class="sd-stack run">
-        <RunSteps {run}>
-          {#snippet actions()}
-            {#if run.url && run.state === 'done'}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(run.url, '_blank', 'noopener')}>Open</Button>{/if}
-          {/snippet}
-        </RunSteps>
-      </div>
-    {/each}
+    <RunLines runs={page.runs} />
   </section>
 
   {#if page.secrets.length && !page.app.removing}
@@ -359,5 +352,4 @@
   .note { margin: 0; color: var(--ink-200); }
   .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
   .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-  .run + .run { border-top: 1px solid var(--line-100); }
 </style>

@@ -3,12 +3,13 @@
   import { onDestroy } from 'svelte';
   import { Badge, Button, Dialog, Field, Icon } from './lib/service-dark';
   import Report from './Report.svelte';
+  import RunLines from './RunLines.svelte';
   import RunSteps from './RunSteps.svelte';
   import { heard } from './clock.svelte';
   import { active, recent, when } from './runs';
   import { get, LOOKS_MISSED, post, type InstanceRunView, type SourceRow, type StepResult, type UpdateView } from './api';
 
-  let { go, returned }: { go: (path: string) => void; returned?: StepResult & { doing?: { what: string; since: string } } } = $props();
+  let { returned }: { returned?: StepResult & { doing?: { what: string; since: string } } } = $props();
 
   interface Inspected {
     repo: { owner: string; name: string; private: boolean; defaultBranch: string };
@@ -216,21 +217,12 @@
             <RunSteps run={last} mayStop={!s.instance || canAdopt}>
               {#snippet actions()}
                 {#if last.link}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.link!.url, '_blank', 'noopener')}>{last.link.label}</Button>{/if}
+                {#if last.builds}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.builds, '_blank', 'noopener')}>Builds on Cloudflare</Button>{/if}
                 {#if s.instance && restarted}<Button size="sm" icon="refresh-cw" onclick={() => location.reload()}>Reload for its new pages</Button>{/if}
               {/snippet}
             </RunSteps>
             {#if missed && active(last)}<p class="body-sm dim">The instance did not answer just now; asking again.</p>{/if}
-            {#each last.deploys ?? [] as d (`${d.app}/${d.pr ?? ''}`)}
-              {@const name = d.pr === undefined ? d.app : `${d.app}, preview ${d.pr}`}
-              {#snippet open()}<Button size="sm" variant="quiet" icon="box" onclick={() => go(`/admin/apps/${d.app}`)}>App page</Button>{/snippet}
-              <div class="deploy">
-                {#if d.run}
-                  <RunSteps run={d.run} {name} actions={open} />
-                {:else}
-                  <div class="row left"><span class="mono-sm">{name}</span><span class="body-sm dim">{active(last) ? 'Not started yet.' : 'Its run is on its page.'}</span>{@render open()}</div>
-                {/if}
-              </div>
-            {/each}
+            <RunLines runs={(last.deploys ?? []).flatMap((d) => d.run ?? [])} />
           </div>
         {/if}
         </div>
@@ -279,7 +271,6 @@
   .source:last-child { border-bottom: 0; }
   .source > .setting { border-bottom: 0; }
   .update { display: flex; flex-direction: column; gap: var(--space-4); padding: 0 0 var(--space-4); }
-  .deploy { padding-left: var(--space-4); border-left: 1px solid var(--line-100); }
   .dim { margin: 0; color: var(--ink-300); }
   .pad { padding: var(--space-4); margin: 0; }
   .note { margin: 0; color: var(--ink-200); }
