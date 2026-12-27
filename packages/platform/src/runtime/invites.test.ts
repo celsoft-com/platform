@@ -180,6 +180,20 @@ describe("Invite-only sign-up", () => {
     });
   });
 
+  it("I12: on a preview, capturing email, a sign-up gets no session before its address is confirmed, and the log holds no link", async () => {
+    const shared = address();
+    await pool.query(`insert into access_point (id) values ($1) on conflict do nothing`, ["doc-i12"]);
+    await pool.query(`insert into access_grant (point_id, email, level) values ($1, $2, 1)`, ["doc-i12", shared]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const made = await signUp(shared, { DEPLOY_TARGET: "preview", BETTER_AUTH_SECRET: "preview-secret-preview-secret-1234" });
+    const captured = () => log.mock.calls.map((c) => c.map(String).join(" ")).filter((l) => l.includes(shared));
+    const lines = await vi.waitFor(() => (expect(captured()).not.toEqual([]), captured())).finally(() => log.mockRestore());
+    expect(made.status).toBe(200);
+    expect(made.body.token).toBeNull();
+    expect(made.cookie).not.toContain("session_token");
+    expect(lines).toEqual([`[email captured] to=${shared} subject="Confirm your email"`]);
+  });
+
   it("I8: the invitations screen is served, and sign-up fills in the invited address", async () => {
     const screen = await send("/invites");
     expect(screen.status).toBe(200);
