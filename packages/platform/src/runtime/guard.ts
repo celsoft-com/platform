@@ -79,6 +79,9 @@ const LIMITED: Record<string, "email and ip" | "email" | "ip"> = {
   [`${AUTH_PATH}/send-verification-email`]: "email",
   [`${AUTH_PATH}/api-key/create`]: "ip",
   [`${AUTH_PATH}/oauth2/consent`]: "ip",
+  [`${AUTH_PATH}/change-password`]: "ip",
+  // Better Auth marks this one for the server's use, yet still answers it to anyone signed in.
+  [`${AUTH_PATH}/verify-password`]: "ip",
   [`${AUTH_PATH}/reset-password`]: "ip",
   [`${AUTH_PATH}/sign-up/email`]: "ip",
 };

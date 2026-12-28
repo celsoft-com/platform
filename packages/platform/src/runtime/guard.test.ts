@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isForged, limitBody, sentByHtml } from "./guard.js";
+import { isForged, limitBody, rateLimited, sentByHtml } from "./guard.js";
 
 const forged = (path: string, headers: Record<string, string>, method = "POST") => {
   const request = new Request(`https://app.test${path}`, { method, headers, ...(method !== "GET" && { body: "{}" }) });
@@ -88,5 +88,26 @@ describe("body limits", () => {
     expect(await limitBody(get, 10)).toBe(get);
     const small = new Request("https://app.test/api/x", { method: "POST", headers: { "content-length": "2" }, body: "{}" });
     expect(await limitBody(small, 10)).toBe(small);
+  });
+});
+
+describe("routes that take the signed-in person's password again", () => {
+  const limiter = (limit: number) => {
+    const counts = new Map<string, number>();
+    return {
+      limit: async ({ key }: { key: string }) => {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return { success: counts.get(key)! <= limit };
+      },
+    };
+  };
+
+  it.each(["/api/auth/api-key/create", "/api/auth/oauth2/consent", "/api/auth/change-password", "/api/auth/verify-password"])("%s takes ten tries a minute from one client, whatever the body says", async (path) => {
+    const auth = limiter(10);
+    const refused = (ip: string, email: string) =>
+      rateLimited(new Request(`https://app.test${path}`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify({ email }) }), path, auth, limiter(100));
+    for (let i = 0; i < 10; i++) expect(await refused("198.51.100.1", `${i}@example.com`)).toBe(false);
+    expect(await refused("198.51.100.1", "another@example.com")).toBe(true);
+    expect(await refused("198.51.100.2", "0@example.com")).toBe(false);
   });
 });
