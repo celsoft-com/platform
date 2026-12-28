@@ -66,7 +66,7 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const build = (ctx: Context) => ({ version: ctx.self.version, deployedAt: ctx.self.deployedAt });
 
 export async function handle(request: Request, ctx: Context): Promise<Response> {
-  return secured(await route(request, ctx));
+  return secured(await route(request, ctx), new URL(request.url).pathname);
 }
 
 async function route(request: Request, ctx: Context): Promise<Response> {
@@ -189,9 +189,12 @@ const SECURITY_HEADERS = {
   "strict-transport-security": "max-age=31536000",
 };
 
-function secured(response: Response): Response {
+// No window that opened a page keeps a hold on it, except the connector sign-in page: it takes and
+// shows no secret, and a client that opened it in a popup may wait for window.opener on its callback.
+function secured(response: Response, pathname: string): Response {
   const headers = new Headers(response.headers);
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
+  headers.set("cross-origin-opener-policy", pathname === "/admin/connect" ? "unsafe-none" : "same-origin");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

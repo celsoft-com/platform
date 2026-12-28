@@ -261,10 +261,18 @@ describe("unclaimed", () => {
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       expect(response.headers.get("x-frame-options")).toBe("DENY");
       expect(response.headers.get("referrer-policy")).toBe("strict-origin");
+      expect(response.headers.get("cross-origin-opener-policy")).toBe("same-origin");
       expect(response.headers.get("strict-transport-security")).toContain("max-age=");
     }
     for (const directive of ["frame-ancestors 'none'", "script-src 'self'", "connect-src 'self'", "form-action 'self' https://github.com", "base-uri 'none'", "object-src 'none'"]) expect(CONTENT_SECURITY_POLICY).toContain(directive);
     expect(CONTENT_SECURITY_POLICY).not.toMatch(/script-src[^;]*unsafe/);
+  });
+
+  test("the connector sign-in page keeps the window that opened it, which a client's callback may wait for", async () => {
+    const pages = { fetch: async () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) };
+    const response = await handle(new Request(`https://${HOST}/admin/connect?client_id=c`), context({ assets: pages }));
+    expect(response.headers.get("cross-origin-opener-policy")).toBe("unsafe-none");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
   });
 });
 
