@@ -260,7 +260,6 @@
               {#snippet actions()}
                 {#if canAdopt && waits(s) && !last.stopping}<Button size="sm" icon="refresh-cw" onclick={() => (pressing = last)}>Update without waiting</Button>{/if}
                 {#if last.link}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.link!.url, '_blank', 'noopener')}>{last.link.label}</Button>{/if}
-                {#if last.builds}<Button size="sm" variant="quiet" icon="link" onclick={() => void window.open(last.builds, '_blank', 'noopener')}>Builds on Cloudflare</Button>{/if}
                 {#if s.instance && restarted}<Button size="sm" icon="refresh-cw" onclick={() => location.reload()}>Reload for its new pages</Button>{/if}
               {/snippet}
             </RunSteps>

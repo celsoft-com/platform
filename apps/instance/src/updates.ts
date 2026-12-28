@@ -8,7 +8,7 @@ import { deployEnv, github, newCheck, newRun, random, runsOf, type AppContext } 
 import type { Source, Target, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { machineStep, MachineStopped, readyMachine, STEP_TRIES, type Builder, type DeployEnv, type Run } from "./deploy.ts";
-import { checkApp, GitHubRepo, installUrl, type CloudflareBuild, type Repo } from "./github.ts";
+import { GitHubRepo, installUrl, type CloudflareBuild, type Repo } from "./github.ts";
 import type { Release } from "./release.ts";
 import { list } from "./resources.ts";
 import { active, Reporter, retries, stop, type Place, type RunRecord, type RunStorage, type Say, type StopAnswer, type StopAsk, type Wait } from "./runs.ts";
@@ -44,10 +44,8 @@ export interface Update extends RunRecord {
   bringing?: true;
   // It failed only because runs of apps, or updates of Sources, did, each of which says why itself.
   blamed?: true;
-  // Where a person goes about it: the build, or what lets the instance see it.
+  // Cloudflare's page of the build, or its list of them while the instance can't see which is this one's.
   link?: { label: string; url: string };
-  // Cloudflare's list of builds, while the instance can't see which is this one's.
-  builds?: string;
   // The updates of Sources that go with the instance's, whose apps they deploy; `started` ones it queued itself.
   sources?: { source: string; update: string; started?: true }[];
 }
@@ -577,11 +575,7 @@ async function followBuild(s: Step): Promise<boolean | Wait> {
   });
 
   if (found === "unseen") {
-    await once(carry, "unseen", async () => {
-      run.link = await letItSee(ctx);
-      run.builds = builds;
-      await say.warn("The instance cannot see how Cloudflare's build goes: its GitHub App needs Checks, read only, which is where Cloudflare says so. The build goes on without it, and this shows the new version once it runs.");
-    });
+    run.link = { label: "Builds on Cloudflare", url: builds };
     await say.doing("Cloudflare builds and deploys it, unseen until the new version runs");
   } else if (found === "unanswered") {
     await say.doing("Waiting for GitHub, which did not answer just now, to say how the build goes");
@@ -595,7 +589,6 @@ async function followBuild(s: Step): Promise<boolean | Wait> {
     }
   } else {
     run.link = { label: "Open the build", url: found.url ?? builds };
-    delete run.builds;
     if (found.status !== "completed") {
       const started = found.status === "in_progress";
       if (started) await once(carry, "started", () => say.done("Cloudflare started its build."));
@@ -620,16 +613,6 @@ async function followBuild(s: Step): Promise<boolean | Wait> {
 function took({ startedAt, completedAt }: CloudflareBuild): string {
   const seconds = startedAt && completedAt ? Math.round((Date.parse(completedAt) - Date.parse(startedAt)) / 1000) : 0;
   return seconds > 0 ? ` in ${seconds >= 60 ? `${Math.floor(seconds / 60)}m ` : ""}${seconds % 60}s` : "";
-}
-
-// GitHub's page where the App's owner gives it Checks, or, once the App has it, accepts it.
-async function letItSee(ctx: AppContext): Promise<{ label: string; url: string } | undefined> {
-  const gh = github(ctx);
-  if (!gh) return undefined;
-  const check = await checkApp(gh, ctx.fetcher).catch(() => undefined);
-  if (!check) return undefined;
-  const lacks = check.app.some((p) => p.startsWith("checks"));
-  return lacks || !check.installationUrl ? { label: "Give the app Checks, read only", url: check.settings } : { label: "Accept Checks, read only", url: check.installationUrl };
 }
 
 // The instance is updated once its build machine is too: Cloudflare brings that some time after the Worker.

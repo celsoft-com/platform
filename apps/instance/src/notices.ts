@@ -158,6 +158,14 @@ async function troubles(ctx: AppContext, record: InstanceRecord): Promise<Notice
       return { id: `check/${what}`, title: DOING[what] ?? "A scheduled check does not go through", problems: [t.error], ...(going ? { run: going } : { button }) };
     });
   const check = checks.find(active);
+  if (record.lacking) {
+    const { permissions, accept, url } = record.lacking;
+    const why = permissions.some((p) => p.startsWith("Checks ")) ? " Checks lets an update show how Cloudflare's build of this instance goes." : "";
+    const how = accept
+      ? `The App has what it needs now (${permissions.join(", ")}), and its installation is still to accept it: open it, choose Review request, and accept the new permissions.`
+      : `An App made for an earlier version lacks some of what this one uses. In its permissions, under Repository permissions, set ${permissions.join(", ")}, and save. This then says what to accept.`;
+    found.push({ id: "github/lacking", title: accept ? "Accept the GitHub App's new permissions" : "Give the instance's GitHub App what it lacks", problems: [`${how}${why} It goes away by itself once done.`], link: accept ? { label: "Accept on GitHub", url } : { label: "Add on GitHub", url } });
+  }
   if (record.widened) {
     const needed = [record.repo, ...(await ctx.apps.sources()).map((s) => s.repo)].flatMap((r) => (r ? [`${r.owner}/${r.name}`] : []));
     const problems = [`It reaches every repo of its owner, more than this instance needs. In its installation settings, choose Only select repositories, pick ${needed.join(", ") || "this instance's repo"}, and save. Apps deploy as before meanwhile.`];

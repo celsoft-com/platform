@@ -54,7 +54,6 @@
         {#snippet actions()}
           {#if shown.kind === 'update'}
             {#if shown.link}<Button size="sm" variant="quiet" icon="link" onclick={() => open(shown.link!.url)}>{shown.link.label}</Button>{/if}
-            {#if shown.builds}<Button size="sm" variant="quiet" icon="link" onclick={() => open(shown.builds!)}>Builds on Cloudflare</Button>{/if}
           {:else if 'app' in shown}
             {#if shown.url && shown.state === 'done'}<Button size="sm" variant="quiet" icon="link" onclick={() => open(shown.url!)}>Open</Button>{/if}
             <Button size="sm" variant="quiet" icon="box" onclick={() => go(`/admin/apps/${shown.app}`)}>App page</Button>

@@ -133,15 +133,18 @@ adopts them.
 5. **If something needs you:** whatever fails, or goes missing later, stays at the top of every admin
    page with its reason and a button that puts it right. The instance checks every app every 15
    minutes, shows what it is checking when you click **Check again**, and never deletes or replaces anything holding data to put one right.
-6. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
-   where you give it. The update works without it.
+6. **If it can't see the build:** an older GitHub App lacks the Checks permission; the notice on
+   every admin page leads you through giving it. The update works without it, and shows the build once it has it.
 
 ## Before adopting Sources with an older GitHub App
 
 An instance whose GitHub App was made before Sources were cloned needs two changes to it, which
 Settings, GitHub lists with links: give it Administration and Contents read and write, set its
-Callback URL to the address shown, then accept the new permissions where it is installed. Give it Checks,
-read only, there too: it only lets an update show how Cloudflare's build of the instance goes.
+Callback URL to the address shown, then accept the new permissions where it is installed.
+
+Whenever the App lacks a permission this version uses, such as Checks, which lets an update show how
+Cloudflare's build of the instance goes, a notice on every admin page says so. **Add on GitHub** opens
+where you set it and save; the notice then turns to **Accept on GitHub**, and goes by itself once you have.
 
 It no longer needs Workflows once the next update of this instance and of each Source has removed the
 workflows an earlier clone brought from its upstream. A notice on every admin page says when that is

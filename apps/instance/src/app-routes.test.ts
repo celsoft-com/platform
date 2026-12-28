@@ -2,7 +2,7 @@ import { keyRuns } from "./setup-routes.ts";
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { appDomains, appRoute, githubEvent, nominate, type AppContext } from "./app-routes.ts";
 import type { App, Source } from "./apps.ts";
-import type { GitHubApp } from "./github.ts";
+import { PERMISSIONS, type GitHubApp } from "./github.ts";
 import { MemoryApps } from "./memory-apps.ts";
 import { applyChange } from "./record.ts";
 import type { InstanceRecord, Store, Viewer } from "./setup.ts";
@@ -80,7 +80,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (!githubSkipsApp) appOn.add(`acme/${body.name}`);
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
-    if (url.pathname === "/users/acme/installation") return ownerInstalled ? Response.json({ id: 5, repository_selection: "selected" }) : Response.json({ message: "Not Found" }, { status: 404 });
+    if (url.pathname === "/users/acme/installation") return ownerInstalled ? Response.json({ id: 5, repository_selection: "selected", account: { login: "acme", type: "Organization" }, permissions: PERMISSIONS }) : Response.json({ message: "Not Found" }, { status: 404 });
     // A token from the instance's own installation, for reading public sources it is not on.
     if (url.pathname === "/app/installations/5/access_tokens" && init?.method === "POST") {
       readTokens.push((JSON.parse(String(init.body)) as { permissions: Record<string, string> }).permissions);

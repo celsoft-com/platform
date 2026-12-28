@@ -5,6 +5,7 @@ import { accessEmail } from "./access.ts";
 import { APP_PERMISSIONS, Cloudflare, MissingPermission, momentary, SetupError, type Zone } from "./cloudflare.ts";
 import type { Agent, AgentRequest } from "./agents.ts";
 import type { Sender } from "./apps.ts";
+import type { Lacking } from "./github.ts";
 import type { Change } from "./record.ts";
 import type { Say } from "./runs.ts";
 
@@ -40,6 +41,8 @@ export interface InstanceRecord {
   // Set while an older GitHub App still has the Workflows permission and no repo needs it any more: where
   // the owner takes it away.
   spareWorkflows?: string;
+  // Set while the instance's GitHub App misses a permission it needs.
+  lacking?: Lacking;
 }
 
 export interface Trouble {

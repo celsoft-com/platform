@@ -3,7 +3,7 @@
 
 import { appAdmins, type AppStore } from "./apps.ts";
 import { ACCESS_COOKIE, Cloudflare, SetupError } from "./cloudflare.ts";
-import { excessOf, manifest, manifestAction, type GitHubApp } from "./github.ts";
+import { differencesOf, manifest, manifestAction, type GitHubApp } from "./github.ts";
 import { EMAIL, policyName, type InstanceRecord, type Progress, type Self, type Store } from "./setup.ts";
 
 export const SECRETS = { github: "GITHUB_APP", neon: "NEON_API_KEY", resend: "RESEND_API_KEY" } as const;
@@ -47,15 +47,15 @@ export async function tokenWorks(ctx: Context): Promise<boolean> {
   }
 }
 
-// Asks GitHub whether the instance's App has more than it needs, and keeps the answer for the pages. Whether
+// Asks GitHub whether the instance's App has more or less than it needs, and keeps the answer for the pages. Whether
 // it is `done` with an older App's Workflows permission takes reading repos, so only the scheduled check asks.
 export async function watchGitHubApp(ctx: Context, done?: () => Promise<boolean>): Promise<string | undefined> {
   if (!ctx.secrets.GITHUB_APP) return undefined;
-  const { widened, workflows } = await excessOf(JSON.parse(ctx.secrets.GITHUB_APP) as GitHubApp, ctx.fetcher);
+  const { widened, workflows, lacking } = await differencesOf(JSON.parse(ctx.secrets.GITHUB_APP) as GitHubApp, ctx.fetcher);
   const known = workflows && done ? await done() : undefined;
   const record = await ctx.store.get();
   const spare = known === undefined ? workflows && record?.spareWorkflows : known ? workflows : undefined;
-  if (record?.widened !== widened || record?.spareWorkflows !== spare) await ctx.store.change({ kind: "set", fields: { widened, spareWorkflows: spare } });
+  if (record?.widened !== widened || record?.spareWorkflows !== spare || JSON.stringify(record?.lacking) !== JSON.stringify(lacking)) await ctx.store.change({ kind: "set", fields: { widened, spareWorkflows: spare, lacking } });
   return widened;
 }
 

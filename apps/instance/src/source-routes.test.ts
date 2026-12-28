@@ -109,7 +109,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ id: 99, name: body.name, private: body.private, default_branch: "main", owner: { login: "acme", id: 2 } });
     }
     if (url.pathname === "/app") return Response.json({ owner: { type: "User" }, permissions: granted });
-    if (url.pathname === "/users/acme/installation") return Response.json({ id: 5, repository_selection: "selected", permissions: granted });
+    if (url.pathname === "/users/acme/installation") return Response.json({ id: 5, repository_selection: "selected", account: { login: "acme", type: "User" }, permissions: granted });
     if ((m = /^\/repos\/acme\/platform-deployed\/commits\/([^/]+)\/check-runs$/.exec(url.pathname))) {
       expect(url.searchParams.get("check_name")).toBe("Workers Builds: platform");
       if (!granted.checks) return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
@@ -1005,12 +1005,15 @@ describe("updating the instance", () => {
     expect((await drive(NAME)).state).toBe("done");
   });
 
-  test("without permission to read checks it says so once, links to where that is given, and still follows it to the new version", async () => {
+  test("without permission to read checks it warns of nothing, links to the builds, shows the build once it is given, and follows it to the new version", async () => {
     granted = { contents: "write" };
     await merged();
     const update = await drive(NAME, 3);
-    expect(update).toMatchObject({ state: "running", doing: { what: "Cloudflare builds and deploys it, unseen until the new version runs" }, link: { url: "https://github.com/settings/apps/platform-acme/permissions" } });
-    expect(update.warnings).toEqual([expect.stringContaining("its GitHub App needs Checks, read only")]);
+    expect(update).toMatchObject({ state: "running", doing: { what: "Cloudflare builds and deploys it, unseen until the new version runs" }, link: { label: "Builds on Cloudflare" } });
+    expect(update.warnings ?? []).toEqual([]);
+    granted = { contents: "write", checks: "read" };
+    checks[MERGED] = { status: "in_progress" };
+    expect(await drive(NAME, 1)).toMatchObject({ doing: { what: "Cloudflare is building and deploying it" }, link: { label: "Open the build" } });
     release = { commit: MERGED, machine: "machine-2" };
     expect((await drive(NAME)).state).toBe("done");
   });

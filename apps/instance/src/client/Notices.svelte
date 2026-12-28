@@ -47,6 +47,9 @@
   const word = (n: Notice) => ({ accent: 'Being put right', danger: 'Needs attention', success: 'Put right' })[tone(n)];
 </script>
 
+<!-- Back from GitHub, what was done there shows at once. -->
+<svelte:document onvisibilitychange={() => document.visibilityState === 'visible' && void look()} />
+
 {#if shown.length}
   <section class="sd-panel notices" aria-label="What needs attention">
     {#each shown as n (n.id)}

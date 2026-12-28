@@ -385,7 +385,8 @@ open them on the app's page. `api GET runs` lists every run you may see, without
    asked for after it stays `queued` until the new version runs, its `doing` saying so; `queue` in
    `api GET sources` has both, `first` and `after`. A push made to `platform-deployed` by hand waits for
    nothing: Cloudflare deploys it at once, and runs it cuts off go on by themselves. To see how Cloudflare's build goes the instance's GitHub App needs Checks, read
-   only; without it the update still works, and the run's `link` is where the person gives it.
+   only; without it the update still works, and the notice `github/lacking` in `notices` has the link where the
+   person adds it, then the one where they accept it; no agent or API can.
 3. **Large uploads (`create_upload`):** an app that takes files on
    `@celsoft/platform` 0.61.0 or later gets them with the instance's update, which makes its bucket
    `<app>--uploads`, with no new permission. A deploy that can't make the bucket fails and says why.

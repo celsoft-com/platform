@@ -122,14 +122,40 @@ export async function installedOn(app: GitHubApp, owner: string, fetcher: typeof
 
 const permissionsPage = (app: GitHubApp, org: boolean) => (org ? `https://github.com/organizations/${encodeURIComponent(app.owner)}/settings/apps/${app.slug}/permissions` : `https://github.com/settings/apps/${app.slug}/permissions`);
 
-// What the app's installation on its owner has beyond what the instance needs, each as where the owner takes
-// it away: `widened` while it covers all the owner's repos, `workflows` while an older app has that permission.
-export async function excessOf(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<{ widened?: string; workflows?: string }> {
+// What the owner is still to give the app, and where: GitHub lets only them, on its own pages, first add it to
+// the app and then, with `accept`, accept it where the app is installed.
+export interface Lacking {
+  // In the words of GitHub's page, such as "Checks to Read-only".
+  permissions: string[];
+  accept?: true;
+  url: string;
+}
+
+const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
+
+const lackedBy = (has: Record<string, string> = {}) => Object.entries(PERMISSIONS).filter(([key, level]) => (LEVEL[has[key] ?? ""] ?? 0) < LEVEL[level]!);
+
+// GitHub's page calls statuses Commit statuses.
+const inWords = ([key, level]: [string, string]) => `${key === "statuses" ? "Commit statuses" : key[0]!.toUpperCase() + key.slice(1).replace(/_/g, " ")} to ${level === "write" ? "Read and write" : "Read-only"}`;
+
+// How the app's installation on its owner differs from what the instance needs, each as where the owner changes
+// it: `widened` while it covers all the owner's repos, `workflows` while an older app has that permission, and
+// `lacking` while it misses one.
+export async function differencesOf(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<{ widened?: string; workflows?: string; lacking?: Lacking }> {
   const found = await installationOn(app, app.owner, fetcher, now);
   if (!found) return {};
+  const org = found.account.type === "Organization";
+  const missing = lackedBy(found.permissions);
+  let lacking: Lacking | undefined;
+  if (missing.length) {
+    const own = await github<{ permissions: Record<string, string> }>(fetcher, "read the instance's app", "GET", "/app", `Bearer ${await appJwt(app, now)}`);
+    const toAdd = lackedBy(own.permissions);
+    lacking = toAdd.length ? { permissions: toAdd.map(inWords), url: permissionsPage(app, org) } : { permissions: missing.map(inWords), accept: true, url: installationSettings(found.account, found.id) };
+  }
   return {
+    ...(lacking ? { lacking } : {}),
     ...(found.repository_selection === "all" ? { widened: installationSettings(found.account, found.id) } : {}),
-    ...(found.permissions?.workflows ? { workflows: permissionsPage(app, found.account.type === "Organization") } : {}),
+    ...(found.permissions?.workflows ? { workflows: permissionsPage(app, org) } : {}),
   };
 }
 
@@ -435,8 +461,6 @@ export class GitHubRepo {
   }
 }
 
-const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
-
 // The permissions the app or its installation on its owner lacks; an installation lags behind its
 // app until the owner accepts the new permissions on GitHub.
 export interface AppCheck {
@@ -453,7 +477,7 @@ export interface AppCheck {
 
 export async function checkApp(app: GitHubApp, fetcher: typeof fetch = fetch, now = Date.now()): Promise<AppCheck> {
   const jwt = `Bearer ${await appJwt(app, now)}`;
-  const lacks = (has: Record<string, string> = {}) => Object.entries(PERMISSIONS).filter(([key, level]) => (LEVEL[has[key] ?? ""] ?? 0) < LEVEL[level]!).map(([key, level]) => `${key.replace(/_/g, " ")}: ${level === "write" ? "read and write" : "read"}`);
+  const lacks = (has?: Record<string, string>) => lackedBy(has).map(([key, level]) => `${key.replace(/_/g, " ")}: ${level === "write" ? "read and write" : "read"}`);
   // Signed as the app: GitHub's anonymous reads are shared by every Worker on Cloudflare's addresses, and run out.
   const own = await github<{ permissions: Record<string, string>; owner: { type: string } }>(fetcher, "read the instance's app", "GET", "/app", jwt);
   const org = own.owner.type === "Organization";

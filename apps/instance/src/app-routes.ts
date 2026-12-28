@@ -701,9 +701,9 @@ async function add(ctx: AppContext, record: InstanceRecord, who: Viewer, body: R
 
 // GitHub's events for Sources' repos: a push to the default branch deploys every app on it, unless a
 // run already has that commit; a pull request from the same repo gets a preview of each. GitHub also tells
-// every App when the repos it is on change.
+// every App when the repos it is on change, and when its new permissions are accepted.
 export async function githubEvent(ctx: AppContext, event: string | null, payload: Record<string, any>): Promise<void> {
-  if (event === "installation_repositories") return void (await watchGitHubApp(ctx));
+  if (event === "installation_repositories" || event === "installation") return void (await watchGitHubApp(ctx));
   const repoId = payload.repository?.id as number | undefined;
   if (!repoId) return;
   const source = (await ctx.apps.sources()).find((s) => s.repo.id === repoId);

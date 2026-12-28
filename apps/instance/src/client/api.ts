@@ -85,8 +85,6 @@ export interface UpdateView extends RunRecord {
   // The instance runs its new version, so what waited for that goes ahead.
   bringing?: true;
   link?: { label: string; url: string };
-  // Cloudflare's list of builds, while the instance can't see which is this one's.
-  builds?: string;
   // Set when it takes up what a failed update before it merged.
   again?: string;
 }

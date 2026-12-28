@@ -309,8 +309,15 @@ async function admin(request: Request, route: string, who: Viewer, ctx: Context)
     });
   }
 
-  // Every page reads it again and again, so it asks no one but the instance's own storage.
-  if (route === "notices" && request.method === "GET") return json({ notices: await notices(ctx, record, who), now: new Date().toISOString() });
+  // Every page reads it again and again, so it asks no one but the instance's own storage, and GitHub while its
+  // App misses a permission: GitHub sends no word of one added to the App, only of one accepted.
+  if (route === "notices" && request.method === "GET") {
+    if (record.lacking && who.role !== "app") {
+      await complete.watchGitHubApp(ctx).catch((error: unknown) => console.error("looking at the GitHub App", error));
+      record = (await ctx.store.get()) as InstanceRecord;
+    }
+    return json({ notices: await notices(ctx, record, who), now: new Date().toISOString() });
+  }
   if ((route === "runs" || route.startsWith("runs/")) && request.method === "GET") {
     const found = await runsRoute(ctx, record, who, route.slice("runs/".length));
     return found ? json(found) : json({ error: "There is no such run, or it is one you do not see." }, 404);

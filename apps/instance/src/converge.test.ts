@@ -16,7 +16,7 @@ import { applyChange } from "./record.ts";
 import { active, advance, enqueue, Pulse } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
 import { sourceRoute } from "./source-routes.ts";
-import type { GitHubApp } from "./github.ts";
+import { PERMISSIONS, type GitHubApp } from "./github.ts";
 import { testApp } from "./test-keys.ts";
 import { queueUpdate, startUpdate, updateStep, waitsFor, type Update, type UpdateProgress, type Version } from "./updates.ts";
 
@@ -64,7 +64,7 @@ const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.endsWith("/access/policies/p")) return ok({ id: "p", include: [{ email: { email: "ann@example.com" } }, { email: { email: "bob@example.com" } }] });
   if (path.endsWith("/durable_objects/namespaces")) return ok([{ id: "ns-builder", class: "Builder", script: "platform" }]);
   if (onGitHub[path]) return Response.json(onGitHub[path]);
-  if (path === `/repos/acme/${NAME}/installation` || path === "/users/acme/installation") return Response.json({ id: 5 });
+  if (path === `/repos/acme/${NAME}/installation` || path === "/users/acme/installation") return Response.json({ id: 5, account: { login: "acme", type: "Organization" }, permissions: PERMISSIONS });
   if (path.endsWith("/releases/latest") || path.endsWith("/releases/tags/v1")) return Response.json({ tag_name: "v1" });
   return world.fetch(input, init);
 }) as typeof fetch;
@@ -599,7 +599,7 @@ describe("the scheduled check", () => {
     const WORKFLOWS = "contents/.github/workflows";
     const RELEASE = { path: ".github/workflows/release.yml", sha: "1" };
     const own = { path: ".github/workflows/mine.yml", sha: "2" };
-    const app = { id: 5, repository_selection: "selected", account: { login: "acme", type: "Organization" }, permissions: { workflows: "write" } };
+    const app = { id: 5, repository_selection: "selected", account: { login: "acme", type: "Organization" }, permissions: { ...PERMISSIONS, workflows: "write" } };
     onGitHub = { "/users/acme/installation": app, [`/repos/acme/${NAME}/${WORKFLOWS}`]: [RELEASE, own], [`/repos/celsoft-com/platform/${WORKFLOWS}`]: [RELEASE] };
     const notice = async () => (await shown()).find((n) => n.id === "github/workflows");
     await check();
@@ -611,7 +611,7 @@ describe("the scheduled check", () => {
     // A page that opens keeps it, asking only for the App, and takes it off once the permission is gone.
     await watchGitHubApp(ctx());
     expect(await notice()).toBeDefined();
-    onGitHub["/users/acme/installation"] = { ...app, permissions: {} };
+    onGitHub["/users/acme/installation"] = { ...app, permissions: PERMISSIONS };
     await watchGitHubApp(ctx());
     expect(await notice()).toBeUndefined();
   });

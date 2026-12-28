@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { APP_PERMISSIONS, PERMISSIONS, SETUP_PERMISSIONS } from "./cloudflare.ts";
+import { PERMISSIONS as PERMISSIONS_OF_APP } from "./github.ts";
 import type { App } from "./apps.ts";
 import type { Secrets } from "./complete.ts";
 import type { InstanceRun } from "./instance-runs.ts";
@@ -641,7 +642,7 @@ describe("setup and settings", () => {
     const gh = await testApp("acme");
     cf.secrets.GITHUB_APP = JSON.stringify(gh);
     store.record = { ...store.record!, setup: { github: { slug: gh.slug, owner: "acme" } }, repo: { owner: "acme", name: "platform-deployed", branch: "main" } };
-    elsewhere = async (url) => (url.pathname === "/users/acme/installation" ? Response.json({ id: 12, repository_selection: selection, account: { login: "acme", type: "Organization" } }) : undefined);
+    elsewhere = async (url) => (url.pathname === "/users/acme/installation" ? Response.json({ id: 12, repository_selection: selection, account: { login: "acme", type: "Organization" }, permissions: PERMISSIONS_OF_APP }) : undefined);
     const flagged = async () => (await state()).notices.find((n) => n.id === "github/all");
     expect(await flagged()).toBeUndefined();
 
@@ -660,6 +661,34 @@ describe("setup and settings", () => {
     selection = "selected";
     expect(await flagged()).toBeUndefined();
     expect(store.record).not.toHaveProperty("widened");
+  });
+
+  test("an older GitHub App's missing permission is a notice that leads through adding and accepting it, and goes by itself", async () => {
+    const gh = await testApp("acme");
+    const { checks, ...older } = PERMISSIONS_OF_APP;
+    let app: Record<string, string> = older;
+    let accepted: Record<string, string> = older;
+    cf.secrets.GITHUB_APP = JSON.stringify(gh);
+    store.record = { ...store.record!, setup: { github: { slug: gh.slug, owner: "acme" } } };
+    elsewhere = async (url) => {
+      if (url.pathname === "/app") return Response.json({ owner: { type: "Organization" }, permissions: app });
+      return url.pathname === "/users/acme/installation" ? Response.json({ id: 12, repository_selection: "selected", account: { login: "acme", type: "Organization" }, permissions: accepted }) : undefined;
+    };
+    const polled = async () => (await answer<{ notices: Notice[] }>(admin("notices"))).notices.find((n) => n.id === "github/lacking");
+    const first = (await state()).notices.find((n) => n.id === "github/lacking");
+    expect(first).toMatchObject({ link: { label: "Add on GitHub", url: `https://github.com/organizations/acme/settings/apps/${gh.slug}/permissions` } });
+    expect(first!.problems[0]).toContain("set Checks to Read-only, and save");
+
+    // An open page moves on by itself, with no word from GitHub.
+    app = PERMISSIONS_OF_APP;
+    expect(await polled()).toMatchObject({ link: { label: "Accept on GitHub", url: "https://github.com/organizations/acme/settings/installations/12" } });
+
+    accepted = PERMISSIONS_OF_APP;
+    const body = JSON.stringify({ action: "new_permissions_accepted" });
+    const event = await request("/github/webhook", { method: "POST", body, headers: { "x-github-event": "installation", "x-hub-signature-256": `sha256=${await hmac(gh.webhook_secret, body)}` } });
+    expect(event.status).toBe(202);
+    expect(store.record).not.toHaveProperty("lacking");
+    expect(await polled()).toBeUndefined();
   });
 
   test("Neon and Resend keys are checked before they are kept, and only their last characters come back", async () => {
