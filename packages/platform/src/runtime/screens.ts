@@ -136,6 +136,66 @@ ${intro ? `<p class="platform-intro">${intro}</p>` : ""}
   });
 }
 
+// An AI client may open its sign-in in a popup and wait for window.opener on its callback page, which
+// the screens' Cross-Origin-Opener-Policy would cut off for good. So a client's sign-in first gets a
+// page that takes and shows nothing secret and keeps its opener: with no opener it goes straight on to
+// the screen; with one it opens the screen in a window of its own, and once that is done finishes
+// here. The screens send the policy whatever this page is made to do, so nothing rests on it.
+const APART = "platform_window";
+
+export function startsApart(url: URL): boolean {
+  return (url.pathname === "/login" || url.pathname === "/consent") && url.searchParams.has("sig") && !url.searchParams.has(APART);
+}
+
+export function renderApartScreen(url: URL, appName: string, stylesheet: string | undefined): Response {
+  const id = crypto.randomUUID();
+  const screen = (value: string) => {
+    const to = new URL(url);
+    to.searchParams.set(APART, value);
+    return escape(to.pathname + to.search);
+  };
+  return platformPage(
+    {
+      title: "Connect an app",
+      appName,
+      stylesheet,
+      style: STYLE,
+      page: "connect",
+      script: APART_SCRIPT,
+      body: `<main class="platform-card" data-window="${id}" hidden>
+<p class="platform-app">${escape(appName)}</p>
+<h1 class="platform-title">Connect an app</h1>
+<p class="platform-intro">Another app opened this window to connect to ${escape(appName)}. Sign in and decide in a new window, which that app can't see into.</p>
+<a class="platform-button" href="${screen(id)}" target="_blank" rel="noopener">Continue</a>
+<div class="platform-message" role="status" hidden><p>Finish in the new window. This one then goes on by itself.</p></div>
+<nav class="platform-links"><a href="${screen("1")}" data-here>No new window? Continue here</a></nav>
+</main>`,
+    },
+    200,
+    { "cross-origin-opener-policy": "unsafe-none" },
+  );
+}
+
+// The code never comes through here, where a page on the app's origin that opened this window could
+// read it: asking to authorize again has the server send a new one straight to the client.
+const APART_SCRIPT = `
+const card = document.querySelector(".platform-card");
+if (!window.opener) location.replace(document.querySelector("[data-here]").href);
+else {
+  card.hidden = false;
+  document.querySelector(".platform-button").addEventListener("click", () => { document.querySelector(".platform-message").hidden = false; });
+  const channel = new BroadcastChannel("platform-window:" + card.dataset.window);
+  channel.onmessage = ({ data }) => {
+    if (data === "done") { channel.postMessage("ready"); return; }
+    if (!data || data.finish === undefined) return;
+    if (data.finish) { location.replace(data.finish); return; }
+    const query = new URLSearchParams(location.search);
+    for (const k of ["sig", "exp", "ba_param", "ba_iat", "ba_pl", "prompt", "max_age"]) query.delete(k);
+    location.replace("/api/auth/oauth2/authorize?" + query);
+  };
+}
+`;
+
 const STYLE = `
 :root{--platform-bg:#f4f6f8;--platform-card:#fff;--platform-fg:#1b2430;--platform-muted:#5d6a78;--platform-line:#d5dce3;--platform-accent:#2554c7;--platform-on-accent:#fff;--platform-error:#b42318;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--platform-bg:#11161c;--platform-card:#19212a;--platform-fg:#e6ebf0;--platform-muted:#9aa7b4;--platform-line:#2c3742;--platform-accent:#7aa2ff;--platform-on-accent:#0b1220;--platform-error:#ff8a80}}
@@ -154,6 +214,7 @@ body.platform-screen{margin:0;min-height:100vh;display:grid;place-items:center;p
 .platform-input{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--platform-line);border-radius:8px;background:var(--platform-bg);color:inherit}
 .platform-input:focus-visible,.platform-check input:focus-visible,.platform-button:focus-visible,.platform-links a:focus-visible{outline:2px solid var(--platform-accent);outline-offset:2px}
 .platform-button{font:inherit;font-weight:600;padding:11px 14px;border:0;border-radius:8px;background:var(--platform-accent);color:var(--platform-on-accent);cursor:pointer}
+a.platform-button{text-align:center;text-decoration:none}
 .platform-button[disabled]{opacity:.6;cursor:progress}
 .platform-error{margin:0;color:var(--platform-error);font-size:14px}
 .platform-warning{margin:0;padding:10px 12px;border:1px solid var(--platform-error);border-radius:8px;color:var(--platform-error);font-size:14px}
@@ -197,9 +258,36 @@ function say(...parts) {
   message.hidden = false;
 }
 
-function follow(data) {
-  if (data && data.url) { location.assign(data.url); return true; }
-  return false;
+// Where an AI client's sign-in goes next: another screen, or back to the client. In a window of its
+// own (renderApartScreen) the window the client opened goes back instead; if it is gone, this one does.
+async function follow(data) {
+  if (!data || !data.url) return false;
+  const apart = params.get("platform_window");
+  const to = new URL(data.url, location.origin);
+  if (to.origin === location.origin && to.searchParams.has("sig")) {
+    if (apart) to.searchParams.set("platform_window", apart);
+    location.replace(to.href);
+  } else if (apart && apart !== "1" && await handBack(apart, to)) {
+    say("Done. You can close this window.");
+    window.close();
+  } else location.assign(data.url);
+  return true;
+}
+
+// False when no window answers. A frozen one that wakes later is told nothing, so it goes nowhere.
+// Only an answer without a code, such as a refusal, is passed on as it is.
+function handBack(id, to) {
+  return new Promise(answered => {
+    const channel = new BroadcastChannel("platform-window:" + id);
+    const end = taken => { channel.onmessage = null; channel.close(); answered(taken); };
+    channel.onmessage = ({ data }) => {
+      if (data !== "ready") return;
+      channel.postMessage({ finish: to.searchParams.has("code") ? null : to.href });
+      end(true);
+    };
+    channel.postMessage("done");
+    setTimeout(() => end(false), 1500);
+  });
 }
 
 async function finish() {
@@ -232,10 +320,10 @@ async function askToJoin(id) {
 }
 
 const actions = {
-  login: async v => { if (!follow(await post("/api/auth/sign-in/email", { email: v.email, password: v.password, oauth_query: oauthQuery }))) await finish(); },
+  login: async v => { if (!(await follow(await post("/api/auth/sign-in/email", { email: v.email, password: v.password, oauth_query: oauthQuery })))) await finish(); },
   signup: async v => {
     const data = await post("/api/auth/sign-up/email", { name: v.name, email: v.email, password: v.password, invite: params.get("invite") || undefined, oauth_query: oauthQuery, callbackURL: "/login" + (carried ? "?" + carried : "") });
-    if (follow(data)) return;
+    if (await follow(data)) return;
     if (data.token) return finish();
     // An invitation's own link proved the address, so there is nothing to confirm.
     if (data.user && data.user.emailVerified) return actions.login(v);
@@ -250,14 +338,14 @@ const actions = {
     const became = apiTokens?.ended ? " " + tokens(apiTokens.ended) + " ended." : apiTokens?.kept ? " " + tokens(apiTokens.kept) + (apiTokens.kept === 1 ? " still works." : " still work.") : "";
     say("Your password is changed." + became + " Sign in with it now.");
   },
-  consent: async v => { follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, password: v.password, oauth_query: oauthQuery })); },
+  consent: async v => { await follow(await post("/api/auth/oauth2/consent", { accept: true, cap: v.cap, password: v.password, oauth_query: oauthQuery })); },
 };
 
 if (page === "consent") {
   const deny = document.querySelector('[data-action="deny"]');
   deny?.addEventListener("click", async e => {
     e.preventDefault();
-    try { follow(await post("/api/auth/oauth2/consent", { accept: false, oauth_query: oauthQuery })); }
+    try { await follow(await post("/api/auth/oauth2/consent", { accept: false, oauth_query: oauthQuery })); }
     catch (err) { error.textContent = err.message; error.hidden = false; }
   });
   const scopes = { openid: "know who you are", profile: "see your name", email: "see your email address", offline_access: "stay connected until you disconnect it" };

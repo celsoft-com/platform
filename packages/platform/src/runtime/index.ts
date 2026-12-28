@@ -25,7 +25,7 @@ import { createOrganizations, PLATFORM_API, serveOrganizations, type Organizatio
 import { notFoundPage, pageServer, type Page, type PageCache } from "./pages.js";
 import { refusal } from "./endpoint-error.js";
 import { createInvites, INVITE_FIELD, INVITE_ONLY, INVITES_API, INVITES_PATH, serveInvites, signupWay, type Invites } from "./invites.js";
-import { isScreen, renderConnectedAppsScreen, renderInvitesScreen, renderScreen, renderTokensScreen, TOKENS_PATH } from "./screens.js";
+import { isScreen, renderApartScreen, renderConnectedAppsScreen, renderInvitesScreen, renderScreen, renderTokensScreen, startsApart, TOKENS_PATH } from "./screens.js";
 import { createCache, pageVersion, type Cache } from "./cache.js";
 import { conditional } from "./conditional.js";
 import { Trace, withTiming } from "./trace.js";
@@ -642,6 +642,7 @@ async function platformRoute<Env extends PlatformBindings, Schema extends Record
 ): Promise<Response | undefined> {
   const path = url.pathname;
   if (path === "/consent" && env.MCP !== "on") return undefined;
+  if (request.method === "GET" && startsApart(url)) return renderApartScreen(url, env.APP_NAME ?? url.hostname, options.screens?.stylesheet);
   if (request.method === "GET" && path === "/consent") {
     const clientId = url.searchParams.get("client_id");
     const client = clientId ? await consentClient(app.db as unknown as Db, clientId) : null;

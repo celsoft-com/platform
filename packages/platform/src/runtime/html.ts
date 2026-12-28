@@ -26,8 +26,9 @@ ${script ? `<script${nonce ? ` nonce="${nonce}"` : ""}>${script}</script>\n` : "
 }
 
 // The headers on every page the platform writes itself: only its own script runs, nothing frames
-// it, and its address, which may hold a reset token, is never sent on as a Referer. An app's
-// stylesheet on another origin is let in by that origin.
+// it, no window that opened it keeps a hold on it, so a page on the app's own origin cannot read a
+// password or a token off it, and its address, which may hold a reset token, is never sent on as a
+// Referer. An app's stylesheet on another origin is let in by that origin.
 export function platformHeaders(nonce: string, stylesheet?: string): Record<string, string> {
   let styleOrigin = "";
   try {
@@ -40,6 +41,7 @@ export function platformHeaders(nonce: string, stylesheet?: string): Record<stri
     "cache-control": "no-store",
     "content-security-policy": `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'${styleOrigin}; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
     "x-frame-options": "DENY",
+    "cross-origin-opener-policy": "same-origin",
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
   };

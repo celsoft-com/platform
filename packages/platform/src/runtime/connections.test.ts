@@ -137,8 +137,28 @@ describe("MCP connections", () => {
       expect((await send("/api/auth/oauth2/consent", { cookie, body: { accept: true, cap: "manage", password, oauth_query: consentQuery } })).status).toBe(403);
     }
     expect((await tool(access, "addNote")).body!.result.isError).toBe(true);
-    const html = await (await raw(`/consent?${consentQuery}`, { cookie })).text();
+    const html = await (await raw(`/consent?${consentQuery}&platform_window=1`, { cookie })).text();
     expect(html).toContain('name="password"');
+  });
+
+  it("a client's sign-in keeps its opener only on a first page with no password, which finishes by authorizing again", async () => {
+    const cookie = await person();
+    const { consentQuery } = await connect(cookie, "read");
+    for (const path of ["/login", "/consent"]) {
+      const first = await raw(`${path}?${consentQuery}`, { cookie });
+      expect(first.headers.get("cross-origin-opener-policy"), path).toBe("unsafe-none");
+      expect(await first.text(), path).not.toContain("<input");
+      const screen = await raw(`${path}?${consentQuery}&platform_window=1`, { cookie });
+      expect(screen.headers.get("cross-origin-opener-policy"), path).toBe("same-origin");
+      expect(await screen.text(), path).toContain('name="password"');
+    }
+    // What the first page does once the person has allowed the client, even one that asked for consent.
+    const again = new URLSearchParams(`${consentQuery}&prompt=consent`);
+    for (const k of ["sig", "exp", "ba_param", "ba_iat", "ba_pl", "prompt", "max_age"]) again.delete(k);
+    const finished = new URL((await raw(`/api/auth/oauth2/authorize?${again}`, { cookie })).headers.get("location")!);
+    expect(finished.origin + finished.pathname).toBe("https://claude.ai/api/mcp/auth_callback");
+    expect(finished.searchParams.get("code")).toBeTruthy();
+    expect(finished.searchParams.get("state")).toBe("s");
   });
 
   it("a client capped at read is refused a tool that changes things; one at manage runs it", async () => {
@@ -193,5 +213,6 @@ describe("MCP connections", () => {
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("Connected apps");
     expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(page.headers.get("cross-origin-opener-policy")).toBe("same-origin");
   });
 });

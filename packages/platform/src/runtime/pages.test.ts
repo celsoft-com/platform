@@ -222,6 +222,7 @@ describe("Pages: serving", () => {
       const policy = response.headers.get("content-security-policy") ?? "";
       expect(policy, path).toContain("frame-ancestors 'none'");
       expect(response.headers.get("x-frame-options"), path).toBe("DENY");
+      expect(response.headers.get("cross-origin-opener-policy"), path).toBe("same-origin");
       expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
       const body = await response.text();
       for (const nonce of body.matchAll(/<script nonce="([^"]+)"/g)) expect(policy).toContain(`script-src 'nonce-${nonce[1]}'`);
@@ -230,6 +231,7 @@ describe("Pages: serving", () => {
     const own = await app.fetch(new Request("https://app.test/notes/1"), {}, ctx);
     expect(own.headers.get("x-content-type-options")).toBe("nosniff");
     expect(own.headers.get("content-security-policy")).toBeNull();
+    expect(own.headers.get("cross-origin-opener-policy")).toBeNull();
   });
 
   it("P17: pages are not served cached", async () => {

@@ -1,6 +1,6 @@
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
-import { renderInvitesScreen, renderScreen, renderTokensScreen, SCREEN_PATHS, type ResetFacts } from "./screens.js";
+import { renderApartScreen, renderConnectedAppsScreen, renderInvitesScreen, renderScreen, renderTokensScreen, SCREEN_PATHS, startsApart, type ResetFacts } from "./screens.js";
 
 // Each screen rendered as the browser gets it, its own script run in a DOM, with the network
 // recorded instead of reached.
@@ -31,8 +31,8 @@ describe("screens", () => {
     }
   });
 
-  it("refuse framing, run only their own script, and send their address to no one", async () => {
-    const screens = [...SCREEN_PATHS.map((path) => renderScreen(path, "Notes", "https://cdn.example/app.css")), renderTokensScreen("Notes", undefined), renderInvitesScreen("Notes", undefined)];
+  it("refuse framing, cut off the window that opened them, run only their own script, and send their address to no one", async () => {
+    const screens = [...SCREEN_PATHS.map((path) => renderScreen(path, "Notes", "https://cdn.example/app.css")), renderTokensScreen("Notes", undefined), renderConnectedAppsScreen("Notes", undefined), renderInvitesScreen("Notes", undefined)];
     for (const response of screens) {
       const policy = response.headers.get("content-security-policy")!;
       const nonce = /<script nonce="([^"]+)">/.exec(await response.text())?.[1];
@@ -40,6 +40,7 @@ describe("screens", () => {
       expect(policy).toContain(`script-src 'nonce-${nonce}'`);
       expect(policy).toContain("frame-ancestors 'none'");
       expect(response.headers.get("x-frame-options")).toBe("DENY");
+      expect(response.headers.get("cross-origin-opener-policy")).toBe("same-origin");
       expect(response.headers.get("x-content-type-options")).toBe("nosniff");
       expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     }
@@ -47,6 +48,29 @@ describe("screens", () => {
     expect(screens.at(-1)!.headers.get("content-security-policy")).toContain("style-src 'self' 'unsafe-inline';");
     const twice = [renderScreen("/login", "Notes", undefined), renderScreen("/login", "Notes", undefined)].map((r) => r.headers.get("content-security-policy"));
     expect(twice[0]).not.toBe(twice[1]);
+  });
+
+  it("a client's sign-in starts on a page with nothing secret, the only one that keeps its opener", async () => {
+    const at = (path: string) => new URL(`https://app.test${path}`);
+    for (const path of ["/login?sig=s", "/consent?sig=s"]) expect(startsApart(at(path)), path).toBe(true);
+    for (const path of ["/login", "/login?next=%2F", "/consent?client_id=c", "/login?sig=s&platform_window=1", "/reset?sig=s&token=t", "/signup?sig=s"]) expect(startsApart(at(path)), path).toBe(false);
+
+    const page = renderApartScreen(at('/login?client_id=c&state="%3E&sig=s'), "Notes", undefined);
+    expect(page.headers.get("cross-origin-opener-policy")).toBe("unsafe-none");
+    expect(page.headers.get("x-frame-options")).toBe("DENY");
+    const html = await page.text();
+    expect(html).not.toContain("<input");
+    const window = new Window({ url: "https://app.test/" });
+    window.document.write(html);
+    const [apart, here] = [...window.document.querySelectorAll("main a")].map((a) => ({ to: new URL(a.getAttribute("href")!, "https://app.test"), rel: a.getAttribute("rel") }));
+    expect(apart!.rel).toBe("noopener");
+    expect(apart!.to.searchParams.get("platform_window")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(here!.to.searchParams.get("platform_window")).toBe("1");
+    for (const link of [apart!, here!]) {
+      expect(startsApart(link.to)).toBe(false);
+      expect(link.to.searchParams.get("state")).toBe('">');
+    }
+    await window.happyDOM.close();
   });
 
   it("asks before joining an organization a sign-in link invites to, and joins only on Join", async () => {
