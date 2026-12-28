@@ -8,9 +8,10 @@ import type { Source, Upstream } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { claimed } from "./complete.ts";
 import { appInstallUrl, authorizeUrl, callbackUrl, checkApp, createRepo, GitHubRepo, installedOn, installUrl, parseRepo, userToken, type GitHubApp, type Repo } from "./github.ts";
+import { line } from "./run-list.ts";
 import { active } from "./runs.ts";
 import { ADMIN_PATH, PLATFORM_SOURCE, type InstanceRecord, type Viewer } from "./setup.ts";
-import { full, newestRelease, queueClone, queueUpdate, updateView, type UpdateView, type Version } from "./updates.ts";
+import { around, full, newestRelease, queueClone, queueUpdate, updateView, type UpdateView, type Version } from "./updates.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
@@ -36,6 +37,12 @@ export interface SourceRow {
   instance?: boolean;
   // Its newest update, whatever came of it.
   last?: UpdateView;
+}
+
+// What the instance's update starts after, and what is queued behind it, each a line that opens its run.
+async function queue(ctx: AppContext, record: InstanceRecord) {
+  const { first, after } = await around(ctx, record);
+  return { first: first.map(line), after: after.map(line) };
 }
 
 async function last(ctx: AppContext, name: string): Promise<Pick<SourceRow, "last">> {
@@ -83,11 +90,11 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
   if (!manages(who)) return json({ error: "Only the super admin and platform admins see Sources." }, 403);
   const adopts = who.role === "super";
 
-  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), look: (await ctx.apps.instanceRuns("look")).at(-1), canAdopt: adopts, owner: github(ctx)?.owner ?? "", now: new Date().toISOString() });
+  if (route === "" && !post) return json({ sources: await sourceRows(ctx, record), look: (await ctx.apps.instanceRuns("look")).at(-1), queue: await queue(ctx, record), canAdopt: adopts, owner: github(ctx)?.owner ?? "", now: new Date().toISOString() });
   // Read often while an update is under way, so it asks GitHub nothing.
   if (!post && (route === record.repo?.name || (await ctx.apps.source(route)))) {
     const updates = await ctx.apps.updates(route);
-    return json({ runs: await Promise.all(updates.reverse().map((u) => updateView(ctx, u))), now: new Date().toISOString() });
+    return json({ runs: await Promise.all(updates.reverse().map((u) => updateView(ctx, u))), ...(route === record.repo?.name ? { queue: await queue(ctx, record) } : {}), now: new Date().toISOString() });
   }
   if (!post) return route.endsWith("/changes") ? attempt(async () => changes(ctx, record, route.slice(0, -"/changes".length))) : json({ error: "Not found." }, 404);
 
@@ -98,12 +105,13 @@ export async function sourceRoute(request: Request, route: string, who: Viewer, 
 
   const [name = "", action = ""] = route.split("/");
   if (record.repo && name === record.repo.name) {
-    if (action !== "update" && action !== "stop") return json({ error: "This instance's own Source is never removed." }, 400);
+    if (!["update", "stop", "ahead"].includes(action)) return json({ error: "This instance's own Source is never removed." }, 400);
     if (!adopts) return superOnly("updates this instance");
     if (who.agent) {
       const page = `https://${ctx.self.host}${ADMIN_PATH}/sources`;
       return json({ done: [], error: `An agent never updates the instance's own code; the super admin does that signed in, on ${page}.`, page }, 403);
     }
+    if (action === "ahead") return attempt((done) => goAhead(ctx, name, text(body.run), who.email, done));
     return attempt((done) => (action === "stop" ? stopSourceUpdate(ctx, name, text(body.run), who.email, done) : instanceUpdate(ctx, record, who, text(body.commit), body.sources, done)));
   }
   const source = await ctx.apps.source(name);
@@ -224,7 +232,7 @@ async function changes(ctx: AppContext, record: InstanceRecord, name: string) {
   }
   if (!record.available) return { changes: [] };
   if (!record.source) throw new SetupError("This instance does not know yet which version it was made from; look again for newer versions, which finds that out.");
-  return { changes: await Promise.all([brought(name, PLATFORM_SOURCE, record.source, record.available), ...waiting(sources)]) };
+  return { first: (await around(ctx, record)).first.map(line), changes: await Promise.all([brought(name, PLATFORM_SOURCE, record.source, record.available), ...waiting(sources)]) };
 }
 
 // The release an update merges: the one waiting, named by its commit by whoever was shown what it brings.
@@ -276,6 +284,13 @@ async function stopSourceUpdate(ctx: AppContext, source: string, run: string, by
   if (answer === "ended") throw new SetupError("This update has ended already.");
   if (answer === "changing") throw new SetupError("A clone goes on to its end; it changes nothing that is live.");
   done.push(answer === "stopped" ? "Stopped: it was still queued, so it never ran." : "Stopping it once the step under way ends, with the deploys it started that have not begun to change their app.");
+  return { run };
+}
+
+// Has the instance's update start though other runs go on, which its restart then cuts off.
+async function goAhead(ctx: AppContext, source: string, run: string, by: string, done: string[]) {
+  if (!(await ctx.apps.goAhead(source, run, by))) throw new SetupError("This update has ended already.");
+  done.push("It waits for nothing more; what is running goes on by itself once the new version runs.");
   return { run };
 }
 

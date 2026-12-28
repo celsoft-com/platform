@@ -5,7 +5,7 @@ import { appRoute, appStep, deployEnv, githubEvent, newRun, type AppContext } fr
 import type { App, Source } from "./apps.ts";
 import { CHECKS_MISSED } from "./checks.ts";
 import { watchGitHubApp } from "./complete.ts";
-import { sameTarget, type Progress, type Run } from "./deploy.ts";
+import { sameTarget, stopDeploy, type Progress, type Run } from "./deploy.ts";
 import { FakeBuilder, World } from "./fake-world.ts";
 import { ITSELF, startInstanceRun } from "./instance-runs.ts";
 import { MAILER_FRAMEWORK } from "./mailer.ts";
@@ -15,6 +15,7 @@ import { notices } from "./notices.ts";
 import { applyChange } from "./record.ts";
 import { active, advance, enqueue, Pulse } from "./runs.ts";
 import type { InstanceRecord, Viewer } from "./setup.ts";
+import { sourceRoute } from "./source-routes.ts";
 import type { GitHubApp } from "./github.ts";
 import { testApp } from "./test-keys.ts";
 import { queueUpdate, startUpdate, updateStep, waitsFor, type Update, type UpdateProgress, type Version } from "./updates.ts";
@@ -86,6 +87,9 @@ let during: ((run: Run) => Promise<void>) | undefined;
 // What happens once between two of its steps.
 let each: (() => Promise<void>) | undefined;
 
+// Whether the instance's update starts without asking, as when a run starts in the same moment.
+let unasked: boolean;
+
 // Runs whatever is queued, each app's runs and the instance's updates side by side, to the end.
 const storages = new Map<string, MemoryStorage>();
 const storage = (key: string) => storages.get(key) ?? storages.set(key, new MemoryStorage()).get(key)!;
@@ -115,7 +119,7 @@ async function settle(limit = 3_000) {
       await advance<Update, UpdateProgress>(storage(key), {
         pulse: new Pulse(),
         now: () => clock,
-        waits: (run) => waitsFor(ctx(), record, run),
+        waits: async (run) => (unasked && run.instance ? undefined : waitsFor(ctx(), record, run)),
         start: startUpdate,
         step: async (run, progress, save) => updateStep({ ctx: ctx(), record, env: await env(""), release: async () => ({ commit: version, machine: "new" }) }, run, async (r) => (await save(r), void apps.updated.set(name, (await storage(key).get<Update[]>("runs"))!)), progress),
       });
@@ -155,6 +159,7 @@ beforeEach(async () => {
   apps = new MemoryApps();
   storages.clear();
   during = each = undefined;
+  unasked = false;
   merges = {};
   onGitHub = {};
   framework = MAILER_FRAMEWORK;
@@ -413,6 +418,158 @@ describe("an update of the instance while its apps' Source has a newer version w
     await settle();
     expect((await newest()).state).toBe("failed");
     expect((await deploys("blog")).map((r) => r.state)).toEqual(["done"]);
+  });
+
+  describe("asked for while other work goes on", () => {
+    const deploy = (app: string) => newRun(app, "deploy", { kind: "prod" }, "main", "ann@example.com");
+    const preview = (app: string) => newRun(app, "deploy", { kind: "preview", pr: 4 }, "feature", "pull request 4", "b".repeat(40));
+    const own = async () => (await apps.updates(NAME)).at(-1);
+    const run = async (id: string) => [...(await apps.runs("pages")), ...(await apps.runs("blog"))].find((r) => r.id === id)!;
+    const source = async (route: string, body?: object, who = SUPER) => (await sourceRoute(new Request(`https://${HOST}/`, body && { method: "POST", body: JSON.stringify(body) }), route, who, ctx())).json() as Promise<Record<string, any>>;
+    // Everything the instance's update said it was doing before it began.
+    let said: Set<string>;
+    // Does `then` once `when` holds, while all of it runs.
+    const once = (when: () => Promise<boolean>, then: () => Promise<unknown>) => {
+      let did = false;
+      each = async () => {
+        const update = await own();
+        if (update?.state === "queued" && update.doing) said.add(update.doing.what);
+        if (did || !(await when())) return;
+        did = true;
+        await then();
+      };
+      return () => did;
+    };
+
+    beforeEach(() => void (said = new Set()));
+
+    test("lets a Source's update under way finish first, with the deploys it has still to start and what is queued before them", async () => {
+      await queueUpdate(ctx(), "pages", "ann@example.com", V1);
+      const before = preview("blog");
+      once(
+        async () => (await apps.updates("pages"))[0]!.state === "running",
+        async () => {
+          expect((await apps.updates("pages"))[0]!.commit).toBeUndefined();
+          await instance({});
+          await apps.enqueue(before);
+        },
+      );
+      await settle();
+      const [update] = await apps.updates("pages");
+      expect(update).toMatchObject({ state: "done", commit: NEWER });
+      expect(await own()).toMatchObject({ state: "done" });
+      expect([...said]).toContain("Waiting for the update of pages");
+      for (const app of ["pages", "blog"]) {
+        const [its] = (await deploys(app)).filter((r) => r.target.kind === "prod");
+        expect(its).toMatchObject({ state: "done", commit: NEWER });
+        expect(its!.finishedAt! <= (await own())!.startedAt!).toBe(true);
+      }
+      expect((await run(before.id)).state).toBe("done");
+      expect(update!.finishedAt! <= (await own())!.startedAt!).toBe(true);
+    });
+
+    test("starts only once the deploy running has ended, saying so, and what is asked for meanwhile goes after it", async () => {
+      const first = deploy("blog");
+      const after = deploy("pages");
+      const closing = newRun("pages", "cleanup", { kind: "preview", pr: 4 }, "feature", "pull request 4 closed");
+      await apps.enqueue(first);
+      let shows: Record<string, any> | undefined;
+      const asked = once(
+        async () => (await run(first.id)).state === "running",
+        async () => {
+          expect((await source(NAME)).queue).toMatchObject({ first: [{ id: first.id }], after: [] });
+          await instance({});
+          await apps.enqueue(after);
+          await apps.enqueue(closing);
+          await queueUpdate(ctx(), "pages", "ann@example.com", V1);
+          shows = (await source(NAME)).queue;
+        },
+      );
+      await settle();
+      expect(asked()).toBe(true);
+      expect(shows).toMatchObject({ first: [{ id: first.id }], after: [{ id: after.id }, { id: closing.id }, { kind: "update", source: "pages" }] });
+      expect([...said]).toEqual(["Waiting for the deploy of blog"]);
+      const update = (await own())!;
+      expect(update.state).toBe("done");
+      expect((await run(first.id)).finishedAt! <= update.startedAt!).toBe(true);
+      // The push of its Source's update took the place of the deploy asked for, as it does with no other update.
+      const later = [...(await apps.runs("pages")).slice(1), ...(await apps.updates("pages"))];
+      expect(later.map((r) => [r.kind, r.state])).toEqual([["cleanup", "done"], ["deploy", "done"], ["update", "done"]]);
+      for (const r of later) expect(r.startedAt! > update.startedAt!).toBe(true);
+      expect((await source(NAME)).queue).toEqual({ first: [], after: [] });
+    });
+
+    test("merges nothing while a run goes on that started in the same moment it did", async () => {
+      const first = deploy("blog");
+      await apps.enqueue(first);
+      const doing = new Set<string>();
+      unasked = true;
+      each = async () => {
+        const [update, other] = [await own(), await run(first.id)];
+        if (other.state === "running" && !update) await instance({});
+        if (update?.state === "running" && active(other)) {
+          doing.add(update.doing?.what ?? "");
+          expect(update.commit).toBeUndefined();
+        }
+      };
+      await settle();
+      expect([...doing]).toContain("Waiting for the deploy of blog");
+      expect((await own())!.state).toBe("done");
+    });
+
+    // A deploy that waits for good, as on a domain nobody verifies.
+    const stuck = async () => {
+      world.mailDomains[0]!.status = "pending";
+      world.verifies = false;
+      const run = deploy("blog");
+      await apps.enqueue(run);
+      return run.id;
+    };
+
+    test("starts once the run it waits for is stopped", async () => {
+      const first = deploy("blog");
+      await apps.enqueue(first);
+      once(
+        async () => (await run(first.id)).state === "running",
+        async () => {
+          await instance({});
+          await stopDeploy(storage("blog"), { id: first.id, by: "ann@example.com", stepping: false, now: clock }, () => new Machine());
+        },
+      );
+      await settle();
+      expect((await run(first.id)).state).toBe("stopped");
+      expect((await run(first.id)).finishedAt! <= (await own())!.startedAt!).toBe(true);
+      expect((await own())!.state).toBe("done");
+    });
+
+    test("goes ahead of a run that never ends once the super admin says so, and only then", async () => {
+      const first = await stuck();
+      let waited = 0;
+      once(
+        async () => {
+          if ((await run(first)).state === "running" && !(await own())) await instance({});
+          return (await own())?.state === "queued" && ++waited > 30;
+        },
+        async () => {
+          const { id } = (await own())!;
+          expect((await source(`${NAME}/ahead`, { run: id }, { email: "eve@example.com", role: "platform" } as Viewer)).error).toContain("Only the super admin");
+          expect((await source(`${NAME}/ahead`, { run: id }, { ...SUPER, agent: "claude" } as Viewer)).error).toContain("An agent never");
+          expect((await own())!.ahead).toBeUndefined();
+          expect((await source(`${NAME}/ahead`, { run: id })).error).toBeUndefined();
+          each = async () => {
+            if (!(await own())!.commit) return;
+            world.mailDomains[0]!.status = "verified";
+          };
+        },
+      );
+      await settle();
+      expect(waited).toBeGreaterThan(30);
+      const update = (await own())!;
+      expect(update.state).toBe("done");
+      expect(update.done).toContain("It went ahead without waiting for the deploy of blog, as ann@example.com chose.");
+      expect(update.startedAt! < (await run(first)).finishedAt!).toBe(true);
+      expect((await source(`${NAME}/ahead`, { run: update.id })).error).toBe("This update has ended already.");
+    });
   });
 });
 

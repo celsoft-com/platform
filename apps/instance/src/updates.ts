@@ -149,18 +149,68 @@ export async function queueUpdate(ctx: AppContext, source: string, by: string, t
   return { update, already: false };
 }
 
-// What a queued run waits for, in words, so that each app deploys once, on everything the updates under way
-// bring: any run for the instance's update until the new version runs, and an app's for its Source's until
-// that is merged. Only the first in each queue counts, since the ones after it may wait for this run.
+// A run in the middle of a sentence.
+function named(run: Run | Update): string {
+  if (run.kind === "update") return `the ${run.clone ? "clone" : "update"} of ${run.source}`;
+  if (run.kind === "retire") return `the retiring of ${run.worker}`;
+  return `the ${{ deploy: "deploy", check: "setup check", cleanup: "cleanup", remove: "removal", owner: "owner reset" }[run.kind]} of ${nameOf(run.app, run.target)}`;
+}
+
+// Whether an update of a Source follows this run to its end: one it started, or that stands in for one.
+const follows = (update: Update | undefined, run: Run) => update !== undefined && (run.cause?.run === update.id || Boolean(update.deploys?.some((d) => d.run === run.id)));
+
+// The runs of an app, of those not ended, that its Source's update under way needs to end: each it follows,
+// and what is queued before one, since an app's runs go one at a time.
+function needed(update: Update | undefined, its: Run[]): Run[] {
+  const last = its.findLastIndex((r) => follows(update, r));
+  return its.filter((r, i) => i <= last && (r.state === "queued" || follows(update, r)));
+}
+
+// Every app's runs and every Source's updates not ended yet, without the runs that are part of an update.
+async function work(ctx: AppContext): Promise<{ running: (Run | Update)[]; queued: (Run | Update)[] }> {
+  const [sources, apps] = await Promise.all([ctx.apps.sources(), ctx.apps.list()]);
+  const updates = (await Promise.all(sources.map((s) => ctx.apps.updates(s.name)))).flat().filter(active);
+  const going = new Map(updates.filter((u) => u.state === "running").map((u) => [u.source, u]));
+  const runs = await Promise.all(apps.map(async (a) => {
+    const its = (await ctx.apps.runs(a.name)).filter(active);
+    const part = needed(going.get(a.source), its);
+    return its.filter((r) => !part.includes(r));
+  }));
+  const all = [...runs.flat(), ...updates];
+  return { running: all.filter((r) => r.state === "running"), queued: all.filter((r) => r.state === "queued") };
+}
+
+// The update of the instance that everything queued waits for, until its new version runs. Only the first
+// in the queue counts, since the ones after it may wait for a run it started.
+async function updating(ctx: AppContext, record: InstanceRecord): Promise<Update | undefined> {
+  const own = record.repo && (await ctx.apps.updates(record.repo.name)).find(active);
+  return own && !own.bringing ? own : undefined;
+}
+
+// What an update of the instance starts after, and what is queued behind the one under way.
+export async function around(ctx: AppContext, record: InstanceRecord): Promise<{ first: (Run | Update)[]; after: (Run | Update)[] }> {
+  const { running, queued } = await work(ctx);
+  return { first: running, after: (await updating(ctx, record)) ? queued : [] };
+}
+
+// What a queued run waits for, in words. The instance's update waits for all that is running, which its
+// push would cut off, unless someone had it go ahead; one that only brings the apps along pushes nothing.
+// Any other run waits for the instance's update until the new version runs, but for what an update of a
+// Source under way needs to end, since the instance's waits for that. And so that each app deploys once, an
+// app's deploy or check waits for its Source's update until that is merged.
 export async function waitsFor(ctx: AppContext, record: InstanceRecord, run: Run | Update): Promise<string | undefined> {
-  if (run.kind !== "update" && run.kind !== "deploy" && run.kind !== "check") return undefined;
-  if (run.kind === "update" && (run.instance || run.clone)) return undefined;
-  const first = async (source: string) => (await ctx.apps.updates(source)).find(active);
-  const own = record.repo && (await first(record.repo.name));
-  if (own && !own.bringing) return "Waiting for the update of this instance";
-  if (run.kind === "update" || run.target.kind !== "prod") return undefined;
-  const source = (await ctx.apps.get(run.app))?.source;
-  const update = source && (await first(source));
+  if (run.kind === "update" && run.instance) {
+    const first = run.converging || run.ahead ? [] : (await work(ctx)).running;
+    return first.length ? `Waiting for ${list(first.map(named))}` : undefined;
+  }
+  const own = await updating(ctx, record);
+  const source = run.kind === "update" ? undefined : (await ctx.apps.get(run.app))?.source;
+  const update = source === undefined ? undefined : (await ctx.apps.updates(source)).find(active);
+  if (own) {
+    const goes = !own.ahead && run.kind !== "update" && update?.state === "running" && needed(update, (await ctx.apps.runs(run.app)).filter(active)).some((r) => r.id === run.id);
+    if (!goes) return "Waiting for the update of this instance";
+  }
+  if ((run.kind !== "deploy" && run.kind !== "check") || run.target.kind !== "prod") return undefined;
   return update && !update.clone && !update.deploys ? `Waiting for the update of ${source}` : undefined;
 }
 
@@ -341,7 +391,14 @@ async function newestFor({ ctx, run, say, from, base }: Step): Promise<Version |
   return { ref: ref ?? found?.ref ?? short(base), commit: base };
 }
 
-async function startMachine({ env, run, say, carry }: Step): Promise<true | Wait> {
+async function startMachine({ ctx, record, env, run, say, carry }: Step): Promise<true | Wait> {
+  if (run.instance && !carry.waitingSince) {
+    // Asked again now that whatever is queued knows of this update, since a run may have started as it did.
+    const first = await waitsFor(ctx, record, run);
+    if (first) return (await say.doing(first), DEPLOY_LOOK);
+    const cut = run.ahead ? (await work(ctx)).running : [];
+    if (cut.length) await once(carry, "ahead", () => say.done(`It went ahead without waiting for ${list(cut.map(named))}, as ${run.ahead!.by} chose.`));
+  }
   if (!carry.waitingSince) await say.doing(`Starting a machine to ${run.clone ? "clone" : "merge"} on`);
   const wait = await readyMachine(env, env.builder(mergeMachine(run)), say, carry, again(run));
   if (wait) return wait;

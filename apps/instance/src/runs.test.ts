@@ -3,7 +3,7 @@ import type { App } from "./apps.ts";
 import { SetupError } from "./cloudflare.ts";
 import { sameTarget, type Progress, type Run } from "./deploy.ts";
 import { MemoryStorage } from "./memory-runs.ts";
-import { advance, BEAT_MS, enqueue as queue, MISSES, Pulse, runs, SILENT_MS, WATCH_MS, type Runner, type Wait } from "./runs.ts";
+import { advance, BEAT_MS, enqueue as queue, goAhead, MISSES, Pulse, runs, SILENT_MS, WATCH_MS, type Runner, type Wait } from "./runs.ts";
 
 const NOW = 1_000_000;
 const run = (id: string, over: Partial<Run> = {}): Run => ({ id, app: "pages", kind: "deploy", target: { kind: "prod" }, ref: "main", by: "ann@example.com", state: "queued", done: [], warnings: [], queuedAt: "", ...over });
@@ -62,6 +62,18 @@ describe("runs, one step to an alarm", () => {
     expect(kept).toEqual([{ resources: { neonProject: "proj-1" } }]);
     expect(storage.alarm).toBeNull();
     expect(storage.data.has("progress")).toBe(false);
+  });
+
+  test("a run asked to go ahead while its step runs knows it on its next one", async () => {
+    const ahead = { by: "ann@example.com", at: new Date(NOW).toISOString() };
+    step = async (r, progress, save) => {
+      expect(r.ahead).toEqual(progress.step ? ahead : undefined);
+      if (!progress.step) expect(await goAhead(storage, { id: r.id, by: ahead.by, stepping: true, now: NOW })).toBe(true);
+      return threeSteps(r, progress, save);
+    };
+    for (let i = 0; i < 3; i++) await advance(storage, runner());
+    expect((await runs(storage))[0]).toMatchObject({ state: "done", ahead });
+    expect(await goAhead(storage, { id: "r1", by: "eve@example.com", stepping: false, now: NOW })).toBe(false);
   });
 
   test("a step cut off is tried again by the next alarm, with what the run made so far, and the run goes on", async () => {

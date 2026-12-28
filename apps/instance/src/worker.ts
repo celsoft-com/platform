@@ -12,7 +12,7 @@ import { instanceStep, ITSELF, startInstanceRun, type InstanceRun, type Instance
 import type { Held, KeyCarry } from "./keys.ts";
 import { relay, type MailerProps, type RelayedMessage } from "./mailer.ts";
 import { readRelease } from "./release.ts";
-import { advance, enqueue, join, Pulse, record, runs, type Place, type StopAnswer } from "./runs.ts";
+import { advance, enqueue, goAhead, join, Pulse, record, runs, type Place, type StopAnswer } from "./runs.ts";
 import { handle } from "./routes.ts";
 import { applyChange, type Change } from "./record.ts";
 import type { InstanceRecord, Store } from "./setup.ts";
@@ -221,6 +221,10 @@ export class SourceUpdates extends DurableObject<Env> {
     return stopUpdate(this.ctx.storage, { id, by, stepping: this.pulse.alive(Date.now()), now: Date.now() }, (run) => machine(this.env, run));
   }
 
+  async goAhead(id: string, by: string): Promise<boolean> {
+    return goAhead(this.ctx.storage, { id, by, stepping: this.pulse.alive(Date.now()), now: Date.now() });
+  }
+
   private async on(): Promise<UpdateEnv> {
     const record = await stateStub(this.env).read();
     if (!record) throw new Error("the instance's record could not be read");
@@ -334,6 +338,7 @@ function apps(env: Env): AppStore {
     updates: (source) => updates(source).list(),
     enqueueUpdate: (update, host) => updates(update.source).enqueue(update, host),
     stopUpdate: (source, run, by) => updates(source).stop(run, by),
+    goAhead: (source, run, by) => updates(source).goAhead(run, by),
     forgetUpdates: (source) => updates(source).forget(),
     instanceRuns: (kind) => instance(kind).list(),
     joinInstanceRun: (run, host, within, held) => instance(run.kind).join(run, host, within, held),

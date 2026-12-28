@@ -80,7 +80,7 @@
     <div class="sd-panel-head">
       <div>
         <h2 class="sd-panel-title">Runs</h2>
-        <p class="sd-panel-sub">A run waits only for one that changes the same app, or this instance. Open one to watch it.</p>
+        <p class="sd-panel-sub">A run waits only for one that changes the same app, or this instance, whose own update waits for all that is running. Open one to watch it.</p>
       </div>
     </div>
     {#if !runs.length}<p class="sd-list-empty">No runs yet.</p>{/if}

@@ -38,7 +38,7 @@ async function every(ctx: AppContext, record: InstanceRecord, who: Viewer): Prom
 }
 
 // A run without its steps and its parts, which opening it gives.
-function line(run: AnyRun): AnyRun {
+export function line(run: AnyRun): AnyRun {
   const short = { ...run, done: [], warnings: [] };
   delete short.log;
   if (short.kind === "update") {

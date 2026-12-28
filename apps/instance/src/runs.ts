@@ -41,6 +41,8 @@ export interface RunRecord {
   // Who asked for it to stop, while the step under way ends, and, once it has, who stopped it.
   stopping?: { by: string; at: string };
   stoppedBy?: string;
+  // Who had it go ahead without waiting for other runs.
+  ahead?: { by: string; at: string };
   // It has begun to change what is live, so it goes on to its end.
   changing?: true;
   // The last lines of what stopped it, when it has a log.
@@ -213,6 +215,17 @@ export async function stop<R extends RunRecord, P extends Place>(storage: RunSto
   return "stopping";
 }
 
+// Has a run wait for no other any more; answers whether it is still to end.
+export async function goAhead(storage: RunStorage, { id, by, stepping, now }: StopAsk): Promise<boolean> {
+  const list = await runs(storage);
+  const run = list.find((r) => r.id === id);
+  if (!run || !active(run)) return false;
+  run.ahead ??= { by, at: new Date(now).toISOString() };
+  await saveRuns(storage, list);
+  if (!stepping) await storage.setAlarm(now);
+  return true;
+}
+
 // When to look again, if the next queued run, with none under way, waits for another, which is then said on
 // it. It keeps its place in the queue meanwhile, so a newer one still replaces it.
 async function stillWaits<R extends RunRecord, P extends Place>(storage: RunStorage, runner: Runner<R, P>): Promise<number | undefined> {
@@ -278,8 +291,8 @@ async function turn<R extends RunRecord, P extends Place>(storage: RunStorage, r
   const progress = kept!;
   const current = run;
   const write = async (changed: R) => {
-    // Being asked to stop is written while a step runs, which knows nothing of it.
-    list = (await runs<R>(storage)).map((r) => (r.id !== changed.id ? r : active(changed) && r.stopping ? { ...changed, stopping: r.stopping } : changed));
+    // Being asked to stop, or to go ahead, is written while a step runs, which knows nothing of it.
+    list = (await runs<R>(storage)).map((r) => (r.id !== changed.id ? r : { ...changed, ...(active(changed) && r.stopping ? { stopping: r.stopping } : {}), ...(r.ahead ? { ahead: r.ahead } : {}) }));
     await saveRuns(storage, list);
     await storage.put("progress", progress);
   };

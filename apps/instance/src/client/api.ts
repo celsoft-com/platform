@@ -50,6 +50,8 @@ export interface RunRecord {
   // Who asked it to stop, while its step ends, and who stopped it, once it has.
   stopping?: { by: string; at: string };
   stoppedBy?: string;
+  // Who had it go ahead without waiting for other runs.
+  ahead?: { by: string; at: string };
   // It changes what is live, so it goes on to its end.
   changing?: true;
   log?: string[];
@@ -80,6 +82,8 @@ export interface UpdateView extends RunRecord {
   clone?: true;
   // Only brings every app to the version the instance runs already.
   converging?: string;
+  // The instance runs its new version, so what waited for that goes ahead.
+  bringing?: true;
   link?: { label: string; url: string };
   // Cloudflare's list of builds, while the instance can't see which is this one's.
   builds?: string;
@@ -125,6 +129,12 @@ export interface SourceRow {
   instance?: boolean;
   // Its newest update.
   last?: UpdateView;
+}
+
+// What the instance's update starts after, and what is queued behind the one under way.
+export interface Queue {
+  first: AnyRun[];
+  after: AnyRun[];
 }
 
 // What the release waiting on a Source brings: its commits, newest first, of which GitHub lists at most 250.

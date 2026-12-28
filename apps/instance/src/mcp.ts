@@ -172,7 +172,7 @@ export const TOOLS: Record<string, Tool> = {
     confirm: (a) => appPage(a.name, "?remove"),
   },
   sources: {
-    description: "The Sources, repos the instance's GitHub App manages, the instance's own first: each with its Upstream, an update waiting, and the apps using it; and look, the last look for newer versions, made every 15 minutes or when asked.",
+    description: "The Sources, repos the instance's GitHub App manages, the instance's own first: each with its Upstream, an update waiting, and the apps using it; look, the last look for newer versions, made every 15 minutes or when asked; and queue, the runs an update of the instance starts after (first) and those queued behind it (after).",
     input: z.object({}),
     roles: MANAGERS,
     route: () => ["GET", "sources"],

@@ -123,12 +123,17 @@ adopts them.
    the row, through the restart, until this instance runs the new version and its build machine does
    too. The update then brings every app and preview along by itself, one at a time: it puts back
    anything missing and deploys the ones that need it. When it says done, nothing is left to do.
-3. **If its build fails:** the row says so with what Cloudflare said and a link to the build; **Try
+3. **What goes first:** the update restarts this instance, so it waits until every deploy, check,
+   removal and other update already running has ended, and Sources says which. Whatever is asked for
+   after it is queued until the new version runs. If a run it waits for is stuck, open it to stop it,
+   or press **Update without waiting**, which says what is cut off. A push you make to that repo by
+   hand is deployed by Cloudflare at once and waits for nothing; runs it cuts off go on by themselves.
+4. **If its build fails:** the row says so with what Cloudflare said and a link to the build; **Try
    again** builds the same version once more.
-4. **If something needs you:** whatever fails, or goes missing later, stays at the top of every admin
+5. **If something needs you:** whatever fails, or goes missing later, stays at the top of every admin
    page with its reason and a button that puts it right. The instance checks every app every 15
    minutes, shows what it is checking when you click **Check again**, and never deletes or replaces anything holding data to put one right.
-5. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
+6. **If it can't see the build:** an older GitHub App lacks the Checks permission; the row links to
    where you give it. The update works without it.
 
 ## Before adopting Sources with an older GitHub App

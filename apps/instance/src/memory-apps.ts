@@ -106,6 +106,12 @@ export class MemoryApps implements AppStore {
     Object.assign(run, { state: "stopped", stoppedBy: by });
     return "stopped";
   }
+  async goAhead(source: string, id: string, by: string) {
+    const run = this.updated.get(source)?.find((u) => u.id === id);
+    if (!run || !active(run)) return false;
+    run.ahead = { by, at: new Date().toISOString() };
+    return true;
+  }
   async forgetUpdates(source: string) {
     this.updated.delete(source);
   }
